@@ -43,10 +43,18 @@ async def lifespan(_app: FastAPI):
         logger.warning("Worker recovered %s stale run(s) on boot", recovered)
     set_main_loop(asyncio.get_running_loop())
     await startup_http_client()
+    if settings.run_execution_mode == "worker":
+        from app.services.background_jobs import start_background_worker
+
+        start_background_worker()
     start_run_worker()
     logger.info("Worker process started", extra={"mode": settings.run_execution_mode})
     yield
     set_main_loop(None)
+    if settings.run_execution_mode == "worker":
+        from app.services.background_jobs import stop_background_worker
+
+        await stop_background_worker()
     await stop_run_worker()
     try:
         # stop_run_worker only stops the poller; runs it already scheduled are still

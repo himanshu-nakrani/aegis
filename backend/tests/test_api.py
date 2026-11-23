@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -100,8 +101,8 @@ def test_published_invoke_accepts_serialized_json_input():
     ).json()
 
     version_id = workflow["latest_version"]["id"]
-    published = client.post(f"/api/workflows/{workflow['id']}/publish", json={"version_id": version_id})
-    assert published.status_code == 200, published.text
+    published = publish_version_direct(client, workflow["id"], version_id)
+    assert published["published_version_id"] == version_id
     issued = client.post(f"/api/workflows/{workflow['id']}/deploy/credentials/invoke_key")
     assert issued.status_code == 200, issued.text
     credential = issued.json()

@@ -17,7 +17,7 @@ import {
   Mail,
   MessageSquare,
   Network,
-  ListTree,
+  Workflow,
   Repeat,
   Search,
   Shield,
@@ -28,9 +28,11 @@ import {
   UserCheck,
   Wand2,
   Zap,
+  ListTree,
   type LucideIcon,
 } from "lucide-react";
 import { triggerCronEntries, type NodeData, type NodeType } from "@/types/workflow";
+import { TABLE_NODE_DEFINITIONS, TABLE_NODE_HELP, TABLE_NODE_LINT_RULES } from "@/components/tables/node-config";
 
 export type NodeCategory = "flow" | "llm" | "tools" | "data" | "quality" | "annotate";
 
@@ -75,6 +77,12 @@ export const NODE_HELP: Partial<Record<NodeType, { help: string; docUrl?: string
   agent: {
     help: "An LLM step that runs your instruction against the incoming context. Reference upstream data with {{expressions}}. Attach disconnected canvas tool declarations or discovered MCP tools for bounded function calling; without tools, the agent remains single-shot.",
   },
+  supervisor: {
+    help: "Coordinates specialist Agent, Supervisor, and Tool declarations plus saved sub-workflows. Delegation is a bounded native tool loop with shared tracing and cycle prevention.",
+  },
+  table_upsert: TABLE_NODE_HELP,
+  table_lookup: TABLE_NODE_HELP,
+  table_delete: TABLE_NODE_HELP,
   classifier: {
     help: "Sorts each input into exactly one of your categories, then branches. Label outgoing edges to match category names so the run follows the right path.",
   },
@@ -119,6 +127,13 @@ const accent = {
   annotate: { ring: "border-border-strong", label: "text-muted", icon: "bg-surface-hover text-muted" },
 } as const;
 
+const TABLE_NODE_REGISTRY: NodeDefinition[] = TABLE_NODE_DEFINITIONS.map(
+  ({ accentKey, ...definition }): NodeDefinition => ({
+    ...definition,
+    defaultData: { ...definition.defaultData, nodeType: definition.type },
+    accent: accent[accentKey],
+  })
+);
 export const NODE_REGISTRY: NodeDefinition[] = [
   {
     type: "trigger",
@@ -302,6 +317,24 @@ export const NODE_REGISTRY: NodeDefinition[] = [
     accent: accent.llm,
     supportsExpressions: true,
   },
+  {
+    type: "supervisor",
+    label: "Supervisor",
+    category: "llm",
+    description: "Delegate to specialist agents and sub-workflows",
+    icon: Workflow,
+    defaultData: {
+      label: "Supervisor",
+      nodeType: "supervisor",
+      instruction: "You supervise specialist workers. Delegate focused tasks, combine their results, and answer the original request.",
+      maxDelegations: 4,
+      maxToolIterations: 8,
+      tokenBudget: 8192,
+    },
+    accent: accent.llm,
+    supportsExpressions: true,
+  },
+  ...TABLE_NODE_REGISTRY,
   {
     type: "summarizer",
     label: "Summarizer",
@@ -571,6 +604,10 @@ export const NODE_REGISTRY: NodeDefinition[] = [
   },
 ];
 
+// Dynamic community nodes are metadata supplied by the marketplace; the
+// compiler resolves their immutable configured adapter before execution.
+export const dynamicNodeTypes = new Set<string>();
+
 const registryByKey = new Map(
   NODE_REGISTRY.map((def) => [`${def.type}:${def.label}`, def])
 );
@@ -740,6 +777,13 @@ function guardrailHasRule(data: NodeData): boolean {
 }
 
 const NODE_LINT_RULES: Partial<Record<NodeType, LintRule[]>> = {
+  supervisor: [
+    { field: "instruction", label: "instruction", missing: (d) => isBlank(d.instruction) && !d.promptRef?.prompt_id },
+    { field: "tools", label: "workers", missing: (d) => !(d.tools?.some((ref) => ref.kind === "node" || ref.kind === "workflow")) },
+  ],
+  table_upsert: TABLE_NODE_LINT_RULES,
+  table_lookup: TABLE_NODE_LINT_RULES,
+  table_delete: TABLE_NODE_LINT_RULES,
   agent: [{
     field: "instruction",
     label: "instruction",

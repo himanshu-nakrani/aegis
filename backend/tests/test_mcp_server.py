@@ -16,6 +16,7 @@ from app.db.database import SessionLocal
 from app.main import app
 from app.services.deploy_descriptor import _sanitize_tool_name
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -77,10 +78,7 @@ def _published_workflow(name: str = "MCP Echo"):
     assert response.status_code == 200, response.text
     workflow = response.json()
     version_id = workflow["latest_version"]["id"]
-    published = client.post(
-        f"/api/workflows/{workflow['id']}/publish", json={"version_id": version_id}
-    )
-    assert published.status_code == 200, published.text
+    publish_version_direct(client, workflow["id"], version_id)
     issued = client.post(f"/api/workflows/{workflow['id']}/deploy/credentials/invoke_key")
     assert issued.status_code == 200, issued.text
     return workflow, issued.json()

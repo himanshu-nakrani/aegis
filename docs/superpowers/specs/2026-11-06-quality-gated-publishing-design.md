@@ -1,6 +1,6 @@
 # Quality-gated publishing — design specification
 
-Status: **Proposed; not implemented by this document.**
+Status: **Implemented.** Publication remains fail-closed. A prior browser check published from a passed deterministic release check; this session did not repeat that click.  
 
 Companions: [Continuous knowledge-source sync](2026-11-06-knowledge-source-sync-design.md) · [Eval-backed Fix this run](2026-11-06-eval-backed-run-repair-design.md).
 

@@ -170,6 +170,10 @@ def _main() -> None:
         response = {"status": "err", "error": f"{type(exc).__name__}: {exc}"}
     # ASCII JSON avoids depending on the native interpreter's empty-env locale.
     sys.stdout.write(json.dumps(response, ensure_ascii=True))
+    sys.stdout.flush()
+    # The worker is disposable; OS teardown avoids a Tokio panic while CPython
+    # finalizes WASI callbacks after an epoch/output trap in Wasmtime 50.
+    os._exit(0)
 
 
 if __name__ == "__main__":

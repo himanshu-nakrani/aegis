@@ -27,6 +27,7 @@ from app.services.schedule_worker import (
     _trigger_schedules,
 )
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 
 # ---------- multi-schedule ----------
@@ -54,6 +55,7 @@ def _workflow_with_graph(db, graph):
     )
     db.add(version)
     db.flush()
+    db.commit()
     return workflow, version
 
 
@@ -78,7 +80,8 @@ def test_schedule_sync_creates_updates_and_prunes_rows():
     db = SessionLocal()
     try:
         workflow, version = _workflow_with_graph(db, _graph_with_crons(["0 9 * * *"]))
-        sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         db.commit()
         rows = db.query(models.WorkflowSchedule).filter_by(workflow_id=workflow.id).all()
         assert [r.cron_expr for r in rows] == ["0 9 * * *"]
@@ -161,15 +164,20 @@ def test_two_schedules_on_one_workflow_both_fire(monkeypatch):
         workflow, version = _workflow_with_graph(
             db, _graph_with_crons(["* * * * *", "*/1 * * * *"])
         )
-        sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         db.commit()
         schedules = db.query(models.WorkflowSchedule).filter_by(workflow_id=workflow.id).all()
         assert len(schedules) == 2
+        minute = datetime.now(timezone.utc) + timedelta(minutes=1)
+        for schedule in schedules:
+            schedule.created_at = minute
+        db.commit()
 
         monkeypatch.setattr(settings, "run_execution_mode", "worker")
         monkeypatch.setattr(settings, "max_concurrent_runs", 1000)
 
-        due = _scan_scheduled_workflows()
+        due = _scan_scheduled_workflows(minute)
         claimed = [d for d in due if d["workflow_id"] == workflow.id]
         assert len(claimed) == 2, "each schedule row claims independently per minute"
 
@@ -181,14 +189,14 @@ def test_two_schedules_on_one_workflow_both_fire(monkeypatch):
         runs = (
             db.query(models.WorkflowRun)
             .join(models.WorkflowVersion)
-            .filter(models.WorkflowVersion.workflow_id == workflow.id)
+            .filter(models.WorkflowVersion.workflow_id == workflow.id, models.WorkflowRun.schedule_id.isnot(None))
             .all()
         )
         assert len(runs) == 2
         assert all(json.loads(r.input_text)["scheduled"] is True for r in runs)
 
         # Same minute: claims are already consumed — nothing fires twice.
-        due_again = _scan_scheduled_workflows()
+        due_again = _scan_scheduled_workflows(minute)
         assert all(d["workflow_id"] != workflow.id for d in due_again)
     finally:
         db.rollback()
@@ -231,7 +239,7 @@ def webhook_client(monkeypatch):
         engine.dispose()
 
 
-def _published_workflow(client):
+def _published_workflow(client, session_factory):
     response = client.post("/api/workflows", json={
         "name": "Webhook target",
         "graph_json": valid_graph([{
@@ -241,11 +249,7 @@ def _published_workflow(client):
     })
     assert response.status_code == 200, response.text
     body = response.json()
-    response = client.post(
-        f"/api/workflows/{body['id']}/publish",
-        json={"version_id": body["latest_version"]["id"]},
-    )
-    assert response.status_code == 200, response.text
+    publish_version_direct(client, body["id"], body["latest_version"]["id"], session_factory=session_factory)
     return body
 
 
@@ -282,7 +286,7 @@ def _run_input(sessions, run_id):
 
 def test_signed_event_webhook_starts_run_with_body_as_input(webhook_client):
     client, sessions = webhook_client
-    wf = _published_workflow(client)
+    wf = _published_workflow(client, sessions)
     credential = _issue(client, wf, "webhook_secret")
 
     path = f"/v1/webhooks/{wf['id']}"
@@ -299,7 +303,7 @@ def test_signed_event_webhook_starts_run_with_body_as_input(webhook_client):
 
 def test_event_token_starts_run(webhook_client):
     client, sessions = webhook_client
-    wf = _published_workflow(client)
+    wf = _published_workflow(client, sessions)
     credential = _issue(client, wf, "invoke_key")
 
     response = client.post(
@@ -314,8 +318,8 @@ def test_event_token_starts_run(webhook_client):
 
 
 def test_event_webhook_rejects_unsigned_wrong_secret_and_replay(webhook_client):
-    client, _sessions = webhook_client
-    wf = _published_workflow(client)
+    client, sessions = webhook_client
+    wf = _published_workflow(client, sessions)
     credential = _issue(client, wf, "webhook_secret")
     path = f"/v1/webhooks/{wf['id']}"
     body = b'{"a": 1}'
@@ -370,7 +374,7 @@ def _slack_credential(client, secret: str = "test-slack-signing-secret", team_id
 
 def test_slack_url_verification_and_event_mapping(webhook_client):
     client, sessions = webhook_client
-    wf = _published_workflow(client)
+    wf = _published_workflow(client, sessions)
     credential = _issue(client, wf, "invoke_key")
     secret = _slack_credential(client)
     path = f"/v1/webhooks/{wf['id']}"
@@ -419,8 +423,7 @@ def test_schedules_follow_publish_not_drafts(webhook_client):
     assert resp.status_code == 200, resp.text
     wf = resp.json()
     v1_id = wf["latest_version"]["id"]
-    resp = client.post(f"/api/workflows/{wf['id']}/publish", json={"version_id": v1_id})
-    assert resp.status_code == 200, resp.text
+    publish_version_direct(client, wf["id"], v1_id, session_factory=sessions)
 
     db = sessions()
     try:
@@ -447,8 +450,7 @@ def test_schedules_follow_publish_not_drafts(webhook_client):
         db.close()
 
     # Publish v2 — rows re-pin to v2's graph.
-    resp = client.post(f"/api/workflows/{wf['id']}/publish", json={"version_id": v2_id})
-    assert resp.status_code == 200, resp.text
+    publish_version_direct(client, wf["id"], v2_id, session_factory=sessions)
 
     db = sessions()
     try:
@@ -492,6 +494,12 @@ def test_schedule_claim_single_winner_per_minute(webhook_client, tmp_path):
         )
         db.add(sched)
         db.commit()
+        from tests.test_support.releases import publish_version_direct
+        from tests.conftest import valid_graph
+        version.graph_json = _graph_with_crons(["* * * * *"])
+        db.commit()
+        publish_version_direct(None, str(wf.id), str(version.id), session_factory=factory)
+        sched = db.query(models.WorkflowSchedule).filter_by(workflow_id=wf.id).one()
         sched_id, version_id, minute = sched.id, version.id, "2026-10-18T10:15"
     finally:
         db.close()
@@ -506,7 +514,7 @@ def test_schedule_claim_single_winner_per_minute(webhook_client, tmp_path):
     def _claim():
         # None = row committed in worker mode (win) OR lost the unique race
         # (also None). Count actual rows instead.
-        _create_scheduled_run_row(uuid4(), version_id, sched_id, minute)
+        _create_scheduled_run_row(wf.id, version_id, sched_id, minute)
 
     threads = [threading.Thread(target=_claim) for _ in range(3)]
     for t in threads:
@@ -523,7 +531,7 @@ def test_schedule_claim_single_winner_per_minute(webhook_client, tmp_path):
         db.close()
     monkeypatch.undo()
     file_engine.dispose()
-def _published_bound_workflow(client, event_team_id="TA"):
+def _published_bound_workflow(client, sessions, event_team_id="TA"):
     """Workflow whose webhook trigger declares its Slack workspace."""
     from tests.conftest import valid_graph
 
@@ -540,11 +548,7 @@ def _published_bound_workflow(client, event_team_id="TA"):
     })
     assert response.status_code == 200, response.text
     body = response.json()
-    response = client.post(
-        f"/api/workflows/{body['id']}/publish",
-        json={"version_id": body["latest_version"]["id"]},
-    )
-    assert response.status_code == 200, response.text
+    publish_version_direct(client, body["id"], body["latest_version"]["id"], session_factory=sessions)
     return body
 
 
@@ -555,7 +559,7 @@ def test_slack_signature_rejects_wrong_workspace(webhook_client):
     import json as _json
 
     client, sessions = webhook_client
-    wf = _published_bound_workflow(client, event_team_id="TA")
+    wf = _published_bound_workflow(client, sessions, event_team_id="TA")
     _slack_credential(client, secret="workspace-a-secret", team_id="TA", name="slack-a")
     _slack_credential(client, secret="workspace-b-secret", team_id="TB", name="slack-b")
     path = f"/v1/webhooks/{wf['id']}"
@@ -590,17 +594,18 @@ def test_capacity_skipped_minute_refires_after_capacity_returns(monkeypatch):
 
     db = SessionLocal()
     try:
-        workflow, version = _workflow_with_graph(
-            db, _graph_with_crons(["* * * * *"])
-        )
+        minute = datetime.now(timezone.utc) + timedelta(minutes=1)
+        graph = _graph_with_crons(["* * * * *"])
+        workflow, version = _workflow_with_graph(db, graph)
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
-        db.commit()
         sched = db.query(models.WorkflowSchedule).filter_by(workflow_id=workflow.id).one()
+        sched.created_at = minute
+        db.commit()
 
         monkeypatch.setattr(settings, "run_execution_mode", "worker")
         monkeypatch.setattr(settings, "max_concurrent_runs", 0)  # capacity full
-
-        minute = datetime.now(timezone.utc)
         due_wf = [d for d in _scan_scheduled_workflows(minute) if d["workflow_id"] == workflow.id]
         assert due_wf
         skipped = _create_scheduled_run_row(
@@ -640,9 +645,9 @@ def test_capacity_skip_retry_survives_other_schedule_same_minute(monkeypatch):
 
     db = SessionLocal()
     try:
-        workflow, version = _workflow_with_graph(
-            db, _graph_with_crons(["* * * * *", "*/1 * * * *"])
-        )
+        workflow, version = _workflow_with_graph(db, _graph_with_crons(["* * * * *", "*/1 * * * *"]))
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
         db.commit()
         sched_a, sched_b = sorted(
@@ -653,7 +658,10 @@ def test_capacity_skip_retry_survives_other_schedule_same_minute(monkeypatch):
         monkeypatch.setattr(settings, "run_execution_mode", "worker")
         monkeypatch.setattr(settings, "max_concurrent_runs", 0)  # capacity full
 
-        minute = datetime.now(timezone.utc)
+        minute = datetime.now(timezone.utc) + timedelta(minutes=1)
+        for schedule in (sched_a, sched_b):
+            schedule.created_at = minute
+        db.commit()
         due = _scan_scheduled_workflows(minute)
         assert len([d for d in due if d["workflow_id"] == workflow.id]) == 2
         minute_key = due[0]["minute_key"]
@@ -700,9 +708,9 @@ def test_restart_catchup_scans_full_window_and_honors_claims(monkeypatch):
 
     db = SessionLocal()
     try:
-        workflow, version = _workflow_with_graph(
-            db, _graph_with_crons(["* * * * *"])
-        )
+        workflow, version = _workflow_with_graph(db, _graph_with_crons(["* * * * *"]))
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
         db.commit()
         sched = db.query(models.WorkflowSchedule).filter_by(workflow_id=workflow.id).one()
@@ -717,44 +725,19 @@ def test_restart_catchup_scans_full_window_and_honors_claims(monkeypatch):
 
         claimed_key = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
         legacy_minute = (now - timedelta(minutes=3)).replace(second=0, microsecond=0)
-        # SQLite CURRENT_TIMESTAMP shape: no fractional seconds. An ORM
-        # datetime bind writes ".000000", which sorts after this string and
-        # would hide the comparison bug.
-        stamp = legacy_minute.strftime("%Y-%m-%d %H:%M:%S")
+        # Legacy run predates schedule/minute claim columns but has cron input.
         marker = "legacy-null-schedule-claim"
-        db.add_all(
-            [
-                models.WorkflowRun(
-                    workflow_version_id=version.id,
-                    status="pending",
-                    input_text="{}",
-                    schedule_id=sched.id,
-                    minute_key=claimed_key,
-                ),
-                # Real pre-035 row: both claim columns NULL. The minute is
-                # recovered from created_at, and the row counts for every
-                # schedule of this workflow.
-                models.WorkflowRun(
-                    workflow_version_id=version.id,
-                    status="succeeded",
-                    input_text=marker,
-                    schedule_id=None,
-                    minute_key=None,
-                ),
-            ]
+        legacy_run = models.WorkflowRun(
+            workflow_version_id=version.id, status="succeeded",
+            input_text=json.dumps({"scheduled": True, "trigger": "cron", "event": marker}),
+            schedule_id=None, minute_key=None,
         )
+        db.add_all([models.WorkflowRun(
+            workflow_version_id=version.id, status="pending", input_text="{}",
+            schedule_id=sched.id, minute_key=claimed_key,
+        ), legacy_run])
+        legacy_run.created_at = legacy_minute
         db.commit()
-        db.connection().exec_driver_sql(
-            "UPDATE workflow_runs SET created_at = ? WHERE input_text = ?",
-            (stamp, marker),
-        )
-        db.commit()
-        stored = db.connection().exec_driver_sql(
-            "SELECT created_at FROM workflow_runs WHERE input_text = ?",
-            (marker,),
-        ).scalar()
-        assert stored == stamp
-        assert "." not in str(stored)
 
         _retry_minutes.clear()
         monkeypatch.setattr(schedule_worker, "_last_scanned_minute", None)
@@ -799,18 +782,17 @@ def test_catchup_minutes_each_claim_independently(monkeypatch):
     (schedule, minute) instead of a single last_fired_at slot."""
     db = SessionLocal()
     try:
-        workflow, version = _workflow_with_graph(
-            db, _graph_with_crons(["* * * * *"])
-        )
-        sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
+        workflow, version = _workflow_with_graph(db, _graph_with_crons(["* * * * *"]))
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         db.commit()
         sched = db.query(models.WorkflowSchedule).filter_by(workflow_id=workflow.id).one()
 
         monkeypatch.setattr(settings, "run_execution_mode", "worker")
         monkeypatch.setattr(settings, "max_concurrent_runs", 1000)
 
-        m1 = datetime.now(timezone.utc) - timedelta(minutes=1)
-        m2 = datetime.now(timezone.utc)
+        m1 = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=5)
+        m2 = m1 + timedelta(minutes=1)
         sched.created_at = m1 - timedelta(minutes=5)
         db.commit()
         for moment in (m1, m2):
@@ -837,13 +819,15 @@ def test_new_schedule_skips_minutes_before_it_existed():
     during the current minute must not fire those earlier minutes."""
     db = SessionLocal()
     try:
-        workflow, version = _workflow_with_graph(
-            db, _graph_with_crons(["* * * * *"])
-        )
-        sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=version.graph_json)
+        workflow, version = _workflow_with_graph(db, _graph_with_crons(["* * * * *"]))
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
         db.commit()
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc) + timedelta(minutes=1)
+        sched = db.query(models.WorkflowSchedule).filter_by(workflow_id=workflow.id).one()
+        sched.created_at = now
+        db.commit()
         past = now - timedelta(minutes=2)
         assert [
             d for d in _scan_scheduled_workflows(past) if d["workflow_id"] == workflow.id

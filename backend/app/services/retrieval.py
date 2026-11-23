@@ -54,8 +54,17 @@ def fuse_ranked_hits(
     for leg in legs:
         for hit in leg:
             doc_id = str(hit.get("id") or "")
-            if doc_id and doc_id not in by_id:
-                by_id[doc_id] = hit
+            if not doc_id:
+                continue
+            existing = by_id.get(doc_id)
+            if existing is None:
+                by_id[doc_id] = dict(hit)
+            else:
+                # Lexical and vector legs carry the same row identity; merge
+                # provenance so media MIME, URLs, tags and spans cannot vanish.
+                for key, value in hit.items():
+                    if value is not None and (key not in existing or existing[key] is None):
+                        existing[key] = value
     merged: list[dict[str, Any]] = []
     for doc_id, score in fused[: max(1, top_n)]:
         hit = dict(by_id[doc_id])

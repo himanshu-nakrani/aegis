@@ -20,6 +20,7 @@ from app.db import models
 from app.db.database import SessionLocal
 from app.main import app
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -49,11 +50,7 @@ def _published_workflow():
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    response = client.post(
-        f"/api/workflows/{body['id']}/publish",
-        json={"version_id": body["latest_version"]["id"]},
-    )
-    assert response.status_code == 200, response.text
+    publish_version_direct(client, body["id"], body["latest_version"]["id"])
     return body
 
 

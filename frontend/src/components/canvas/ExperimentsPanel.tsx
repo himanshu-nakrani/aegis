@@ -713,7 +713,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
                   </div>
                 )}
                 {verdict && !verdict.passed && (
-                  <p className="text-xs text-destructive">{verdict.reasons.join("; ")}</p>
+                  <p className="text-xs text-destructive">{verdict.reasons?.length ? verdict.reasons.join("; ") : "Regression detected."}</p>
                 )}
               </div>
             </details>

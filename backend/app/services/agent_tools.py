@@ -18,11 +18,12 @@ from google.adk.workflow import BaseNode
 from google.genai import types
 
 from app.config import settings
-from app.services.agent_tool_schema import DEFAULT_MAX_TOOL_ITERATIONS, DEFAULT_TOKEN_BUDGET
+from app.services.agent_tool_schema import DEFAULT_MAX_DELEGATIONS, DEFAULT_MAX_TOOL_ITERATIONS, DEFAULT_TOKEN_BUDGET
 from app.services.approval_service import HumanApprovalDenied, HumanApprovalTimeout, clear_approval_state, park_approval, wait_for_approval
 from app.services.context_wrapper import ERROR_ROUTE, SUCCESS_ROUTE
 from app.services.expressions import render_template
 from app.services.guardrail import GuardrailJudgeUnavailableError
+from app.services.llm_providers import build_adk_model, resolve_provider_model
 
 
 class AgentBudgetExceeded(RuntimeError):
@@ -41,6 +42,8 @@ class AgentToolState:
     context: dict[str, Any]
     max_iterations: int
     token_budget: int
+    max_delegations: int = DEFAULT_MAX_DELEGATIONS
+    delegations: int = 0
     iterations: int = 0
     tokens: int = 0
     tool_started: bool = False
@@ -185,6 +188,10 @@ class AgentFunctionTool(FunctionTool):
             self.state.tasks.discard(task)
 
 
+def _node_type(node: dict) -> str:
+    return str((node.get("data") or {}).get("nodeType") or "agent")
+
+
 async def _build_tools(refs: list[dict], builtin_nodes: dict[str, dict], state: AgentToolState, stack: AsyncExitStack, agent_name: str) -> list[FunctionTool]:
     from app.services.compiler import _google_search_generate_config
     from app.services.credentials import load_mcp_credential, store_mcp_tool_cache
@@ -194,8 +201,66 @@ async def _build_tools(refs: list[dict], builtin_nodes: dict[str, dict], state: 
     tools = []
     sessions = {}
     for ref in refs:
+        if ref["kind"] == "workflow":
+            workflow_id = str(uuid.UUID(ref["workflowId"]))
+            name = tool_name(workflow_id[:8], f"workflow_{len(tools)}")
+            schema = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": False}
+            description = str(ref.get("description") or f"Delegate a task to workflow {workflow_id} and return its final output.")
+
+            async def invoke(args, tool_context, ref=ref, workflow_id=workflow_id, name=name):
+                value = args.get("input")
+                if not isinstance(value, str):
+                    raise ValueError("Workflow input must be a string")
+                if state.delegations >= state.max_delegations:
+                    raise AgentBudgetExceeded(f"Supervisor delegation limit exceeded ({state.max_delegations})")
+                state.delegations += 1
+                local = {**state.context, "last_output": value,
+                    "input": {**(state.context.get("input") or {}), "text": value}}
+                rendered = render_template(ref.get("inputTemplate") or "{{last_output}}", local, value)
+                from app.services.sub_workflow import execute_sub_workflow
+                user_id = state.context.get("_user_id")
+                if not user_id:
+                    raise ValueError("Sub-workflow delegation requires an owner-bound workflow")
+                return await execute_sub_workflow(
+                    uuid.UUID(workflow_id), rendered, user_id=uuid.UUID(str(user_id)),
+                    parent_context=state.context, tool_context=tool_context,
+                )
+            tools.append(AgentFunctionTool(name, description, schema, invoke, state, bool(ref.get("requireApproval"))))
+            continue
         if ref["kind"] == "node":
             node = builtin_nodes[ref["nodeId"]]
+        else:
+            node = None
+        if node is not None and _node_type(node) in {"agent", "supervisor"}:
+            data = node.get("data") or {}
+            name = tool_name(node["id"], "worker")
+            instruction = str(data.get("instruction") or "Complete the delegated task and return a useful result.")
+            if data.get("outputSchema"):
+                from app.services.output_schema import schema_clause
+                instruction += "\n\n" + schema_clause(data["outputSchema"])
+            child = Agent(
+                name=f"{agent_name}__{name}",
+                description=str(data.get("description") or data.get("label") or instruction),
+                model=build_adk_model(resolve_provider_model(data, state.context)),
+                instruction=instruction,
+                output_schema=None,
+                mode="single_turn",
+                before_model_callback=state.before_model,
+                after_model_callback=state.after_model,
+            )
+            bridge = AgentTool(child, include_plugins=True)
+
+            async def invoke(args, tool_context, bridge=bridge):
+                value = args.get("input")
+                if not isinstance(value, str):
+                    raise ValueError("Worker input must be a string")
+                if state.delegations >= state.max_delegations:
+                    raise AgentBudgetExceeded(f"Supervisor delegation limit exceeded ({state.max_delegations})")
+                state.delegations += 1
+                return await bridge.run_async(args={"request": value}, tool_context=tool_context)
+            schema = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": False}
+            description = str(data.get("description") or data.get("label") or "Specialist worker")
+        elif node is not None:
             data = node.get("data") or {}
             name = tool_name(node["id"], "tool")
             schema = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": False}
@@ -235,7 +300,7 @@ async def _build_tools(refs: list[dict], builtin_nodes: dict[str, dict], state: 
                     return fn(value)  # calculator is bounded, synchronous, side-effect free
             description = str(data.get("label") or data.get("toolType") or "Workflow tool") + ". Pass input to the configured tool; URL/body templates use this input."
         else:
-            credential_id = ref["credentialId"]
+            credential_id = ref.get("credentialId")
             user_id = state.context.get("_user_id")
             if not user_id:
                 raise ValueError("MCP tools require an owner-bound workflow credential")
@@ -299,7 +364,13 @@ class ToolAgentNode(BaseNode):
         text = str(node_input)
         context = self.context_ref
         context["last_output"] = text
-        state = AgentToolState(self.node_id, context, int(self.data.get("maxToolIterations", DEFAULT_MAX_TOOL_ITERATIONS)), int(self.data.get("tokenBudget", DEFAULT_TOKEN_BUDGET)))
+        state = AgentToolState(
+            self.node_id,
+            context,
+            int(self.data.get("maxToolIterations", DEFAULT_MAX_TOOL_ITERATIONS)),
+            int(self.data.get("tokenBudget", DEFAULT_TOKEN_BUDGET)),
+            int(self.data.get("maxDelegations", DEFAULT_MAX_DELEGATIONS)),
+        )
         # Establish the node before discovery/model errors can occur.
         yield Event(author=self.name)
         self.agent.before_model_callback = state.before_model
@@ -307,7 +378,12 @@ class ToolAgentNode(BaseNode):
         instruction = (
             self.instruction
             or self.data.get("instruction")
-            or "You are a helpful AI assistant."
+            or (
+                "You supervise specialist workers. Delegate focused tasks with the available worker tools, "
+                "combine their results, and answer the original request."
+                if self.data.get("nodeType") == "supervisor"
+                else "You are a helpful AI assistant."
+            )
         )
 
         async def render_instruction(callback_context):
@@ -322,7 +398,7 @@ class ToolAgentNode(BaseNode):
                 async with asyncio.timeout(float(self.data["timeoutSec"]) if self.data.get("timeoutSec") else None) as deadline:
                     state.deadline = deadline
                     async with AsyncExitStack() as stack:
-                        self.agent.tools = await _build_tools(self.data["tools"], self.builtin_nodes, state, stack, self.name)
+                        self.agent.tools = await _build_tools(self.data.get("tools") or [], self.builtin_nodes, state, stack, self.name)
                         stack.push_async_callback(state.cancel_tools)
                         async with aclosing(self.agent.run(ctx=ctx, node_input=text)) as events:
                             async for event in events:
@@ -358,9 +434,9 @@ class ToolAgentNode(BaseNode):
                     continue
                 if not self.error_branch:
                     raise
-                context.setdefault("_error_routed", {})[self.node_id] = {"error": str(exc), "node_type": "agent"}
+                context.setdefault("_error_routed", {})[self.node_id] = {"error": str(exc), "node_type": self.data.get("nodeType") or "agent"}
                 ctx.route = ERROR_ROUTE
-                output = json.dumps({"error": str(exc), "node_id": self.node_id, "node_type": "agent"}, ensure_ascii=False)
+                output = json.dumps({"error": str(exc), "node_id": self.node_id, "node_type": self.data.get("nodeType") or "agent"}, ensure_ascii=False)
                 break
         schema = self.data.get("outputSchema")
         if schema and not (isinstance(output, str) and output.startswith('{"error":')):
@@ -386,13 +462,13 @@ class ToolAgentNode(BaseNode):
                     raise NodeExecutionError(f"Output schema: {exc}") from exc
                 context.setdefault("_error_routed", {})[self.node_id] = {
                     "error": str(exc),
-                    "node_type": "agent",
+                    "node_type": self.data.get("nodeType") or "agent",
                 }
                 ctx.route = ERROR_ROUTE
                 output = json.dumps(
-                    {"error": str(exc), "node_id": self.node_id, "node_type": "agent"},
+                    {"error": str(exc), "node_id": self.node_id, "node_type": self.data.get("nodeType") or "agent"},
                     ensure_ascii=False,
                 )
-        context.setdefault("steps", {})[self.node_id] = {"output": output, "label": self.data.get("label") or self.node_id, "type": "agent"}
+        context.setdefault("steps", {})[self.node_id] = {"output": output, "label": self.data.get("label") or self.node_id, "type": self.data.get("nodeType") or "agent"}
         context["last_output"] = output
         yield Event(author=self.name, output=output)

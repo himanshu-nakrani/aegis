@@ -6,9 +6,10 @@ import {
   KeyRound,
   LayoutTemplate,
   Settings,
-  Shield,
+  TableProperties,
   Workflow,
   type LucideIcon,
+  Shield,
 } from "lucide-react";
 
 export type NavItem = {
@@ -51,6 +52,12 @@ export const navItems: NavItem[] = [
     label: "Knowledge",
     description: "Libraries, chunking, retrieval, and a query bench",
     icon: BookOpen,
+  },
+  {
+    href: "/tables",
+    label: "Tables",
+    description: "Inspect durable keyed rows shared with table nodes",
+    icon: TableProperties,
   },
   {
     href: "/prompts",

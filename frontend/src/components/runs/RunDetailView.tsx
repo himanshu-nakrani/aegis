@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Page } from "@/components/layout/Page";
-import { Activity, ClipboardList, Download, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Activity, ClipboardList, Download, ThumbsDown, ThumbsUp, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
@@ -29,6 +30,8 @@ import { api, ApiRequestError } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatCostUsd, formatDurationMs } from "@/lib/format";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
+import { isTerminalRunStatus } from "@/components/canvas/graph-utils";
+import { repairApi } from "@/lib/repair-api";
 import { runStatusLabel, runStatusVariant } from "@/lib/run-status";
 import type { EvalScores, LlmCall, NodeResult, WorkflowRun } from "@/types/workflow";
 import { cn } from "@/lib/utils";
@@ -70,6 +73,7 @@ function traceAttemptCount(metrics?: Record<string, unknown> | null): number {
 }
 
 export function RunDetailView({ runId }: { runId: string }) {
+  const router = useRouter();
   const queryClient = useQueryClient();
   // The run lives in the React Query cache, not local state: the stream and
   // approval handlers patch the cached entry, so every consumer of
@@ -199,6 +203,13 @@ export function RunDetailView({ runId }: { runId: string }) {
       refetchLlmCalls();
     }
   }, [runStatus, refetchTimeline, refetchTrace, refetchLlmCalls]);
+  const workflowQuery = useQuery({
+    queryKey: queryKeys.workflow(workflowId),
+    queryFn: () => api.getWorkflow(workflowId),
+    enabled: Boolean(workflowId),
+  });
+  const [openingRepair, setOpeningRepair] = useState(false);
+  const [repairError, setRepairError] = useState<string | null>(null);
 
   const applyStreamEvent = useCallback((event: Record<string, unknown>) => {
     setRun((current) => {
@@ -468,6 +479,35 @@ export function RunDetailView({ runId }: { runId: string }) {
       setDeciding(null);
     }
   };
+  const repairEligible = isTerminalRunStatus(run.status) && Boolean(workflowId && run.workflow_version_id && workflowQuery.data?.draft_version?.id);
+  const repairDisabled =
+    !repairEligible || openingRepair || workflowQuery.isPending || workflowQuery.isError;
+
+  const openRepair = async () => {
+    if (repairDisabled || !workflowId || !workflowQuery.data?.draft_version?.id) return;
+    setOpeningRepair(true);
+    setRepairError(null);
+    try {
+      // Compare against the workflow's current draft identity, not the
+      // immutable version that produced the historical run.
+      const result = await repairApi.open({
+        source_run_id: run.id,
+        base_version_id: workflowQuery.data.draft_version.id,
+        expected_draft_revision: workflowQuery.data?.draft_revision ?? 0,
+      });
+      const opened = await repairApi.get(result.data.id);
+      if (opened.data.base_stale && opened.data.capabilities.rebase) {
+        const rebased = await repairApi.rebase(result.data.id, opened.data, opened.etag || `"repair:${opened.data.id}:${opened.data.revision}"`);
+        if (rebased.data.base_stale) {
+          throw new Error("The saved draft changed again while rebasing. Refresh the run and retry.");
+        }
+      }
+      router.push(`/workflows/${workflowId}/repairs/${opened.data.id}`);
+    } catch (error) {
+      setRepairError(error instanceof Error ? error.message : "Failed to open a repair workspace");
+      setOpeningRepair(false);
+    }
+  };
 
   const hasSidePanel =
     run.status === "failed" || evalAggregate != null || hasGuardrails;
@@ -505,6 +545,17 @@ export function RunDetailView({ runId }: { runId: string }) {
                 {traceAttemptCount(run.metrics_json)} execution attempts
               </Badge>
             )}
+            {isTerminalRunStatus(run.status) && (
+              <Button
+                variant="outline"
+                disabled={repairDisabled}
+                title={!repairEligible ? "The run's workflow and observed version are required to open a repair." : undefined}
+                onClick={() => void openRepair()}
+              >
+                <Wrench className="h-4 w-4" />
+                {openingRepair ? "Opening repair…" : "Fix this run"}
+              </Button>
+            )}
             <Button
               variant="outline"
               onClick={async () => {
@@ -528,6 +579,9 @@ export function RunDetailView({ runId }: { runId: string }) {
           </>
         }
       />
+      {repairError && (
+        <Alert variant="destructive" title="Could not open run repair" description={repairError} />
+      )}
 
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, SkipValidation, TypeAdapter, 
 from app.services.llm_providers.registry import CREDENTIAL_PROVIDER_IDS
 
 # Integration connectors plus every non-Google LLM provider that stores an API key.
-_CREDENTIAL_TYPES = ("slack", "discord", "email", "postgres", "mcp", *CREDENTIAL_PROVIDER_IDS)
+_CREDENTIAL_TYPES = ("slack", "discord", "email", "postgres", "oauth", "mcp", *CREDENTIAL_PROVIDER_IDS)
 _CREDENTIAL_TYPE_PATTERN = rf"^({'|'.join(_CREDENTIAL_TYPES)})$"
 
 

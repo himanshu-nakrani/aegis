@@ -29,17 +29,20 @@ import { cn } from "@/lib/utils";
 import type { CredentialType } from "@/types/workflow";
 import { MCPServersPanel } from "@/components/credentials/MCPServersPanel";
 
-type ProviderOrIntegrationCredentialType = Exclude<CredentialType, "mcp">;
+type ProviderOrIntegrationCredentialType = Exclude<CredentialType, "mcp"> | "oauth";
 
 const REQUIRED_CREDENTIAL_FIELDS: Record<ProviderOrIntegrationCredentialType, string[]> = {
   slack: ["webhook_url"],
   discord: ["webhook_url"],
   postgres: ["connection_url"],
   email: ["smtp_host", "smtp_user", "smtp_password"],
+  oauth: ["access_token"],
   openai: ["api_key"],
   anthropic: ["api_key"],
   fireworks: ["api_key"],
   openrouter: ["api_key"],
+  graphql: ["endpoint", "api_key"],
+  notion: ["api_key"],
   featherless: ["api_key"],
   vercel: ["api_key"],
 };
@@ -53,6 +56,7 @@ const CONFIG_HINTS: Record<
 > = {
   slack: [{ key: "webhook_url", label: "Webhook URL", secret: true }],
   discord: [{ key: "webhook_url", label: "Webhook URL", secret: true }],
+  oauth: [{ key: "access_token", label: "OAuth access token", secret: true }],
   email: [
     { key: "smtp_host", label: "SMTP host" },
     { key: "smtp_port", label: "SMTP port" },
@@ -62,6 +66,8 @@ const CONFIG_HINTS: Record<
     { key: "to", label: "Default to address" },
   ],
   postgres: [{ key: "connection_url", label: "Connection URL", secret: true }],
+  graphql: [{ key: "endpoint", label: "GraphQL endpoint" }, { key: "api_key", label: "API key", secret: true }],
+  notion: [{ key: "api_key", label: "Internal integration token", secret: true }],
   openai: [API_KEY_FIELD],
   anthropic: [API_KEY_FIELD],
   fireworks: [API_KEY_FIELD],
@@ -280,6 +286,7 @@ export function CredentialsPanel() {
                     <SelectItem value="discord">Discord</SelectItem>
                     <SelectItem value="email">Email</SelectItem>
                     <SelectItem value="postgres">Postgres</SelectItem>
+                    <SelectItem value="oauth">OAuth Bearer</SelectItem>
                     {LLM_PROVIDERS.filter((p) => p.needsCredential).map((p) => (
                       <SelectItem key={p.id} value={p.id}>
                         {p.label}

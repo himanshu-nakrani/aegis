@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import annotation, assist, chat, credentials, eval_presets, event_webhooks, jobs, knowledge, mcp as mcp_api, meta, node_test, observability, prompts, playground, runs, templates, workflows, datasets, experiments, feedback, guardrail_policies, alerts, platform
+from app.api import annotation, assist, chat, credentials, data_tables, eval_presets, event_webhooks, jobs, knowledge, knowledge_sources, mcp as mcp_api, meta, node_test, observability, plugins, prompts, playground, releases, run_repairs, runs, templates, workflows, datasets, experiments, feedback, guardrail_policies, alerts, platform
 from app.config import settings
 from app.http_client import shutdown_http_client, startup_http_client
 from app.logging_config import configure_logging
@@ -46,6 +46,10 @@ async def lifespan(app: FastAPI):
     app.state.startup_status = startup_status
     set_main_loop(asyncio.get_running_loop())
     await startup_http_client()
+    if settings.run_execution_mode == "inline":
+        from app.services.background_jobs import start_background_worker
+
+        start_background_worker()
     start_schedule_worker()
     # Durable event transport: LISTEN/NOTIFY fan-out for runs executing in the
     # worker process (no-op on SQLite or when event_bus_notify_enabled is off).
@@ -59,16 +63,6 @@ async def lifespan(app: FastAPI):
             logger.info("Resumed %s orphaned run(s) on boot", resumed)
     except Exception:
         logger.exception("Failed to resume orphaned runs on boot")
-    # Re-dispatch background jobs stranded in queued by a restart — dispatch
-    # only happens at create time otherwise, so without this they never run.
-    try:
-        from app.services.job_queue import dispatch_job
-        from app.services.startup import pending_job_ids
-
-        for job_id in pending_job_ids():
-            asyncio.create_task(dispatch_job(job_id))
-    except Exception:
-        logger.exception("Failed to re-dispatch queued jobs on boot")
     # Do NOT start the in-process run worker here. In "worker" execution mode a
     # dedicated worker.py process owns run claiming/execution; starting the loop
     # here too would let both the API and the worker claim the same pending runs
@@ -81,6 +75,10 @@ async def lifespan(app: FastAPI):
     # transport (out of scope for this fix).
     yield
     set_main_loop(None)
+    if settings.run_execution_mode == "inline":
+        from app.services.background_jobs import stop_background_worker
+
+        await stop_background_worker()
     await stop_run_worker()
     await stop_schedule_worker()
     await stop_event_listener()
@@ -107,6 +105,7 @@ app.include_router(eval_presets.router)
 app.include_router(credentials.router)
 app.include_router(workflows.router)
 app.include_router(knowledge.router)
+app.include_router(knowledge_sources.router)
 app.include_router(node_test.router)
 app.include_router(runs.router)
 app.include_router(templates.router)
@@ -124,6 +123,11 @@ app.include_router(prompts.router)
 app.include_router(playground.router)
 app.include_router(annotation.router)
 app.include_router(event_webhooks.router)
+app.include_router(releases.router)
+app.include_router(run_repairs.router)
+app.include_router(data_tables.router)
+app.include_router(plugins.router)
+app.add_exception_handler(__import__("app.services.data_table_service", fromlist=["DataTableError"]).DataTableError, data_tables.data_table_error_handler)
 
 # MCP server (Streamable HTTP, stateless): deployment-scoped invoke tools for
 # published workflows. Mounted after all routers so real routes always win.

@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, X } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { InspectorSection } from "@/components/canvas/inspector/InspectorSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,9 +21,9 @@ interface AgentToolsEditorProps {
 }
 
 function toolKey(ref: AgentToolReference): string {
-  return ref.kind === "node"
-    ? JSON.stringify(["node", ref.nodeId])
-    : JSON.stringify(["mcp", ref.credentialId, ref.toolName]);
+  if (ref.kind === "node") return JSON.stringify(["node", ref.nodeId]);
+  if (ref.kind === "mcp") return JSON.stringify(["mcp", ref.credentialId, ref.toolName]);
+  return JSON.stringify(["workflow", ref.workflowId]);
 }
 
 function ToolSchema({ tool }: { tool: MCPToolDescriptor }) {
@@ -51,6 +51,7 @@ export function AgentToolsEditor({ data, graph, fieldErrors = {}, onChange }: Ag
   const id = useId();
   const queryClient = useQueryClient();
   const [credentialId, setCredentialId] = useState("");
+  const workflows = useQuery({ queryKey: queryKeys.workflows, queryFn: () => api.listWorkflows() });
   const refs = data.tools ?? [];
   const credentials = useQuery({ queryKey: queryKeys.credentials, queryFn: () => api.listCredentials() });
   const mcpCredentials = credentials.data?.filter((credential) => credential.type === "mcp") ?? [];
@@ -112,20 +113,29 @@ export function AgentToolsEditor({ data, graph, fieldErrors = {}, onChange }: Ag
             const descriptor = ref.kind === "mcp" ? query?.data?.tools.find((tool) => tool.name === ref.toolName) : undefined;
             const issue = ref.kind === "node"
               ? nodeIssue(ref.nodeId)
-              : credentials.isSuccess && !credential
+              : ref.kind === "mcp" && credentials.isSuccess && !credential
                 ? "MCP credential is missing or no longer an MCP credential. This reference is preserved until you remove it."
                 : query?.isSuccess && !descriptor
                   ? "Tool name is absent from the cached discovery. Refresh discovery or choose a listed tool."
                   : query?.isError ? "Could not load this tool's cached schema. Retry below." : undefined;
+            const label = ref.kind === "node"
+              ? node?.data.label ?? ref.nodeId
+              : ref.kind === "mcp"
+                ? ref.toolName
+                : workflows.data?.find((workflow) => workflow.id === ref.workflowId)?.name ?? ref.workflowId;
+            const description = ref.kind === "node"
+              ? `Canvas declaration · ${ref.nodeId}`
+              : ref.kind === "mcp"
+                ? `${credential?.name ?? ref.credentialId} · MCP`
+                : `Saved workflow · ${ref.workflowId}`;
             return (
               <div key={`${toolKey(ref)}-${index}`} className="rounded-lg border border-border bg-surface-input px-3 py-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="break-all text-sm">{ref.kind === "node" ? node?.data.label ?? ref.nodeId : ref.toolName}</p>
-                    <p className="break-all text-xs text-muted">{ref.kind === "node" ? `Canvas declaration · ${ref.nodeId}` : `${credential?.name ?? ref.credentialId} · MCP`}</p>
+                    <p className="break-all text-sm">{label}</p>
+                    <p className="break-all text-xs text-muted">{description}</p>
                   </div>
-                  <Button type="button" variant="ghost" size="icon" className="h-6 w-6 shrink-0" aria-label={`Remove ${ref.kind === "node" ? node?.data.label ?? ref.nodeId : ref.toolName}`} onClick={() => onChange({ tools: refs.filter((_, row) => row !== index) })}>
-                    <X className="h-3.5 w-3.5" />
+                  <Button type="button" variant="ghost" size="icon" className="h-6 w-6 shrink-0" aria-label={`Remove ${label}`} onClick={() => onChange({ tools: refs.filter((_, row) => row !== index) })}>
                   </Button>
                 </div>
                 {issue && <p className="mt-2 text-xs text-destructive">{issue}</p>}

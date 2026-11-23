@@ -26,10 +26,40 @@ import {
 import {
   api,
   type KnowledgeBase,
+  type KnowledgeQueryHit,
   type KnowledgeQueryResult,
   type KnowledgeSettings,
+  type KnowledgeSource,
 } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
+import { authHeaders } from "@/lib/auth";
+import type { KnowledgeRevision } from "@/lib/knowledge-source-api";
+
+import { KnowledgeSources } from "@/components/knowledge/KnowledgeSources";
+import { DOCUMENT_ACCEPT, MEDIA_ACCEPT, ingestionSummary, sourceProcessing } from "@/components/knowledge/media-upload";
+type MediaStatus = {
+  media_kind?: string | null;
+  processing?: string | null;
+  processing_model?: string | null;
+  truncated?: boolean;
+};
+
+type SourceWithProcessing = KnowledgeSource & Partial<MediaStatus>;
+type HitWithMedia = KnowledgeQueryHit & Partial<MediaStatus> & {
+  source_mime?: string | null;
+};
+type CitationWithRank = HitWithMedia & { rank?: number; document_id?: string | null };
+type QueryResultWithMedia = Omit<KnowledgeQueryResult, "results" | "citations"> & {
+  results: HitWithMedia[];
+  citations: CitationWithRank[];
+};
+type RevisionQueryResult = QueryResultWithMedia & {
+  revision_id?: string;
+  content_hash?: string;
+  access_generation?: number;
+  scope_kind?: string;
+  scope_id?: string | null;
+};
 
 const EMPTY_SETTINGS: KnowledgeSettings = {
   chunk_strategy: "sentence",
@@ -42,7 +72,18 @@ const EMPTY_SETTINGS: KnowledgeSettings = {
   top_k: 5,
   min_score: null,
   query_rewrite: "none",
+
 };
+
+function isMediaFile(file: File): boolean {
+  return file.type.startsWith("image/") || file.type.startsWith("audio/") || file.type.startsWith("video/") ||
+    /\.(png|jpe?g|webp|hei[cf]|wav|mp3|aiff?|aac|ogg|flac|mp4|mpe?g|mov|avi|flv|mpg|webm|wmv|3gp)$/i.test(file.name);
+}
+
+function mediaBadge(hit: { source_mime?: string | null }): string | null {
+  const kind = hit.source_mime?.split("/", 1)[0];
+  return kind === "image" || kind === "audio" || kind === "video" ? kind : null;
+}
 
 function chunkLabel(count: number): string {
   return `${count} chunk${count === 1 ? "" : "s"}`;
@@ -64,15 +105,22 @@ export default function KnowledgePage() {
   const [description, setDescription] = useState("");
   const [settings, setSettings] = useState<KnowledgeSettings>(EMPTY_SETTINGS);
   const [ingestMode, setIngestMode] = useState<"paste" | "file" | "url">("paste");
+  const [fileCategory, setFileCategory] = useState<"all" | "document" | "media">("all");
+  const [fileType, setFileType] = useState("");
   const [docTitle, setDocTitle] = useState("");
   const [docText, setDocText] = useState("");
   const [docUrl, setDocUrl] = useState("");
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
   const [docTags, setDocTags] = useState("");
+  const [ingestStatus, setIngestStatus] = useState<{ error: boolean; message: string } | null>(null);
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
-  const [queryResult, setQueryResult] = useState<KnowledgeQueryResult | null>(null);
+  const [queryResult, setQueryResult] = useState<RevisionQueryResult | null>(null);
+  const [queryRevisionId, setQueryRevisionId] = useState("latest");
+  const [queryError, setQueryError] = useState("");
+  const [capabilities, setCapabilities] = useState<{ multimodal: boolean; model: string; message: string } | null>(null);
 
   const basesQuery = useQuery({
     queryKey: queryKeys.knowledgeBases,
@@ -82,10 +130,27 @@ export default function KnowledgePage() {
   const selected = bases.find((base) => base.id === selectedId) ?? null;
 
   const documentsQuery = useQuery({
+
     queryKey: queryKeys.knowledgeDocuments(selectedId ?? ""),
     queryFn: () => api.listKnowledgeSources(selectedId!),
     enabled: !!selectedId,
   });
+  const documents: SourceWithProcessing[] = documentsQuery.data ?? [];
+  const revisionsQuery = useQuery({
+    queryKey: ["knowledge-immutable-revisions", selectedId ?? ""],
+    queryFn: () => api.listKnowledgeRevisions(selectedId!),
+    enabled: !!selectedId,
+  });
+  const revisions = useMemo(() => revisionsQuery.data?.items ?? [], [revisionsQuery.data]);
+
+  useEffect(() => {
+    void fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/knowledge/capabilities`, {
+      headers: authHeaders(),
+    }).then(async (response) => {
+      if (!response.ok) throw new Error("Capabilities unavailable");
+      return response.json();
+    }).then(setCapabilities).catch(() => setCapabilities(null));
+  }, []);
 
   useEffect(() => {
     if (!bases.length) {
@@ -111,6 +176,11 @@ export default function KnowledgePage() {
     // Reload the form when the saved library changes, not on every chunk-count refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.updated_at]);
+  useEffect(() => {
+    if (queryRevisionId !== "latest" && !revisions.some((revision) => revision.id === queryRevisionId)) {
+      setQueryRevisionId("latest");
+    }
+  }, [queryRevisionId, revisions]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
@@ -178,6 +248,9 @@ export default function KnowledgePage() {
         });
       }
       if (!docFile) throw new Error("Choose a file");
+      if (isMediaFile(docFile) && capabilities?.multimodal === false) {
+        throw new Error(capabilities.message);
+      }
       return api.uploadKnowledgeBaseDocument(
         selectedId!,
         docFile,
@@ -186,14 +259,18 @@ export default function KnowledgePage() {
       );
     },
     onSuccess: (result) => {
-      toast.success(`Added ${result.chunks_created} chunk${result.chunks_created === 1 ? "" : "s"}`);
+      setIngestStatus({
+        error: false,
+        message: `Added ${result.chunks_created} searchable chunks. ${ingestionSummary(result as MediaStatus)}`,
+      });
       setDocText("");
       setDocUrl("");
       setDocFile(null);
+      setFileInputKey((key) => key + 1);
       setDocTitle("");
       invalidate();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => setIngestStatus({ error: true, message: error.message }),
   });
 
   const deleteSourceMutation = useMutation({
@@ -215,15 +292,22 @@ export default function KnowledgePage() {
   });
 
   const queryMutation = useMutation({
-    mutationFn: () =>
-      api.queryKnowledgeBase(selectedId!, {
+    mutationFn: (): Promise<RevisionQueryResult> => {
+      const payload = {
         query: queryText.trim(),
         settings,
         tags: splitTags(queryTags),
         ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
-      }),
-    onSuccess: (result) => setQueryResult(result),
-    onError: (error) => toast.error(error.message),
+      };
+      return queryRevisionId === "latest"
+        ? api.queryKnowledgeBase(selectedId!, payload)
+        : api.queryKnowledgeRevision(selectedId!, queryRevisionId, payload);
+    },
+    onSuccess: (result) => {
+      setQueryResult(result);
+      setQueryError("");
+    },
+    onError: (error) => setQueryError(error.message),
   });
 
   const patchSettings = (patch: Partial<KnowledgeSettings>) =>
@@ -578,7 +662,7 @@ export default function KnowledgePage() {
 
             <SectionCard
               title="Sources"
-              description="Add a source or review what is stored. Files can be PDF, DOCX, Markdown, or text up to 8 MB."
+              description="Add text, documents, images, audio, or video up to 8 MB. Media is sent to Gemini only when media support is configured."
             >
               <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
                 <div className="min-w-0">
@@ -609,18 +693,71 @@ export default function KnowledgePage() {
                       </div>
                     )}
                     {ingestMode === "file" && (
-                      <div className="space-y-2">
-                        <Label htmlFor="doc-file">File</Label>
+                      <div className="space-y-3">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div className="space-y-2">
+                            <Label htmlFor="file-category">Source category</Label>
+                            <Select value={fileCategory} onValueChange={(value) => {
+                              const category = value as typeof fileCategory;
+                              setFileCategory(category);
+                              setFileType("");
+                              setDocFile(null);
+                              setFileInputKey((key) => key + 1);
+                            }}>
+                              <SelectTrigger id="file-category"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="all">Documents or media</SelectItem>
+                                <SelectItem value="document">Text document</SelectItem>
+                                <SelectItem value="media">Image, audio, or video</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="file-type">File format</Label>
+                            <Select value={fileType} onValueChange={(value) => {
+                              setFileType(value);
+                              setDocFile(null);
+                              setFileInputKey((key) => key + 1);
+                            }}>
+                              <SelectTrigger id="file-type"><SelectValue placeholder="Any supported format" /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="all">Any supported format</SelectItem>
+                                {fileCategory !== "media" && <>
+                                  <SelectItem value="pdf">PDF (.pdf)</SelectItem>
+                                  <SelectItem value="docx">DOCX (.docx)</SelectItem>
+                                  <SelectItem value="markdown">Markdown (.md, .markdown)</SelectItem>
+                                  <SelectItem value="text">Plain text (.txt)</SelectItem>
+                                </>}
+                                {fileCategory !== "document" && <>
+                                  <SelectItem value="image">Images (JPEG, PNG, WEBP, HEIC/HEIF)</SelectItem>
+                                  <SelectItem value="audio">Audio (WAV, MP3, AIFF, AAC, OGG, FLAC)</SelectItem>
+                                  <SelectItem value="video">Video (MP4, MPEG, MOV, AVI, FLV, MPG, WEBM, WMV, 3GPP)</SelectItem>
+                                </>}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                        <Label htmlFor="doc-file">Choose file</Label>
                         <Input
+                          key={fileInputKey}
                           id="doc-file"
                           type="file"
-                          accept=".pdf,.docx,.md,.txt,text/plain,text/markdown,application/pdf"
+                          accept={fileType === "all" || !fileType ? (fileCategory === "media" ? MEDIA_ACCEPT : DOCUMENT_ACCEPT) :
+                            fileType === "image" ? ".png,.jpg,.jpeg,.webp,.heic,.heif" :
+                            fileType === "audio" ? ".wav,.mp3,.aif,.aiff,.aac,.ogg,.flac" :
+                            fileType === "video" ? ".mp4,.mpeg,.mov,.avi,.flv,.mpg,.webm,.wmv,.3gp" :
+                            fileType === "markdown" ? ".md,.markdown,text/markdown" : `.${fileType}`}
                           aria-describedby="doc-file-help"
                           onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
                         />
-                        <p id="doc-file-help" className="text-xs text-muted">
-                          PDF, DOCX, Markdown, or text up to 8 MB.
+                        <p id="doc-file-help" className="text-xs leading-5 text-muted">
+                          All uploads are limited to 8 MB. PDFs stop at 200 pages. Media becomes a Gemini-generated description/transcript, then searchable chunks.
                         </p>
+                        {capabilities && (
+                          <p className={`rounded-md border p-2 text-xs leading-5 ${capabilities.multimodal ? "border-border text-muted" : "border-warning/40 text-warning"}`}>
+                            {capabilities.message}{capabilities.multimodal ? ` Model: ${capabilities.model}. Uploaded media leaves this deployment for model processing.` : ""}
+                          </p>
+                        )}
                       </div>
                     )}
                     {ingestMode === "url" && (
@@ -669,8 +806,20 @@ export default function KnowledgePage() {
                       disabled={ingestMutation.isPending}
                       onClick={() => ingestMutation.mutate()}
                     >
-                      {ingestMutation.isPending ? "Adding…" : "Add document"}
+                      {ingestMutation.isPending ? "Adding…" : "Add source"}
                     </Button>
+                    {ingestMutation.isPending && (
+                      <p role="status" className="text-xs text-muted">
+                        {ingestMode === "file" && docFile && isMediaFile(docFile)
+                          ? "Processing with Gemini, generating searchable text, chunking, and indexing. This can take a while for audio/video."
+                          : "Extracting, chunking, and indexing…"}
+                      </p>
+                    )}
+                    {ingestStatus && (
+                      <p role={ingestStatus.error ? "alert" : "status"} className={`rounded-md border p-3 text-xs leading-5 ${ingestStatus.error ? "border-destructive/40 text-destructive" : "border-border text-muted"}`}>
+                        {ingestStatus.message}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -689,17 +838,20 @@ export default function KnowledgePage() {
                       detail={documentsQuery.error.message}
                       onRetry={() => void documentsQuery.refetch()}
                     />
-                  ) : (documentsQuery.data ?? []).length === 0 ? (
+                  ) : documents.length === 0 ? (
                     <EmptyState compact title="No documents yet" description="Add a source above to make this library searchable." />
                   ) : (
                     <ul className="divide-y divide-border">
-                      {(documentsQuery.data ?? []).map((doc) => (
+                      {documents.map((doc) => (
                         <li key={doc.source_document_id} className="flex items-start justify-between gap-3 py-3">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium">{doc.title || doc.source_name || "Untitled"}</p>
                             <p className="mt-1 text-xs text-muted">
                               {chunkLabel(doc.chunk_count)}
                               {doc.tags.length ? ` · Tags: ${doc.tags.join(", ")}` : ""}
+                            </p>
+                            <p className="mt-1 text-xs text-muted">
+                              {doc.source_mime || "Source"} · {sourceProcessing(doc)}
                             </p>
                             {doc.source_url && (
                               <details className="mt-1">
@@ -726,6 +878,8 @@ export default function KnowledgePage() {
                 </div>
               </div>
             </SectionCard>
+
+            <KnowledgeSources knowledgeBaseId={selected.id} />
 
             <details className="group border-y border-border">
               <summary className="focus-ring flex cursor-pointer list-none flex-col items-start justify-between gap-2 rounded-md py-3 sm:flex-row sm:items-center [&::-webkit-details-marker]:hidden">
@@ -781,6 +935,31 @@ export default function KnowledgePage() {
                         />
                       </div>
                     </div>
+                    <div className="sm:col-span-2">
+                      <Label htmlFor="query-revision">Content revision</Label>
+                      <Select value={queryRevisionId} onValueChange={setQueryRevisionId}>
+                        <SelectTrigger id="query-revision" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="latest">Current library</SelectItem>
+                          {revisions.map((revision: KnowledgeRevision) => (
+                            <SelectItem key={revision.id} value={revision.id}>
+                              Revision {revision.sequence} · {revision.active ? "active" : "historical"} · {revision.access_status}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="mt-1 text-xs leading-5 text-muted">
+                        {revisionsQuery.isLoading
+                          ? "Loading sealed revisions…"
+                          : revisionsQuery.isError
+                            ? `Couldn't load revisions: ${revisionsQuery.error.message}`
+                            : queryRevisionId === "latest"
+                              ? "Search current indexed documents."
+                              : "Search only the sealed revision; current documents and staging changes are excluded."}
+                      </p>
+                    </div>
                   </div>
                 </details>
                 <Button
@@ -792,6 +971,9 @@ export default function KnowledgePage() {
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
                 </Button>
+                {queryError && (
+                  <p role="alert" className="rounded-md border border-destructive/40 p-3 text-xs text-destructive">{queryError}</p>
+                )}
                 {queryResult && (
                   <div className="space-y-3 border-t border-border pt-4">
                     <details className="group rounded-md border border-border bg-surface-input p-3">
@@ -804,27 +986,59 @@ export default function KnowledgePage() {
                         {queryResult.rewrite.reason ? ` (${queryResult.rewrite.reason})` : ""} · rerank{" "}
                         {queryResult.rerank.applied ? "applied" : "skipped"}
                         {queryResult.rerank.reason ? ` (${queryResult.rerank.reason})` : ""}
+                        {(() => {
+                          const revisionResult = queryResult as RevisionQueryResult;
+                          return revisionResult.revision_id ? (
+                            <span>
+                              {" "}· revision {revisions.find((revision) => revision.id === revisionResult.revision_id)?.sequence ?? revisionResult.revision_id}
+                              {revisionResult.content_hash ? ` · content hash ${revisionResult.content_hash}` : ""}
+                              {typeof revisionResult.access_generation === "number" ? ` · access generation ${revisionResult.access_generation}` : ""}
+                              {revisionResult.scope_kind ? ` · scope ${revisionResult.scope_kind}${revisionResult.scope_id ? ` ${revisionResult.scope_id}` : ""}` : ""}
+                            </span>
+                          ) : null;
+                        })()}
                       </p>
                     </details>
                     {queryResult.results.length === 0 ? (
                       <p className="text-sm text-muted">No chunks passed the score filter.</p>
                     ) : (
                       <ul className="space-y-2">
-                        {queryResult.results.map((hit, index) => (
-                          <li key={hit.id ?? index} className="rounded-md border border-border p-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-sm font-medium">
-                                {hit.title || hit.source_name || "Chunk"}
-                              </span>
-                              <span className="font-mono text-xs tabular-nums text-muted">
-                                {hit.score == null ? "—" : hit.score.toFixed(4)}
-                              </span>
-                            </div>
-                            <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-xs text-muted">
-                              {hit.text}
-                            </p>
-                          </li>
-                        ))}
+                        {queryResult.results.map((hit, index) => {
+                          const citation = queryResult.citations.find((item) => item.document_id && item.document_id === hit.id);
+                          const mediaKind = mediaBadge(hit);
+                          return (
+                            <li key={hit.id ?? index} className="rounded-md border border-border p-3">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-medium">
+                                    {citation?.rank ? `[${citation.rank}] ` : ""}{hit.title || hit.source_name || "Chunk"}
+                                  </p>
+                                  <p className="mt-1 text-xs text-muted">
+                                    {hit.source_name || "Untitled source"}
+                                    {hit.source_mime ? ` · ${hit.source_mime}` : ""}
+                                    {mediaKind ? ` · ${mediaKind === "image" ? "Gemini description" : "Gemini transcript + description"}` : ""}
+                                  </p>
+                                </div>
+                                <span className="font-mono text-xs tabular-nums text-muted">
+                                  {hit.score == null ? "—" : hit.score.toFixed(4)}
+                                </span>
+                              </div>
+                              <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-muted">{hit.text}</p>
+                              <p className="mt-2 text-2xs text-subtle">
+                                Chunk {(hit.chunk_index ?? 0) + 1}
+                                {typeof hit.char_start === "number" && typeof hit.char_end === "number"
+                                  ? ` · generated/extracted text chars ${hit.char_start}–${hit.char_end}`
+                                  : ""}
+                                {mediaKind ? " · offsets are text positions, not media timestamps" : ""}
+                              </p>
+                              {hit.source_url && (
+                                <a href={hit.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-foreground underline-offset-2 hover:underline">
+                                  Open source
+                                </a>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>

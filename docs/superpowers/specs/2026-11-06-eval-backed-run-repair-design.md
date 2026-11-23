@@ -1,6 +1,6 @@
 # Eval-backed run repair: “Fix this run”
 
-**Status:** Proposed design; no application behavior described as new below is implemented by this document.  
+**Status:** Implemented and partially verified 2026-11-23. Browser path: manual proposal, unpublished candidate, inconclusive paired validation, explicit unvalidated draft adoption, no publish. Not a measured quality improvement.  
 **Date:** 2026-11-06
 **Scope:** Human-directed diagnosis, reviewed candidate creation, paired evaluation, and explicit draft adoption. Not an autonomous fixer.
 

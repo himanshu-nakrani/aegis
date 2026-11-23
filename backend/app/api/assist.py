@@ -15,6 +15,7 @@ from app.auth.deps import get_current_user_id
 from app.config import settings
 from app.db import models
 from app.db.database import get_db
+from app.services.workflow_versions import draft_version
 from app.schemas.assist import (
     CompareRequest,
     CompareResponse,
@@ -200,12 +201,7 @@ def draft_eval_suite(
 
     graph = payload.graph
     if not (graph and graph.get("nodes")):
-        version = (
-            db.query(models.WorkflowVersion)
-            .filter(models.WorkflowVersion.workflow_id == workflow.id)
-            .order_by(models.WorkflowVersion.version_number.desc())
-            .first()
-        )
+        version = draft_version(db, workflow.id)
         graph = (version.graph_json if version else None) or {}
     if not graph.get("nodes"):
         raise HTTPException(

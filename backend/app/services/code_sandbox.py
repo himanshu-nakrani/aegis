@@ -119,10 +119,8 @@ def run_sandboxed_code(code: str, context: dict[str, Any], node_input: str) -> s
 
     try:
         module_path, stdlib_dir = runtime_paths()
-        spec = importlib.util.find_spec("wasmtime")
-        if spec is None or spec.origin is None:
-            raise ValueError("Code sandbox requires the wasmtime dependency")
-        package_dir = str(Path(spec.origin).parent.parent)
+        from app.services.sandbox_staging import accessible_runtime
+        runner_path, package_dir, module_path, stdlib_dir = accessible_runtime(module_path, stdlib_dir)
         payload = json.dumps(
             {
                 "code": code,
@@ -147,9 +145,9 @@ def run_sandboxed_code(code: str, context: dict[str, Any], node_input: str) -> s
         # it never imports app settings, database handles or workflow objects.
         with subprocess.Popen(
             [
-                sys.executable, "-I", "-S",
-                str(Path(__file__).with_name("code_sandbox_worker.py")),
-                package_dir, str(module_path), str(stdlib_dir),
+                ("/usr/bin/python3.12" if sys.platform == "linux" else sys.executable) if identity else sys.executable, "-I", "-S",
+                str(runner_path),
+                str(package_dir), str(module_path), str(stdlib_dir),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

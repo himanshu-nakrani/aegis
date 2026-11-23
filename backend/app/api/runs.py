@@ -21,6 +21,7 @@ from app.schemas.run import (
     RunTimelineResponse,
     TimelineNode,
 )
+from app.services.workflow_versions import draft_version
 from app.services.approval_service import submit_approval
 from app.services.executor import (
     active_run_count,
@@ -216,12 +217,7 @@ def _create_run_record(
             .first()
         )
     else:
-        version = (
-            db.query(models.WorkflowVersion)
-            .filter(models.WorkflowVersion.workflow_id == payload.workflow_id)
-            .order_by(models.WorkflowVersion.version_number.desc())
-            .first()
-        )
+        version = draft_version(db, payload.workflow_id)
 
     if not version:
         raise HTTPException(status_code=404, detail="Workflow version not found")

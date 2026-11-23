@@ -56,6 +56,8 @@ import {
 import { ExpressionPreview } from "@/components/canvas/inspector/ExpressionPreview";
 import { ExpressionTextarea } from "@/components/canvas/inspector/ExpressionTextarea";
 import { AgentToolsEditor } from "@/components/canvas/inspector/AgentToolsEditor";
+import { SupervisorWorkersEditor } from "@/components/canvas/inspector/SupervisorWorkersEditor";
+import { TableNodeInspectorSection } from "@/components/tables/TableNodeInspectorSection";
 import { EXPRESSION_HINT, getNodeDefinition, getNodeLintIssues } from "@/lib/node-registry";
 import { LLM_PROVIDERS, getProvider } from "@/lib/llm-providers";
 import { formatCostUsd } from "@/lib/format";
@@ -510,6 +512,10 @@ const RELIABILITY_NODE_TYPES = new Set([
   "memory_retrieve",
   "integration",
   "sub_workflow",
+  "supervisor",
+  "table_upsert",
+  "table_lookup",
+  "table_delete",
 ]);
 
 const CRON_PRESETS = [
@@ -1560,7 +1566,7 @@ export function NodeInspector({
 
   const isCompareEligible = COMPARE_ELIGIBLE.has(data.nodeType);
   const toolOwners = data.nodeType === "tool"
-    ? graph?.nodes.filter((node) => node.data.nodeType === "agent" && node.data.tools?.some((tool) => tool.kind === "node" && tool.nodeId === nodeId)) ?? []
+    ? graph?.nodes.filter((node) => ["agent", "supervisor"].includes(node.data.nodeType) && node.data.tools?.some((tool) => tool.kind === "node" && tool.nodeId === nodeId)) ?? []
     : [];
   // Shared render for the inline variable picker on expression fields.
   const variablePicker = (onInsert: (token: string) => void) => (
@@ -2654,6 +2660,7 @@ export function NodeInspector({
       )}
 
       {[
+        "supervisor",
         "agent",
         "router",
         "classifier",
@@ -2675,7 +2682,7 @@ export function NodeInspector({
         />
       )}
 
-      {data.nodeType === "agent" && prompts.length > 0 && (
+      {["agent", "supervisor"].includes(data.nodeType) && prompts.length > 0 && (
         <div className="space-y-2">
           <Label htmlFor={fieldId("prompt-ref")}>Registry prompt</Label>
           <Select
@@ -2745,7 +2752,7 @@ export function NodeInspector({
         </div>
       )}
 
-      {data.nodeType === "agent" && (
+      {["agent", "supervisor"].includes(data.nodeType) && (
         <div className="group space-y-2">
           <FieldHeader
             htmlFor={fieldId("instruction")}
@@ -2772,7 +2779,7 @@ export function NodeInspector({
         </div>
       )}
 
-      {data.nodeType === "agent" && (
+      {["agent", "supervisor"].includes(data.nodeType) && (
         <InspectorDetails
           title="Output schema"
           defaultOpen={Boolean(data.outputSchema)}
@@ -2819,6 +2826,12 @@ export function NodeInspector({
 
       {data.nodeType === "agent" && (
         <AgentToolsEditor key={`tools-${nodeId}`} data={data} graph={graph} fieldErrors={fieldErrors} onChange={update} />
+      )}
+      {data.nodeType === "supervisor" && (
+        <SupervisorWorkersEditor key={`workers-${nodeId}`} data={data} graph={graph} workflowId={workflowId} fieldErrors={fieldErrors} onChange={update} />
+      )}
+      {["table_upsert", "table_lookup", "table_delete"].includes(data.nodeType) && (
+        <TableNodeInspectorSection nodeType={data.nodeType as "table_upsert" | "table_lookup" | "table_delete"} data={data} workflowId={workflowId} fieldErrors={fieldErrors} onChange={update} />
       )}
 
       {data.nodeType === "tool" && graph && (

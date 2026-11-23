@@ -15,10 +15,10 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy import JSON
+from sqlalchemy import JSON, event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import TypeDecorator
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, Session
 
 from app.db.database import Base
 
@@ -61,6 +61,10 @@ class Workflow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    draft_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    draft_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    published_release_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    publication_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     versions: Mapped[list["WorkflowVersion"]] = relationship(back_populates="workflow", cascade="all, delete-orphan")
     deployment: Mapped["WorkflowDeployment | None"] = relationship(
@@ -127,6 +131,9 @@ class WorkflowVersion(Base):
     workflow_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), nullable=False)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     graph_json: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    graph_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    version_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="authoring")
+    provenance_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     workflow: Mapped["Workflow"] = relationship(back_populates="versions")
@@ -174,6 +181,8 @@ class WorkflowRun(Base):
     minute_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    execution_manifest_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    release_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
@@ -369,6 +378,14 @@ class BackgroundJob(Base):
     result_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -398,6 +415,7 @@ class Credential(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     type: Mapped[str] = mapped_column(String(32), nullable=False)
     config: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    execution_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     mcp_tool_cache: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -559,14 +577,14 @@ class Dataset(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
-    items: Mapped[list["DatasetItem"]] = relationship(back_populates="dataset", cascade="all, delete-orphan")
+    items: Mapped[list["DatasetItem"]] = relationship(back_populates="dataset", cascade="all, delete-orphan", order_by="DatasetItem.ordinal")
 
 
 class DatasetItem(Base):
     __tablename__ = "dataset_items"
-    __table_args__ = (Index("ix_dataset_items_dataset_id", "dataset_id"),)
-
+    __table_args__ = (Index("ix_dataset_items_dataset_ordinal", "dataset_id", "ordinal"), Index("ix_dataset_items_dataset_id", "dataset_id"),)
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     dataset_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False
@@ -574,9 +592,29 @@ class DatasetItem(Base):
     input_text: Mapped[str] = mapped_column(Text, nullable=False)
     expected_output: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    ordinal: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     dataset: Mapped["Dataset"] = relationship(back_populates="items")
+
+
+@event.listens_for(Session, "before_flush")
+def _assign_dataset_case_ordinals(session, flush_context, instances):  # noqa: ARG001
+    """Allocate direct ORM append ordinals once, without implicit extra flushes."""
+    from sqlalchemy import func
+    pending = [item for item in session.new if isinstance(item, DatasetItem) and item.ordinal is None]
+    if not pending:
+        return
+    max_existing: dict[uuid.UUID, int] = {}
+    for item in session.new:
+        if isinstance(item, DatasetItem) and item.ordinal is not None:
+            max_existing[item.dataset_id] = max(item.ordinal, max_existing.get(item.dataset_id, -1))
+    for item in pending:
+        if item.dataset_id not in max_existing:
+            current = session.query(func.max(DatasetItem.ordinal)).filter(DatasetItem.dataset_id == item.dataset_id).scalar()
+            max_existing[item.dataset_id] = int(current) + 1 if current is not None else 0
+        item.ordinal = max_existing[item.dataset_id]
+        max_existing[item.dataset_id] += 1
 
 
 class Experiment(Base):
@@ -601,6 +639,12 @@ class Experiment(Base):
     baseline_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="pending")  # pending|running|completed|failed
     summary_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False, default="analysis")
+    options_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    execution_safety_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    evaluation_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    candidate_manifest_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    baseline_manifest_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -848,3 +892,10 @@ class AnnotationTask(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+# Register feature-owned tables in Base.metadata for Alembic and test schema setup.
+from app.db import data_table_models  # noqa: E402,F401
+from app.db import knowledge_models  # noqa: E402,F401
+from app.db import marketplace_models  # noqa: E402,F401
+from app.db import release_models  # noqa: E402,F401
+from app.db import repair_models  # noqa: E402,F401

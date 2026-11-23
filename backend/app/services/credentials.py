@@ -17,6 +17,8 @@ SECRET_KEYS = frozenset(
         "api_key",
         "token",
         "connection_url",
+        "access_token",
+        "bearer_token",
         "smtp_password",
         "signing_secret",
     }

@@ -32,7 +32,7 @@ export function categorize(nodeType: string): NodeCategory {
   if (nodeType.startsWith("trigger") || nodeType === "trigger" || nodeType === "input_schema")
     return "trigger";
   if (["if", "switch", "router", "filter", "iteration", "loop"].includes(nodeType)) return "logic";
-  if (["agent", "classifier", "summarizer", "translator", "extractor"].includes(nodeType))
+  if (["agent", "supervisor", "classifier", "summarizer", "translator", "extractor"].includes(nodeType))
     return "llm";
   if (
     [
@@ -44,6 +44,9 @@ export function categorize(nodeType: string): NodeCategory {
       "transform",
       "set_fields",
       "tool",
+    "table_upsert",
+    "table_lookup",
+    "table_delete",
     ].includes(nodeType)
   )
     return "data";
@@ -83,10 +86,11 @@ export const ERROR_BRANCH_SOURCE_TYPES: ReadonlySet<string> = new Set([
   "integration",
   "sub_workflow",
   "tool",
-  "iteration",
   "loop",
+  "table_upsert",
+  "table_lookup",
+  "table_delete",
 ]);
-
 /** Whether a node type may originate an error-branch edge (Feature 2).
  *
  * Config-aware: a `tool` node with `toolType === "search"` and a Google
@@ -102,7 +106,7 @@ export function supportsErrorBranch(
   nodeType: string,
   data?: { toolType?: string | null; searchProvider?: string | null; tools?: unknown } | null,
 ): boolean {
-  if (nodeType === "agent") return Array.isArray(data?.tools) && data.tools.length > 0;
+  if (nodeType === "supervisor") return true;
   if (!ERROR_BRANCH_SOURCE_TYPES.has(nodeType)) return false;
   if (
     nodeType === "tool" &&

@@ -153,8 +153,7 @@ async def run_experiment(experiment_id: uuid.UUID) -> None:
             (str(item.id), item.input_text)
             for item in db.query(models.DatasetItem)
             .filter(models.DatasetItem.dataset_id == exp.dataset_id)
-            .order_by(models.DatasetItem.created_at)
-            .all()
+            .order_by(models.DatasetItem.ordinal, models.DatasetItem.created_at, models.DatasetItem.id)
         ]
         exp.status = "running"
         db.commit()

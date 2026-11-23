@@ -17,6 +17,7 @@ from app.auth.deps import get_current_user_id
 from app.db import models
 from app.db.database import get_db
 from app.services.dataset_service import copy_runs, error_signature, get_user_dataset, get_user_run
+from app.services.dataset_service import next_dataset_ordinal
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 
@@ -55,6 +56,7 @@ def _serialize(dataset: models.Dataset, item_count: int | None = None) -> dict:
         "id": str(dataset.id),
         "workflow_id": str(dataset.workflow_id),
         "name": dataset.name,
+        "revision": dataset.revision,
         "item_count": item_count if item_count is not None else len(dataset.items),
         "created_at": dataset.created_at.isoformat() if dataset.created_at else None,
     }
@@ -160,12 +162,14 @@ def add_item(
 ):
     dataset = get_user_dataset(db, dataset_id, user_id)
     item = models.DatasetItem(
+        ordinal=next_dataset_ordinal(db, dataset.id),
         dataset_id=dataset.id,
         input_text=payload.input_text,
         expected_output=payload.expected_output,
         tags=payload.tags,
     )
     db.add(item)
+    dataset.revision += 1
     db.commit()
     return {"id": str(item.id)}
 
@@ -178,15 +182,18 @@ def import_items(
     user_id: UUID = Depends(get_current_user_id),
 ):
     dataset = get_user_dataset(db, dataset_id, user_id)
-    for entry in payload.items:
+    next_ordinal = next_dataset_ordinal(db, dataset.id)
+    for offset, entry in enumerate(payload.items):
         db.add(
             models.DatasetItem(
+                ordinal=next_ordinal + offset,
                 dataset_id=dataset.id,
                 input_text=entry.input_text,
                 expected_output=entry.expected_output,
                 tags=entry.tags,
             )
         )
+    dataset.revision += 1
     db.commit()
     return {"imported": len(payload.items)}
 
@@ -244,7 +251,7 @@ def delete_item(
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
 ):
-    get_user_dataset(db, dataset_id, user_id)
+    dataset = get_user_dataset(db, dataset_id, user_id)
     item = (
         db.query(models.DatasetItem)
         .filter(models.DatasetItem.id == item_id, models.DatasetItem.dataset_id == dataset_id)
@@ -253,6 +260,7 @@ def delete_item(
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
     db.delete(item)
+    dataset.revision += 1
     db.commit()
     return None
 

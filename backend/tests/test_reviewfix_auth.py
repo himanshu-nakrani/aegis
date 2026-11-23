@@ -21,6 +21,7 @@ from app.main import app
 from app.services.chat_session import mint_session_token, verify_session_token
 from app.services.deploy_descriptor import _sanitize_tool_name
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -76,11 +77,7 @@ def _publish_echo(name):
     )
     assert response.status_code == 200, response.text
     workflow = response.json()
-    published = client.post(
-        f"/api/workflows/{workflow['id']}/publish",
-        json={"version_id": workflow["latest_version"]["id"]},
-    )
-    assert published.status_code == 200, published.text
+    publish_version_direct(client, workflow["id"], workflow["latest_version"]["id"])
     return workflow
 
 
@@ -262,10 +259,7 @@ def _echo_workflow():
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    published = client.post(
-        f"/api/workflows/{body['id']}/publish", json={"version_id": body["latest_version"]["id"]}
-    )
-    assert published.status_code == 200, published.text
+    publish_version_direct(client, body["id"], body["latest_version"]["id"])
     return body
 
 

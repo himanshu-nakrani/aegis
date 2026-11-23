@@ -41,6 +41,8 @@ class KnowledgeDocumentResponse(BaseModel):
     chunk_index: int | None = None
     chunk_start: int | None = None
     chunk_end: int | None = None
+    media_kind: str | None = None
+    processing: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -60,6 +62,14 @@ class KnowledgeDocumentResponse(BaseModel):
             chunk_index=row.chunk_index,
             chunk_start=row.chunk_start,
             chunk_end=row.chunk_end,
+            media_kind=(row.source_mime or "").split("/", 1)[0]
+            if (row.source_mime or "").split("/", 1)[0] in {"image", "audio", "video"}
+            else None,
+            processing=(
+                "gemini_media_processed"
+                if (row.source_mime or "").split("/", 1)[0] in {"image", "audio", "video"}
+                else "text_extraction"
+            ),
             created_at=row.created_at,
             updated_at=row.updated_at,
         )

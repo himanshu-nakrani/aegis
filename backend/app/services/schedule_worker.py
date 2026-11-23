@@ -104,47 +104,30 @@ def _schedule_existed_for_minute(created_at: datetime | None, minute: datetime) 
 
 
 def _schedule_minute_claimed(db, schedule_id: UUID, minute_key: str) -> bool:
-    """Durable per-minute claim check: the pending run row IS the claim.
+    """A durable run row claims one schedule minute, including legacy cron rows.
 
-    Replaces the old ``workflow_schedules.last_fired_at`` CAS, which could only
-    hold one stamp per schedule — catch-up claiming several minutes overwrote
-    the earlier stamp, so a released minute either never came back (lost fire)
-    or clearing the stamp made already-fired minutes claimable again (double
-    fire). A run row per (schedule, minute) survives restarts and cannot lie
-    about which minutes ran.
-
-    Rows predating migration 035 have both ``schedule_id`` and ``minute_key``
-    NULL, so an equality on ``schedule_id`` never sees them. A NULL
-    ``schedule_id`` run counts for every schedule of its workflow during that
-    minute — the row does not say which schedule fired. ``created_at`` is
-    checked in Python; pending rows have no ``started_at``.
+    Rows predating migration 035 have NULL claim columns. Only those carrying
+    the scheduler's input marker qualify for the legacy fallback; ordinary
+    manual/evidence runs on the same workflow must not suppress a cron minute.
     """
-    if (
-        db.query(models.WorkflowRun.id)
-        .filter(
-            models.WorkflowRun.schedule_id == schedule_id,
-            models.WorkflowRun.minute_key == minute_key,
-        )
-        .first()
-        is not None
-    ):
+    if db.query(models.WorkflowRun.id).filter(
+        models.WorkflowRun.schedule_id == schedule_id,
+        models.WorkflowRun.minute_key == minute_key,
+    ).first() is not None:
         return True
     window = _minute_key_dt(minute_key)
-    # Slack on both sides so the lexical SQLite comparison cannot drop a
-    # no-fraction ``HH:MM:00`` row. The minute itself is decided in Python.
-    lower = window - timedelta(minutes=1)
-    upper = window + timedelta(minutes=2)
-    workflow_id = (
-        db.query(models.WorkflowSchedule.workflow_id)
-        .filter(models.WorkflowSchedule.id == schedule_id)
-        .scalar()
-    )
+    # SQLite stores legacy whole-second timestamps without fractional seconds;
+    # use a wider SQL window, then decide the exact minute in Python.
+    lower, upper = window - timedelta(minutes=1), window + timedelta(minutes=2)
+    workflow_id = db.query(models.WorkflowSchedule.workflow_id).filter(
+        models.WorkflowSchedule.id == schedule_id,
+    ).scalar()
     legacy = [
         models.WorkflowRun.minute_key.is_(None),
         models.WorkflowRun.created_at >= lower,
         models.WorkflowRun.created_at < upper,
     ]
-    query = db.query(models.WorkflowRun.created_at)
+    query = db.query(models.WorkflowRun.created_at, models.WorkflowRun.input_text)
     if workflow_id is None:
         query = query.filter(*legacy, models.WorkflowRun.schedule_id == schedule_id)
     else:
@@ -153,15 +136,19 @@ def _schedule_minute_claimed(db, schedule_id: UUID, minute_key: str) -> bool:
             models.WorkflowVersion.id == models.WorkflowRun.workflow_version_id,
         ).filter(
             *legacy,
-            or_(
-                models.WorkflowRun.schedule_id == schedule_id,
-                and_(
-                    models.WorkflowRun.schedule_id.is_(None),
-                    models.WorkflowVersion.workflow_id == workflow_id,
-                ),
-            ),
+            models.WorkflowRun.schedule_id.is_(None),
+            models.WorkflowVersion.workflow_id == workflow_id,
         )
-    return any(_created_at_in_minute(created, window) for (created,) in query.all())
+    for created, input_text in query.all():
+        if not _created_at_in_minute(created, window):
+            continue
+        try:
+            payload = json.loads(input_text or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("scheduled") is True and payload.get("trigger") == "cron":
+            return True
+    return False
 
 
 
@@ -347,8 +334,15 @@ def _create_scheduled_run_row(
         return None
     db = SessionLocal()
     try:
+        from app.db.release_models import WorkflowRelease
+        workflow = db.get(models.Workflow, workflow_id)
+        release = db.get(WorkflowRelease, workflow.published_release_id) if workflow and workflow.published_release_id else None
+        if workflow is None or workflow.published_version_id != version_id or release is None or release.workflow_id != workflow_id or release.workflow_version_id != version_id:
+            return None
         run = models.WorkflowRun(
             workflow_version_id=version_id,
+            release_id=release.id,
+            execution_manifest_id=release.execution_manifest_id,
             status="pending",
             input_text=json.dumps({"scheduled": True, "trigger": "cron"}),
             schedule_id=schedule_id,

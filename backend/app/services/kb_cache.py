@@ -22,6 +22,7 @@ def load_workflow_kb_documents(
         models.KnowledgeDocument.title,
         models.KnowledgeDocument.text,
         models.KnowledgeDocument.source_name,
+        models.KnowledgeDocument.source_mime,
         models.KnowledgeDocument.source_document_id,
         models.KnowledgeDocument.chunk_index,
         models.KnowledgeDocument.chunk_start,
@@ -51,6 +52,7 @@ def load_workflow_kb_documents(
             "text": row.text,
             "embedding": row.embedding if include_embeddings else None,
             "source_name": row.source_name,
+            "source_mime": row.source_mime,
             "source_document_id": (
                 str(row.source_document_id) if row.source_document_id else None
             ),

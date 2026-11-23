@@ -31,6 +31,14 @@ from app.services.run_concurrency import count_active_runs, schedule_committed_r
 from app.services.workflow_capabilities import missing_provider_keys, validate_mcp_tool_bindings
 
 logger = logging.getLogger("aegis.invoke_runner")
+def _accepted_release(db: Session, workflow: models.Workflow, version: models.WorkflowVersion):
+    from app.db.release_models import WorkflowRelease
+    release = db.get(WorkflowRelease, workflow.published_release_id) if workflow.published_release_id else None
+    if release is None or release.workflow_id != workflow.id or release.workflow_version_id != version.id:
+        raise HTTPException(status_code=503, detail="Accepted release binding is unavailable")
+    return release
+
+
 
 
 class InvokeRequestBody(Protocol):
@@ -130,6 +138,7 @@ def create_invoked_run(
     workflow, version = authenticate_invoke(
         db, workflow_id, payload.version_id, headers, raw_body, path, internal=internal
     )
+    release = _accepted_release(db, workflow, version)
     check_deployment_rate_limit(str(workflow.deployment.id))
 
     breach = check_workflow_budget(db, workflow)
@@ -171,7 +180,8 @@ def create_invoked_run(
     )
     run = models.WorkflowRun(
         workflow_version_id=version.id,
-        status="pending",
+        release_id=release.id,
+        execution_manifest_id=release.execution_manifest_id,
         input_text=payload.input,
         session_id=session_id,
         # Staged on metrics_json (no dedicated column): execute_run reads it
@@ -208,6 +218,7 @@ def create_event_run(
     workflow, deployment, version = authenticate_event_webhook(
         db, workflow_id, headers, raw_body, path
     )
+    release = _accepted_release(db, workflow, version)
     check_deployment_rate_limit(str(deployment.id))
 
     breach = check_workflow_budget(db, workflow)
@@ -249,7 +260,8 @@ def create_event_run(
     )
     run = models.WorkflowRun(
         workflow_version_id=version.id,
-        status="pending",
+        release_id=release.id,
+        execution_manifest_id=release.execution_manifest_id,
         input_text=json.dumps(input_payload),
         session_id=session_id,
         metrics_json={"session_history": session_history} if session_history else None,

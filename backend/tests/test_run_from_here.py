@@ -23,6 +23,7 @@ from app.services.run_authoring import (
 )
 from app.services.graph_defaults import wrap_graph_with_trigger_end
 from app.services.workflow_context import WorkflowContext
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -234,8 +235,7 @@ def test_executor_pins_and_runs_from_here():
 def test_invoke_path_ignores_pin_and_run_from_here():
     wf = _seed_workflow_with_version()
     version_id = client.get(f"/api/workflows/{wf.id}").json()["latest_version"]["id"]
-    published = client.post(f"/api/workflows/{wf.id}/publish", json={"version_id": version_id})
-    assert published.status_code == 200, published.text
+    publish_version_direct(client, str(wf.id), version_id)
     issued = client.post(f"/api/workflows/{wf.id}/deploy/credentials/invoke_key")
     assert issued.status_code == 200, issued.text
     credential = issued.json()

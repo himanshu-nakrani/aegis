@@ -106,6 +106,7 @@ def _search_via_store(
                 "text": row.text,
                 "score": round(1.0 - distance, 4),
                 "source_name": row.source_name,
+                "source_mime": row.source_mime,
                 "source_document_id": (
                     str(row.source_document_id) if row.source_document_id else None
                 ),

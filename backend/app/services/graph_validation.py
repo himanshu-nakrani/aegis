@@ -60,8 +60,8 @@ def _error_branch_unsupported(data: dict) -> bool:
     node_type = data.get("nodeType", "agent")
     if node_type == "agent" and data.get("tools"):
         return False
-    if node_type in ERROR_BRANCH_UNSUPPORTED_TYPES:
-        return True
+    if node_type == "supervisor":
+        return False
     # Google-search tool nodes compile to a bare Agent with google_search tools —
     # they never set ctx.route, so stamping success edges with __ok__ dead-ends
     # the pipeline. Calculator/http tools are wrapped callables and are fine.
@@ -71,7 +71,7 @@ def _error_branch_unsupported(data: dict) -> bool:
         and data.get("searchProvider", "google") == "google"
     ):
         return True
-    return False
+    return node_type in ERROR_BRANCH_UNSUPPORTED_TYPES
 
 
 def _validate_error_edges(nodes: list[dict], edges: list[dict]) -> None:
@@ -285,6 +285,8 @@ def _reliability_policy_ignored(data: dict) -> bool:
         if node_type == "agent" and template_uses_expressions(data.get("instruction")):
             return False
         return True
+    if node_type == "supervisor":
+        return False
     if node_type == "join":
         return True
     if node_type == "tool":
@@ -586,13 +588,18 @@ def _validate_loop_and_schemas(nodes: list[dict]) -> None:
                 raise GraphValidationError(f"Loop '{node['id']}' maxIterations must be 1-25") from exc
             if iterations < 1 or iterations > 25:
                 raise GraphValidationError(f"Loop '{node['id']}' maxIterations must be 1-25")
-        if node_type == "agent" and data.get("outputSchema"):
+        if node_type in {"agent", "supervisor"} and data.get("outputSchema"):
             from app.services.output_schema import normalize_output_schema
 
             try:
                 normalize_output_schema(data.get("outputSchema"))
             except ValueError as exc:
                 raise GraphValidationError(f"Agent '{node['id']}' output schema: {exc}") from exc
+        if node_type in {"table_upsert", "table_lookup", "table_delete"}:
+            from app.services.data_table_nodes import table_node_config_error
+            error = table_node_config_error(data)
+            if error:
+                raise GraphValidationError(f"Table node '{node['id']}': {error}")
         if node_type == "kb_retrieve" and data.get("kbSource") == "library":
             if not str(data.get("knowledgeBaseId") or "").strip():
                 raise GraphValidationError(f"KB retrieve '{node['id']}' needs a knowledge library")

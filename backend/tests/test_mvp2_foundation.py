@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -112,8 +113,8 @@ def test_deploy_descriptor_after_publish_includes_mcp_tool():
     )
     version_id = wf["latest_version"]["id"]
 
-    publish = client.post(f"/api/workflows/{wf['id']}/publish", json={"version_id": version_id})
-    assert publish.status_code == 200, publish.text
+    publish_data = publish_version_direct(client, wf["id"], version_id)
+    assert publish_data["published_version_id"] == version_id
 
     resp = client.get(f"/api/workflows/{wf['id']}/deploy")
     assert resp.status_code == 200, resp.text

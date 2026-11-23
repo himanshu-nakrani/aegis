@@ -121,6 +121,7 @@ def apply_label_to_dataset(
         if existing is not None:
             if expected_output is not None:
                 existing.expected_output = expected_output
+                existing.dataset.revision += 1
                 db.flush()
             return existing
     if dataset is None:
@@ -138,5 +139,6 @@ def apply_label_to_dataset(
         )
     if expected_output is not None:
         item.expected_output = expected_output
+        dataset.revision += 1
         db.flush()
     return item

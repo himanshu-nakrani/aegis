@@ -156,6 +156,25 @@ class Settings(BaseSettings):
     resume_max_attempts: int = Field(default=3, ge=1, le=20)
     event_bus_notify_enabled: bool = True
     event_bus_poll_seconds: float = Field(default=30.0, ge=5.0, le=300.0)
+    # Immutable quality evidence and connector polling. Provider secrets are
+    # configuration, never stored in manifests or returned by connector APIs.
+    release_check_case_cap: int = Field(default=500, ge=1, le=5000)
+    release_check_max_total_tokens: int = Field(default=1_000_000, ge=1000)
+    evidence_retention_days: int = Field(default=90, ge=1, le=3650)
+    knowledge_connectors_enabled: bool = True
+    knowledge_sync_interval_seconds: int = Field(default=300, ge=30, le=86400)
+    knowledge_access_check_seconds: int = Field(default=300, ge=30, le=3600)
+    knowledge_sync_jitter_seconds: int = Field(default=30, ge=0, le=300)
+    knowledge_google_client_id: str = ""
+    knowledge_google_client_secret: str = ""
+    knowledge_google_redirect_uri: str = ""
+    knowledge_google_oauth_testing_mode: bool = False
+    knowledge_connector_access_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    knowledge_connector_max_file_bytes: int = Field(default=8 * 1024 * 1024, ge=1024)
+    knowledge_connector_max_files: int = Field(default=2000, ge=1, le=10000)
+    multimodal_ingest_enabled: bool = True
+    multimodal_max_bytes: int = Field(default=25 * 1024 * 1024, ge=1024)
+    plugin_marketplace_enabled: bool = True
 
 
 settings = Settings()

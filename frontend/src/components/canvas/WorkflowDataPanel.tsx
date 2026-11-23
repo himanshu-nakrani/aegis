@@ -19,6 +19,15 @@ import { InspectorSection, PanelStat, PanelStatGrid } from "@/components/canvas/
 import { api, ApiRequestError } from "@/lib/api";
 import { pollJob } from "@/lib/job-poll";
 import { queryKeys } from "@/lib/query-keys";
+import { DOCUMENT_ACCEPT, ingestionSummary } from "@/components/knowledge/media-upload";
+import type { KnowledgeDocument, KnowledgeUploadResponse } from "@/lib/api";
+type MediaDocument = KnowledgeDocument & { media_kind?: string | null; processing?: string | null };
+type MediaUploadResponse = KnowledgeUploadResponse & {
+  media_kind?: string | null;
+  processing?: string | null;
+  processing_model?: string | null;
+  truncated?: boolean;
+};
 
 interface WorkflowDataPanelProps {
   workflowId: string;
@@ -35,6 +44,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
+  const [uploadStatus, setUploadStatus] = useState<{ error: boolean; message: string } | null>(null);
   const [confirmAction, setConfirmAction] = useState<
     | { type: "delete-doc"; id: string; title: string }
     | { type: "clear-memory"; namespace?: string }
@@ -45,6 +55,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
     queryKey: queryKeys.workflowKnowledge(workflowId),
     queryFn: () => api.listKnowledge(workflowId),
   });
+  const mediaDocs = docs as MediaDocument[];
   const { data: memoryData, isLoading: memoryLoading } = useQuery({
     queryKey: queryKeys.workflowMemory(workflowId),
     queryFn: () => api.getWorkflowMemory(workflowId),
@@ -82,22 +93,28 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   };
   const handleUploadDoc = async () => {
     if (!uploadFile) {
-      toast.error("Choose a file to upload");
+      setUploadStatus({ error: true, message: "Choose a file to upload." });
       return;
     }
     setUploading(true);
+    setUploadStatus(null);
     try {
       const result = await api.uploadKnowledgeDocument(workflowId, uploadFile, title.trim() || undefined);
+      const mediaResult = result as MediaUploadResponse;
       setUploadFile(null);
       setFileInputKey((key) => key + 1);
       await queryClient.invalidateQueries({ queryKey: queryKeys.workflowKnowledge(workflowId) });
-      toast.success(`${result.chunks_created} chunks indexed from ${result.filename}`);
+      setUploadStatus({
+        error: false,
+        message: `${result.chunks_created} searchable chunks indexed from ${result.filename}. ${ingestionSummary(mediaResult)}`,
+      });
     } catch (error) {
-      if (error instanceof ApiRequestError && error.status === 413) {
-        toast.error("File too large (8 MB max)");
-      } else {
-        toast.error(error instanceof Error ? error.message : "File upload failed");
-      }
+      setUploadStatus({
+        error: true,
+        message: error instanceof ApiRequestError && error.status === 413
+          ? "File too large (8 MB max)"
+          : error instanceof Error ? error.message : "File upload failed",
+      });
     } finally {
       setUploading(false);
     }
@@ -252,7 +269,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
 
         {docs.length > 0 ? (
           <VirtualList
-            items={docs}
+            items={mediaDocs}
             itemHeight={72}
             maxHeight={240}
             className="space-y-2"
@@ -273,6 +290,11 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                           embedded
                         </Badge>
                       )}
+                        {doc.media_kind && (
+                          <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-2xs">
+                            {doc.media_kind === "image" ? "Gemini description" : "Gemini transcript"}
+                          </Badge>
+                        )}
                     </p>
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted">{doc.text}</p>
                   </div>
@@ -351,7 +373,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                 key={fileInputKey}
                 id={`${baseId}-doc-file`}
                 type="file"
-                accept=".pdf,.docx,.md,.txt"
+                accept={DOCUMENT_ACCEPT}
                 size="sm"
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
                 className="text-xs file:text-xs"
@@ -367,7 +389,17 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                 {uploading ? "Uploading…" : "Upload file"}
               </Button>
             </div>
-            <p className="text-2xs text-subtle">PDF, DOCX, Markdown, or text — up to 8 MB.</p>
+            <p className="text-2xs leading-4 text-subtle">
+              PDF, DOCX, text, supported images/audio/video — up to 8 MB. Media is sent to the configured Gemini model and indexed only after it returns a description/transcript. Citation offsets refer to generated text.
+            </p>
+            {uploading && uploadFile && (
+              <p role="status" className="text-xs text-muted">Processing media with Gemini and indexing searchable text…</p>
+            )}
+            {uploadStatus && (
+              <p role={uploadStatus.error ? "alert" : "status"} className={`rounded-md border p-2 text-xs leading-4 ${uploadStatus.error ? "border-destructive/40 text-destructive" : "border-border text-muted"}`}>
+                {uploadStatus.message}
+              </p>
+            )}
           </div>
           <div className="space-y-1 border-t border-border pt-3">
             <Label htmlFor={`${baseId}-bulk-import`} className="text-xs">

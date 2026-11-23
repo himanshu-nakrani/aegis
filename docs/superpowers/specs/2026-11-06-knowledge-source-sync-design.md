@@ -1,6 +1,6 @@
 # Continuously synced knowledge sources — Google Drive
 
-**Status:** Proposed design; no application behavior described below is shipped unless explicitly listed in §2.  
+**Status:** Connector UI and revision machinery exist. Live Google Drive, Notion, and S3 sync are not verified. 2026-11-23 browser check: all three providers disabled because authenticated owner accounts are required; no ingestion started.  
 **Date:** 2026-11-06
 **Companion designs:** [Quality-gated publishing](2026-11-06-quality-gated-publishing-design.md) and [Eval-backed run repair](2026-11-06-eval-backed-run-repair-design.md).
 

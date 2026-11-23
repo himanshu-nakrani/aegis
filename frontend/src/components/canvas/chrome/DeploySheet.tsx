@@ -247,6 +247,13 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
           </div>
         )}
       </div>
+      <div className="space-y-3 border-b border-border px-5 py-4">
+        <FieldLabel>Release attestation</FieldLabel>
+        <div className="flex justify-between text-xs"><span className="text-muted">Status</span><span className={publishedQuery.data?.attestation_status === "validated" ? "text-success" : "text-warning"}>{publishedQuery.data?.attestation_status ?? "legacy_unattested"}</span></div>
+        <div className="flex justify-between text-xs"><span className="text-muted">Generation</span><span>{publishedQuery.data?.publication_generation ?? 0}</span></div>
+        {publishedQuery.data?.manifest_hash ? <CodeBlock value={publishedQuery.data.manifest_hash} label="manifest hash" /> : null}
+        {publishedQuery.data?.release_check_id ? <p className="break-all font-mono text-[10px] text-muted">Release check {publishedQuery.data.release_check_id}</p> : null}
+      </div>
 
       <Tabs
         value={tab}

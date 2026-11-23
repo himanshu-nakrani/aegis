@@ -1,4 +1,4 @@
-from __future__ import annotations
+from copy import deepcopy
 
 import asyncio
 import json
@@ -610,6 +610,7 @@ async def _run_workflow(
     authoring_overrides: dict[str, Any] | None = None,
     resume_plan: dict[str, Any] | None = None,
     session_history: list[dict[str, Any]] | None = None,
+    resolved_manifest=None,
 ) -> None:
     guardrail_results: dict[str, GuardrailResult] = {}
 
@@ -694,6 +695,9 @@ async def _run_workflow(
         graph_json = apply_model_override(graph_json, model_override)
 
     context_ref = workflow_context.to_dict()
+    evidence_memory = (authoring_overrides or {}).get("_evidence_memory")
+    if authoring_overrides and authoring_overrides.get("_release_pins"):
+        context_ref.update(authoring_overrides["_release_pins"])
     # Preserve pinned last_output across the trigger passthrough so rewired
     # frontier/start nodes receive the pinned seed (not raw input) as their
     # node_input and {{last_output}} stays the latest pinned output.
@@ -705,8 +709,9 @@ async def _run_workflow(
             context_ref["_seeded_last_output"] = last
     run_key = str(run_id)
     context_ref["_run_id"] = run_key
-    if workflow_id is not None:
-        context_ref["_user_id"] = str(workflow_user_id) if workflow_user_id else None
+    if workflow_user_id is not None:
+        context_ref["_user_id"] = str(workflow_user_id)
+    if workflow_id is not None and evidence_memory is None:
         context_ref["_workflow_id"] = str(workflow_id)
 
         def _load_memory() -> Any:
@@ -720,6 +725,8 @@ async def _run_workflow(
 
         persisted = await asyncio.to_thread(_load_memory)
         merge_memory_into_context(context_ref, persisted)
+    elif evidence_memory is not None:
+        context_ref["memory"] = deepcopy(evidence_memory)
         # KB documents are lazy-loaded (and cached in context_ref) by the first
         # workflow-sourced kb_retrieve node that runs; see _make_kb_retrieve_fn.
 
@@ -836,7 +843,7 @@ async def _run_workflow(
 
     context_ref["_resume_after_tool_approval"] = _resume_after_tool_approval
 
-    if workflow_user_id is not None:
+    if workflow_user_id is not None and resolved_manifest is None:
 
         def _enrich_graph(current_graph: dict) -> dict:
             # Single-thread unit of work; returns a plain enriched graph dict.
@@ -851,12 +858,15 @@ async def _run_workflow(
                 preset_db.close()
 
         graph_json = await asyncio.to_thread(_enrich_graph, graph_json)
+    if resolved_manifest is None:
+        guardrail_policy_plugin = await asyncio.to_thread(
+            _resolve_workflow_guardrail_plugin, graph_json, workflow_user_id
+        )
+        if guardrail_policy_plugin is not None:
+            context_ref["_guardrail_policy_plugin"] = guardrail_policy_plugin
+    else:
+        guardrail_policy_plugin = None
 
-    guardrail_policy_plugin = await asyncio.to_thread(
-        _resolve_workflow_guardrail_plugin, graph_json, workflow_user_id
-    )
-    if guardrail_policy_plugin is not None:
-        context_ref["_guardrail_policy_plugin"] = guardrail_policy_plugin
 
     # Shared execution-boundary endpoint gate: every run path (inline, worker,
     # invoke, schedule, resume) funnels through here before compile, so the
@@ -980,6 +990,8 @@ async def _run_workflow(
         await asyncio.shield(_persist_captured_spans(run_id, metadata, author_lookup, token_tracker, trace_plugin, list((context_ref or {}).get("_direct_llm_calls") or [])))
         raise
     finally:
+        if evidence_memory is not None:
+            return
         memory_db = _run_session()
         try:
             flush = asyncio.ensure_future(
@@ -2068,16 +2080,62 @@ async def execute_run(run_id: uuid.UUID) -> None:
             workflow_id = str(workflow.id) if workflow else None
             workflow_name = workflow.name if workflow else None
             webhook_url = workflow.webhook_url if workflow else None
+            persisted_overrides = run.authoring_overrides_json or None
+            resolved_manifest = None
             graph_json = run.version.graph_json
+            if run.execution_manifest_id:
+                from app.db.release_models import ExecutionManifest, WorkflowRelease
+                manifest = setup_db.query(ExecutionManifest).filter(
+                    ExecutionManifest.id == run.execution_manifest_id,
+                    ExecutionManifest.workflow_id == workflow.id,
+                    ExecutionManifest.user_id == workflow.user_id,
+                    ExecutionManifest.workflow_version_id == run.workflow_version_id,
+                ).first() if workflow else None
+                if manifest is None:
+                    raise ValueError("Execution manifest does not match this run's immutable workflow version")
+                if run.release_id:
+                    release = setup_db.query(WorkflowRelease).filter(
+                        WorkflowRelease.id == run.release_id,
+                        WorkflowRelease.user_id == workflow.user_id,
+                        WorkflowRelease.workflow_id == workflow.id,
+                        WorkflowRelease.workflow_version_id == run.workflow_version_id,
+                        WorkflowRelease.execution_manifest_id == run.execution_manifest_id,
+                    ).first() if workflow else None
+                    if release is None:
+                        raise ValueError("Accepted release does not match this run's immutable execution manifest")
+                graph_json = manifest.resolved_graph_json
+                descriptors = (manifest.dependencies_json or {}).get("nodes") or []
+                knowledge_pins = {
+                    str(descriptor["node_id"]): descriptor["knowledge"]
+                    for descriptor in descriptors if descriptor.get("knowledge")
+                }
+                subworkflow_pins = {
+                    str(descriptor["sub_workflow"]["workflow_id"]): descriptor["sub_workflow"]["workflow_version_id"]
+                    for descriptor in descriptors if descriptor.get("sub_workflow")
+                }
+                persisted_overrides = {
+                    **(persisted_overrides or {}),
+                    "_release_pins": {
+                        "_releaseSubWorkflowVersions": subworkflow_pins,
+                        "_knowledge_revision_pins": knowledge_pins,
+                    },
+                }
             input_text = run.input_text or ""
             workflow_uuid = workflow.id if workflow else None
             workflow_user_id = workflow.user_id if workflow else None
-            # Persisted pin/run-from-here overrides — the worker process never
-            # populates the in-memory registry, so read them off the run row.
-            persisted_overrides = run.authoring_overrides_json or None
             # Invoke-path session rehydration, staged on metrics_json at run
             # creation (see platform._create_invoked_run).
             session_history = (run.metrics_json or {}).get("session_history") or None
+            evidence_mode = bool((run.metrics_json or {}).get("evidence_mode"))
+            if evidence_mode:
+                session_history = (run.metrics_json or {}).get("evaluation_session_context") or None
+                evidence_memory = (run.metrics_json or {}).get("evaluation_memory_context") or {}
+                persisted_overrides = {**(persisted_overrides or {}), "_evidence_memory": evidence_memory}
+                from app.services.execution_manifests import read_only_preflight
+                if manifest is None:
+                    raise ValueError("Evidence workflow requires its sealed execution manifest")
+                if read_only_preflight(manifest):
+                    raise ValueError("Evidence workflow is not read-only")
 
             # Durable-run resume: authored pins become 'skipped' checkpoints
             # (so a later resume never re-executes them), then the checkpoint
@@ -2224,15 +2282,7 @@ async def execute_run(run_id: uuid.UUID) -> None:
             if notify_run:
                 await _notify_observability(notify_run, "run_started", trace_id=trace_id)
 
-            overrides = _authoring_overrides.pop(run_key, None)
-            if overrides is None and persisted_overrides:
-                # Worker mode (or any process that didn't create the run): the
-                # in-memory registry is empty, so fall back to the run row.
-                overrides = {
-                    "pinned_outputs": persisted_overrides.get("pinned_outputs") or {},
-                    "start_node_id": persisted_overrides.get("start_node_id"),
-                    "model_override": persisted_overrides.get("model_override"),
-                }
+            overrides = {**(persisted_overrides or {}), **(_authoring_overrides.pop(run_key, None) or {})}
             outcome_status: str | None = None
             try:
                 await _run_workflow(
@@ -2246,6 +2296,7 @@ async def execute_run(run_id: uuid.UUID) -> None:
                     authoring_overrides=overrides,
                     resume_plan=resume_plan,
                     session_history=session_history,
+                    resolved_manifest=resolved_manifest,
                 )
             except BaseException as failure:
                 # Hard failures raise out of the span; the outer handlers persist

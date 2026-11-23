@@ -11,7 +11,7 @@ from app.schemas.workflow import GuardrailPreviewRequest, GuardrailPreviewRespon
 from app.services.cron_utils import cron_is_valid, cron_next_runs
 from app.services.guardrail import apply_fail_behavior, validate_guardrail_content
 from app.config import settings
-from app.services.node_registry import NODE_REGISTRY
+from app.services.node_registry import register_node_definitions
 from app.services.tracing import is_tracing_enabled
 from app.services.online_sampling import get_online_eval_sample_rate, set_online_eval_sample_rate
 
@@ -34,8 +34,9 @@ class OnlineSamplingUpdate(BaseModel):
 
 
 @router.get("/nodes")
-def list_node_types(_user_id: UUID = Depends(get_current_user_id)):
-    return {"nodes": NODE_REGISTRY}
+def list_node_types(user_id: UUID = Depends(get_current_user_id)):
+    nodes, _plugins = register_node_definitions(user_id)
+    return {"nodes": nodes}
 
 
 @router.get("/models")

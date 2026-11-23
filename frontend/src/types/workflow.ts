@@ -30,6 +30,7 @@ export type NodeType =
   | "filter"
   | "set_fields"
   | "agent"
+  | "supervisor"
   | "tool"
   | "evaluation"
   | "guardrail"
@@ -51,10 +52,14 @@ export type NodeType =
   | "integration"
   | "iteration"
   | "loop"
+  | "table_upsert"
+  | "table_lookup"
+  | "table_delete"
   | "note"
-  | "group";
+  | "group"
+  | `plugin:${string}:${string}`;
 
-export type IntegrationType = "slack" | "discord" | "email" | "postgres";
+export type IntegrationType = "slack" | "discord" | "email" | "postgres" | "graphql" | "notion";
 /** LLM provider ids for multi-provider agent/guardrail nodes. "google" uses the
  *  server env key; "ollama" is keyless (local daemon, base URL per node/env);
  *  the rest bind a same-typed credential. */
@@ -71,6 +76,7 @@ export type ProviderId =
 export type CredentialType =
   | IntegrationType
   | Exclude<ProviderId, "google" | "ollama">
+  | "oauth"
   | "mcp";
 
 export type MCPServerConfig =
@@ -181,8 +187,9 @@ export interface NodeComment {
 
 /** Reusable canvas declarations or cached tools from a named MCP credential. */
 export type AgentToolReference =
-  | { kind: "node"; nodeId: string; requireApproval?: boolean }
-  | { kind: "mcp"; credentialId: string; toolName: string; requireApproval?: boolean };
+  | { kind: "node"; nodeId: string; requireApproval?: boolean; description?: string }
+  | { kind: "mcp"; credentialId: string; toolName: string; requireApproval?: boolean }
+  | { kind: "workflow"; workflowId: string; description?: string; inputTemplate?: string; requireApproval?: boolean };
 
 export interface NodeData extends Record<string, unknown> {
   label: string;
@@ -224,6 +231,8 @@ export interface NodeData extends Record<string, unknown> {
   maxToolIterations?: number;
   /** Cumulative reported prompt, completion and thinking tokens, including nested calls. Defaults to 8192. */
   tokenBudget?: number;
+  /** Supervisor cap on specialist/workflow calls in one node invocation. */
+  maxDelegations?: number;
   toolType?: ToolType;
   searchProvider?: SearchProvider;
   criteria?: string;
@@ -288,6 +297,11 @@ export interface NodeData extends Record<string, unknown> {
   iterationMode?: IterationMode;
   maxItems?: number;
   onItemError?: IterationErrorMode;
+  tableId?: string;
+  tableName?: string;
+  tableKey?: string;
+  tableFields?: Record<string, string>;
+  tableMerge?: boolean;
   integrationType?: IntegrationType;
   credentialId?: string;
   credentialName?: string;
@@ -295,6 +309,20 @@ export interface NodeData extends Record<string, unknown> {
   integrationSubject?: string;
   integrationBody?: string;
   integrationQuery?: string;
+  graphqlUrl?: string;
+  graphqlQuery?: string;
+  graphqlVariables?: string;
+  notionOperation?: "search" | "read_page" | "read_block";
+  notionQuery?: string;
+  notionPageId?: string;
+  notionBlockId?: string;
+  notionPageSize?: number;
+  /** Installed declarative package provenance. Runtime adapters are resolved server-side. */
+  pluginType?: string;
+  pluginId?: string;
+  pluginSlug?: string;
+  pluginVersion?: string;
+  pluginConfig?: Record<string, unknown>;
   // Annotation
   noteText?: string;
   /** Node-anchored comments (annotations). Additive: persisted in graph JSON as
@@ -371,6 +399,8 @@ export interface Workflow {
   created_at: string;
   updated_at: string;
   latest_version?: WorkflowVersion | null;
+  draft_version?: WorkflowVersion | null;
+  draft_revision?: number;
 }
 
 export interface WorkflowVersion {
@@ -379,6 +409,7 @@ export interface WorkflowVersion {
   version_number: number;
   graph_json: WorkflowGraph;
   created_at: string;
+  graph_hash?: string | null;
 }
 
 export interface WorkflowVersionListItem {
@@ -387,6 +418,7 @@ export interface WorkflowVersionListItem {
   version_number: number;
   created_at: string;
   node_count: number;
+  version_kind?: string;
 }
 
 export interface WorkflowListItem {
@@ -528,6 +560,7 @@ export interface DatasetSummary {
   workflow_id: string;
   name: string;
   item_count: number;
+  revision: number;
   created_at: string | null;
 }
 

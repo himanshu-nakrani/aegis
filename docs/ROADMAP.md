@@ -79,8 +79,10 @@ Priority key: **P0** = table-stakes the app conspicuously lacks; **P1** = depth 
 - **Status (substantially shipped 2026-10, phase 6):** user-owned knowledge libraries on
   `/knowledge` with paste/file/URL ingest, configurable chunk strategy (sentence/paragraph/fixed),
   keyword/BM25/TF-IDF/embedding/hybrid-RRF retrieval, optional LLM rerank and query rewrite,
-  tag filters, a query bench, and `kb_retrieve` source-library + method overrides. Remaining:
-  multimodal content and Drive/Notion/S3 source connectors.
+  tag filters, a query bench, and `kb_retrieve` source-library + method overrides. Connector
+  controls and multimodal capability reporting exist. Live Drive/Notion/S3 sync and a real media
+  ingest were not verified: without authenticated ownership and encryption, all three providers
+  stay disabled and connecting does not start ingestion.
 
 ### P1.2 · Evaluation rigor — online evals + CI gates
 - **Gap:** have datasets/experiments/eval scores; likely missing **LLM-as-judge with custom
@@ -92,6 +94,12 @@ Priority key: **P0** = table-stakes the app conspicuously lacks; **P1** = depth 
   toggle for publish; an online-eval sampler that scores a fraction of prod runs and feeds the
   dashboard.
 - **Effort:** M.
+
+- **Status (2026-11-23):** quality-gated publication and human-directed repair are implemented.
+  A browser repair with an invalid Gemini key saved a reviewed instruction as an unpublished
+  candidate, ran paired validation, and adopted it only as an unvalidated draft. The experiment
+  was inconclusive (`run_not_terminal`, no scores). That is not a measured repair, and nothing
+  was published.
 
 ### P1.3 · Durable execution / run resilience
 - **Gap:** runs are in-process asyncio (we just added orphaned-run reconciliation); no

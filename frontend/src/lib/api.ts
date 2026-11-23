@@ -30,6 +30,7 @@ import type {
   WorkflowVersion,
   WorkflowVersionListItem,
 } from "@/types/workflow";
+import type { KnowledgeRevision } from "@/lib/knowledge-source-api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -134,6 +135,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     throw new ApiRequestError(response.status, `Request failed: ${response.status} (non-JSON response)`);
   }
 }
+export { request as apiRequest };
 
 // ---- MVP 2 read-endpoint contracts (backend Milestone 0C) ----
 
@@ -747,6 +749,29 @@ export const api = {
     }),
   reindexKnowledgeBase: (id: string) =>
     request<{ reindexed: number }>(`/api/knowledge/${id}/reindex`, { method: "POST" }),
+  listKnowledgeRevisions: (id: string) =>
+    request<{ items: KnowledgeRevision[] }>(`/api/knowledge/${id}/revisions`),
+  queryKnowledgeRevision: (
+    id: string,
+    revisionId: string,
+    payload: {
+      query: string;
+      settings?: Partial<KnowledgeSettings>;
+      tags?: string[];
+      top_k?: number;
+      method?: string;
+    }
+  ) =>
+    request<KnowledgeQueryResult & {
+      revision_id?: string;
+      content_hash?: string;
+      access_generation?: number;
+      scope_kind?: string;
+      scope_id?: string;
+    }>(`/api/knowledge/${id}/revisions/${revisionId}/query`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   queryKnowledgeBase: (
     id: string,
     payload: {
@@ -769,7 +794,7 @@ export const api = {
     request<{ enabled: boolean; ui_base_url: string | null }>("/api/meta/tracing"),
   saveVersion: (
     workflowId: string,
-    payload: { graph_json: WorkflowGraph; save_as_new_version?: boolean }
+    payload: { graph_json: WorkflowGraph; save_as_new_version?: boolean; expected_draft_revision?: number }
   ) =>
     request<WorkflowVersion>(`/api/workflows/${workflowId}/versions`, {
       method: "POST",
@@ -1314,10 +1339,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  publishVersion: (workflowId: string, versionId: string) =>
-    request<{ published_version_id: string; published_version_number: number }>(
+  publishVersion: (workflowId: string, payload: { version_id: string; release_check_id: string; execution_manifest_id?: string | null; evaluation_snapshot_id?: string | null; expected_publication_generation: number; expected_policy_revision?: number | null }) =>
+    request<{ published_version_id: string; published_version_number: number; execution_manifest_id: string }>(
       `/api/workflows/${workflowId}/publish`,
-      { method: "POST", body: JSON.stringify({ version_id: versionId }) }
+      { method: "POST", body: JSON.stringify(payload) }
     ),
   getOpsConfig: () => request<OpsConfig>("/api/meta/ops-config"),
   updateOnlineEvalSampleRate: (rate: number) =>
@@ -1326,7 +1351,7 @@ export const api = {
       body: JSON.stringify({ online_eval_sample_rate: rate }),
     }),
   getPublished: (workflowId: string) =>
-    request<{ published_version_id: string | null; published_version_number: number | null }>(
+    request<{ published_version_id: string | null; published_version_number: number | null; publication_generation: number; attestation_status: "validated" | "legacy_unattested" | "unpublished"; release_id: string | null; release_check_id: string | null; execution_manifest_id: string | null; evaluation_snapshot_id: string | null; policy_revision: number | null; policy_hash: string | null; manifest_hash: string | null; graph_hash: string | null; dependency_hash: string | null; runtime_fingerprint: string | null }>(
       `/api/workflows/${workflowId}/published`
     ),
   cancelRun: (id: string) =>

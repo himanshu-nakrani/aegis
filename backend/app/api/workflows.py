@@ -40,6 +40,7 @@ from app.services.documents import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
     MAX_UPLOAD_BYTES,
+    MediaConfigurationError,
     chunk_text,
     parse_document,
 )
@@ -49,6 +50,7 @@ from app.services.schedule_info import list_user_scheduled_workflows, list_workf
 from app.services.workflow_import import WorkflowImportError, normalize_workflow_import
 from app.services.workflow_capabilities import validate_mcp_tool_bindings
 
+from app.services.workflow_versions import append_version, draft_version, workflow_response
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
 # Endpoint-side write bounds: these dict/str payloads land in JSON or
@@ -85,12 +87,7 @@ def _get_user_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.
 
 
 def _latest_version(db: Session, workflow_id: UUID) -> models.WorkflowVersion | None:
-    return (
-        db.query(models.WorkflowVersion)
-        .filter(models.WorkflowVersion.workflow_id == workflow_id)
-        .order_by(models.WorkflowVersion.version_number.desc())
-        .first()
-    )
+    return draft_version(db, workflow_id)
 
 
 @router.get("", response_model=list[WorkflowListItem])
@@ -158,13 +155,7 @@ def create_workflow(
     db.add(workflow)
     db.flush()
 
-    version = models.WorkflowVersion(
-        workflow_id=workflow.id,
-        version_number=1,
-        graph_json=payload.graph_json,
-    )
-    db.add(version)
-    db.flush()
+    version, _ = append_version(db, workflow, payload.graph_json, expected_draft_revision=0)
     sync_workflow_schedule(
         db,
         workflow_id=workflow.id,
@@ -174,15 +165,7 @@ def create_workflow(
     db.commit()
     db.refresh(workflow)
 
-    return WorkflowResponse(
-        id=workflow.id,
-        name=workflow.name,
-        description=workflow.description,
-        webhook_url=workflow.webhook_url,
-        created_at=workflow.created_at,
-        updated_at=workflow.updated_at,
-        latest_version=WorkflowVersionResponse.model_validate(version),
-    )
+    return workflow_response(db, workflow)
 
 
 @router.get("/schedules", response_model=list[ScheduledWorkflowInfo])
@@ -295,26 +278,12 @@ def import_workflow(
     db.add(workflow)
     db.flush()
 
-    version = models.WorkflowVersion(
-        workflow_id=workflow.id,
-        version_number=1,
-        graph_json=graph,
-    )
-    db.add(version)
-    db.flush()
+    version, _ = append_version(db, workflow, graph, expected_draft_revision=0)
     sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=graph)
     db.commit()
     db.refresh(workflow)
 
-    return WorkflowResponse(
-        id=workflow.id,
-        name=workflow.name,
-        description=workflow.description,
-        webhook_url=workflow.webhook_url,
-        created_at=workflow.created_at,
-        updated_at=workflow.updated_at,
-        latest_version=WorkflowVersionResponse.model_validate(version),
-    )
+    return workflow_response(db, workflow)
 
 
 @router.get("/{workflow_id}", response_model=WorkflowResponse)
@@ -324,16 +293,7 @@ def get_workflow(
     user_id: UUID = Depends(get_current_user_id),
 ):
     workflow = _get_user_workflow(db, workflow_id, user_id)
-    latest = _latest_version(db, workflow_id)
-    return WorkflowResponse(
-        id=workflow.id,
-        name=workflow.name,
-        description=workflow.description,
-        webhook_url=workflow.webhook_url,
-        created_at=workflow.created_at,
-        updated_at=workflow.updated_at,
-        latest_version=WorkflowVersionResponse.model_validate(latest) if latest else None,
-    )
+    return workflow_response(db, workflow)
 
 
 @router.get("/{workflow_id}/quality")
@@ -408,41 +368,19 @@ def import_into_workflow(
         )
         if not workflow:
             raise HTTPException(status_code=404, detail="Workflow not found")
-        latest = _latest_version(db, workflow_id)
-        # Never mutate a published version in place — fork a new version so
-        # /v1/invoke keeps serving the pinned published graph (mirrors save_version).
-        published_id = getattr(workflow, "published_version_id", None)
-        must_fork = (
-            payload.save_as_new_version
-            or latest is None
-            or (published_id is not None and latest is not None and latest.id == published_id)
-        )
-        if must_fork:
-            version_number = (latest.version_number + 1) if latest else 1
-            version = models.WorkflowVersion(
-                workflow_id=workflow_id,
-                version_number=version_number,
-                graph_json=graph,
-            )
-            db.add(version)
-            try:
-                db.flush()
-            except IntegrityError:
-                db.rollback()
-                continue
-        else:
-            latest.graph_json = graph
-            version = latest
-
-        # Schedules follow the published version (see save_version); skip while published.
-        if published_id is None:
-            sync_workflow_schedule(
-                db,
-                workflow_id=workflow_id,
-                version_id=version.id,
-                graph_json=version.graph_json,
-            )
+        published_id = workflow.published_version_id
         try:
+            version, _ = append_version(
+                db,
+                workflow,
+                graph,
+                expected_draft_revision=None,
+                save_as_new_version=payload.save_as_new_version,
+            )
+            if published_id is None:
+                sync_workflow_schedule(
+                    db, workflow_id=workflow_id, version_id=version.id, graph_json=version.graph_json
+                )
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -451,10 +389,7 @@ def import_into_workflow(
         clear_compile_cache()
         return version
 
-    raise HTTPException(
-        status_code=409,
-        detail="Version conflict: concurrent saves collided. Please retry.",
-    )
+    raise HTTPException(status_code=409, detail="Version conflict: concurrent saves collided. Please retry.")
 
 
 @router.get("/{workflow_id}/export")
@@ -506,17 +441,7 @@ def update_workflow(
 
     db.commit()
     db.refresh(workflow)
-    latest = _latest_version(db, workflow_id)
-
-    return WorkflowResponse(
-        id=workflow.id,
-        name=workflow.name,
-        description=workflow.description,
-        webhook_url=workflow.webhook_url,
-        created_at=workflow.created_at,
-        updated_at=workflow.updated_at,
-        latest_version=WorkflowVersionResponse.model_validate(latest) if latest else None,
-    )
+    return workflow_response(db, workflow)
 
 
 @router.get("/{workflow_id}/versions", response_model=list[WorkflowVersionListItem])
@@ -588,45 +513,19 @@ def save_version(
         )
         if not workflow:
             raise HTTPException(status_code=404, detail="Workflow not found")
-        latest = _latest_version(db, workflow_id)
-        # Never mutate a published version in place — fork a new version so
-        # /v1/invoke keeps serving the pinned published graph.
-        published_id = getattr(workflow, "published_version_id", None)
-        must_fork = (
-            payload.save_as_new_version
-            or latest is None
-            or (published_id is not None and latest is not None and latest.id == published_id)
-        )
-        if must_fork:
-            version_number = (latest.version_number + 1) if latest else 1
-            version = models.WorkflowVersion(
-                workflow_id=workflow_id,
-                version_number=version_number,
-                graph_json=payload.graph_json,
-            )
-            db.add(version)
-            try:
-                db.flush()
-            except IntegrityError:
-                # Lost the race for version_number (SQLite ignores FOR UPDATE):
-                # roll back, re-read latest, and try the next slot.
-                db.rollback()
-                continue
-        else:
-            latest.graph_json = payload.graph_json
-            version = latest
-
-        # Schedules follow the published version: while published, draft saves
-        # must not re-pin rows or delete live crons — publish_version re-syncs
-        # from the published graph. Unpublished workflows sync from the draft.
-        if published_id is None:
-            sync_workflow_schedule(
-                db,
-                workflow_id=workflow_id,
-                version_id=version.id,
-                graph_json=version.graph_json,
-            )
+        published_id = workflow.published_version_id
         try:
+            version, _ = append_version(
+                db,
+                workflow,
+                payload.graph_json,
+                expected_draft_revision=payload.expected_draft_revision,
+                save_as_new_version=payload.save_as_new_version,
+            )
+            if published_id is None:
+                sync_workflow_schedule(
+                    db, workflow_id=workflow_id, version_id=version.id, graph_json=version.graph_json
+                )
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -635,10 +534,8 @@ def save_version(
         clear_compile_cache()
         return version
 
-    raise HTTPException(
-        status_code=409,
-        detail="Version conflict: concurrent saves collided. Please retry.",
-    )
+    raise HTTPException(status_code=409, detail="Version conflict: concurrent saves collided. Please retry.")
+
 
 
 @router.post("/{workflow_id}/duplicate", response_model=WorkflowResponse)
@@ -662,12 +559,7 @@ def duplicate_workflow(
     db.add(copy)
     db.flush()
 
-    version = models.WorkflowVersion(
-        workflow_id=copy.id,
-        version_number=1,
-        graph_json=latest.graph_json,
-    )
-    db.add(version)
+    version, _ = append_version(db, copy, latest.graph_json, expected_draft_revision=0)
     db.flush()
     sync_workflow_schedule(
         db,
@@ -678,15 +570,7 @@ def duplicate_workflow(
     db.commit()
     db.refresh(copy)
 
-    return WorkflowResponse(
-        id=copy.id,
-        name=copy.name,
-        description=copy.description,
-        webhook_url=copy.webhook_url,
-        created_at=copy.created_at,
-        updated_at=copy.updated_at,
-        latest_version=WorkflowVersionResponse.model_validate(version),
-    )
+    return workflow_response(db, copy)
 
 
 def _flatten_eval_scores(raw_scores: dict) -> dict:
@@ -1039,10 +923,12 @@ def _index_uploaded_chunks(
     try:
         _get_user_workflow(db, workflow_id, user_id)
         try:
-            text, truncated = parse_document(filename, content, mime)
+            parsed = parse_document(filename, content, mime)
+        except MediaConfigurationError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        chunks = chunk_text(text, DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP)
+        chunks = chunk_text(parsed.text, DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP)
         if not chunks:
             raise HTTPException(status_code=400, detail="Document has no readable text")
         base_title = ((title or "").strip() or filename)[:_DOC_TITLE_MAX]
@@ -1059,7 +945,9 @@ def _index_uploaded_chunks(
                 text=chunk["text"],
                 source_document_id=source_id,
                 source_name=filename,
-                source_mime=(mime or None)[:_SOURCE_MIME_MAX] if mime else None,
+                source_mime=(parsed.source_mime or mime or None)[:_SOURCE_MIME_MAX]
+                if (parsed.source_mime or mime)
+                else None,
                 chunk_index=index,
                 chunk_start=chunk["start"],
                 chunk_end=chunk["end"],
@@ -1067,6 +955,9 @@ def _index_uploaded_chunks(
             db.add(row)
             db.flush()
             apply_embedding(row, db)
+        from app.db import knowledge_models as km
+        from app.services.knowledge_revisions import activate_manual_inline
+        activate_manual_inline(db, user_id, workflow_id, documents=[{"remote_file_id": str(source_id), "name": filename, "text": parsed.text, "mime": parsed.source_mime or mime or "text/plain", "tags": []}], settings={})
         db.commit()
         return UploadKnowledgeResponse(
             document_id=source_id,
@@ -1074,8 +965,11 @@ def _index_uploaded_chunks(
             chunk_size=DEFAULT_CHUNK_SIZE,
             overlap=DEFAULT_CHUNK_OVERLAP,
             filename=filename,
-            mime=mime,
-            truncated=truncated,
+            mime=parsed.source_mime or mime,
+            truncated=parsed.truncated,
+            media_kind=parsed.media_kind,
+            processing=parsed.processing or "text_extraction",
+            processing_model=parsed.processing_model,
         )
     except Exception:
         db.rollback()
@@ -1130,15 +1024,18 @@ async def upload_knowledge_document(
     # Parsing (PDF/DOCX) and embedding are blocking. The multipart read above
     # stays async; the rest runs on a worker thread so one upload cannot stall
     # other requests or in-flight runs.
-    return await asyncio.to_thread(
-        _index_uploaded_chunks,
-        workflow_id,
-        user_id,
-        bytes(content),
-        filename,
-        mime,
-        title,
-    )
+    try:
+        return await asyncio.to_thread(
+            _index_uploaded_chunks,
+            workflow_id,
+            user_id,
+            bytes(content),
+            filename,
+            mime,
+            title,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 

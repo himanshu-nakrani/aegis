@@ -18,6 +18,7 @@ import { queryKeys } from "@/lib/query-keys";
 import type { WorkflowVersion, WorkflowVersionListItem } from "@/types/workflow";
 import { cn } from "@/lib/utils";
 import { InspectorSection } from "@/components/canvas/inspector/InspectorSection";
+import { ReleaseDialog } from "@/components/releases/ReleaseDialog";
 
 interface VersionHistoryProps {
   workflowId: string;
@@ -44,23 +45,7 @@ export function VersionHistory({
   });
   const publishedId = published?.published_version_id ?? null;
 
-  const [publishingId, setPublishingId] = useState<string | null>(null);
-
-  const handlePublish = async (versionId: string, versionNumber: number) => {
-    if (publishingId) return;
-    setPublishingId(versionId);
-    try {
-      await api.publishVersion(workflowId, versionId);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
-      toast.success(`v${versionNumber} published — the invoke API now serves it`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Publish failed");
-    } finally {
-      setPublishingId(null);
-    }
-  };
+  const [releaseVersionId, setReleaseVersionId] = useState<string | null>(null);
 
   const { data: versions = [], isLoading: loading } = useQuery({
     queryKey: queryKeys.workflowVersions(workflowId),
@@ -200,11 +185,11 @@ export function VersionHistory({
                 <button
                   type="button"
                   title={`Publish v${version.version_number} — the invoke API serves the published version`}
-                  onClick={() => void handlePublish(version.id, version.version_number)}
-                  disabled={publishingId !== null}
+                  onClick={() => setReleaseVersionId(version.id)}
+                  disabled={false}
                   className="focus-ring flex shrink-0 items-center justify-center rounded-lg border border-border px-2 font-mono text-2xs text-muted transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
                 >
-                  {publishingId === version.id ? "Publishing…" : "Publish"}
+                  Publish
                 </button>
               )}
               {canDiff && (
@@ -237,6 +222,21 @@ export function VersionHistory({
           </InspectorSection>
         </div>
       )}
+      {releaseVersionId ? (
+        <ReleaseDialog
+          workflowId={workflowId}
+          versionId={releaseVersionId}
+          open={Boolean(releaseVersionId)}
+          onOpenChange={(open) => {
+            if (!open) setReleaseVersionId(null);
+          }}
+          onPublished={() => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

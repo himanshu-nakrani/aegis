@@ -77,6 +77,7 @@ class WorkflowUpdate(BaseModel):
 class WorkflowVersionCreate(BaseModel):
     graph_json: dict
     save_as_new_version: bool = False
+    expected_draft_revision: int | None = Field(default=None, ge=0)
 
 
 class WorkflowVersionResponse(BaseModel):
@@ -86,6 +87,8 @@ class WorkflowVersionResponse(BaseModel):
     graph_json: dict
     created_at: datetime
 
+    graph_hash: str | None = None
+    version_kind: str = "authoring"
     model_config = {"from_attributes": True}
 
 
@@ -96,6 +99,7 @@ class WorkflowVersionListItem(BaseModel):
     created_at: datetime
     node_count: int = 0
 
+    version_kind: str = "authoring"
     model_config = {"from_attributes": True}
 
 
@@ -106,6 +110,8 @@ class WorkflowResponse(BaseModel):
     webhook_url: str | None = None
     created_at: datetime
     updated_at: datetime
+    draft_version: WorkflowVersionResponse | None = None
+    draft_revision: int = 0
     latest_version: WorkflowVersionResponse | None = None
 
     model_config = {"from_attributes": True}
@@ -170,3 +176,6 @@ class UploadKnowledgeResponse(BaseModel):
     filename: str
     mime: str
     truncated: bool = False
+    media_kind: str | None = None
+    processing: str | None = None
+    processing_model: str | None = None

@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from app.db import models
 
@@ -26,6 +27,14 @@ def get_user_dataset(db: Session, dataset_id: UUID, user_id: UUID) -> models.Dat
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return dataset
+
+
+def next_dataset_ordinal(db: Session, dataset_id: UUID) -> int:
+    """Allocate the next locked-dataset insertion position."""
+    current = db.query(func.max(models.DatasetItem.ordinal)).filter(
+        models.DatasetItem.dataset_id == dataset_id,
+    ).scalar()
+    return int(current) + 1 if current is not None else 0
 
 
 def get_user_run(db: Session, run_id: UUID, user_id: UUID) -> models.WorkflowRun:
@@ -64,6 +73,7 @@ def copy_runs(
         if isinstance(source_run, str):
             existing.add(source_run)
     items = []
+    next_ordinal = next_dataset_ordinal(db, dataset.id)
     skipped = 0
     for run in runs:
         if not (run.input_text or "").strip():
@@ -74,6 +84,7 @@ def copy_runs(
         if limit is not None and len(items) >= limit:
             break
         item = models.DatasetItem(
+            ordinal=next_ordinal + len(items),
             dataset_id=dataset.id,
             input_text=run.input_text,
             expected_output=run.final_output if use_output and run.status == "completed" else None,
@@ -88,6 +99,8 @@ def copy_runs(
         db.add(item)
         items.append(item)
         existing.add(str(run.id))
+    if items:
+        dataset.revision += 1
     db.flush()
     return items, skipped
 

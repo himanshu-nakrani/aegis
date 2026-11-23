@@ -5,6 +5,11 @@ from __future__ import annotations
 from typing import TypedDict
 
 from app.services.agent_tool_schema import AGENT_TOOL_CONFIG_SCHEMA
+from app.services.connectors import (
+    GRAPHQL_CONNECTOR_CONFIG_SCHEMA,
+    NOTION_CONNECTOR_CONFIG_SCHEMA,
+)
+from app.services.data_table_nodes import TABLE_NODE_REGISTRY
 
 
 class NodeTypeMeta(TypedDict, total=False):
@@ -13,9 +18,11 @@ class NodeTypeMeta(TypedDict, total=False):
     category: str
     description: str
     executable: bool
-    supports_expressions: bool
     branches: bool
     config_schema: dict
+    adapter_type: str
+    default_data: dict
+    warning: str
 
 
 NODE_REGISTRY: list[NodeTypeMeta] = [
@@ -26,6 +33,7 @@ NODE_REGISTRY: list[NodeTypeMeta] = [
     {"type": "switch", "label": "Switch", "category": "flow", "description": "Route by value match", "executable": True, "branches": True},
     {"type": "filter", "label": "Filter", "category": "flow", "description": "Pass data only when condition matches", "executable": True},
     {"type": "agent", "label": "LLM Agent", "category": "llm", "executable": True, "supports_expressions": True, "config_schema": AGENT_TOOL_CONFIG_SCHEMA},
+    {"type": "supervisor", "label": "Supervisor", "category": "llm", "description": "Delegate tasks to specialist agents and sub-workflows", "executable": True, "supports_expressions": True, "config_schema": AGENT_TOOL_CONFIG_SCHEMA},
     {"type": "summarizer", "label": "Summarizer", "category": "llm", "executable": True},
     {"type": "translator", "label": "Translator", "category": "llm", "executable": True},
     {"type": "extractor", "label": "Extractor", "category": "llm", "executable": True},
@@ -38,7 +46,17 @@ NODE_REGISTRY: list[NodeTypeMeta] = [
     {"type": "kb_retrieve", "label": "KB Retrieve", "category": "data", "description": "Retrieve knowledge-base chunks (RAG-lite)", "executable": True, "supports_expressions": True},
     {"type": "human_approval", "label": "Human Approval", "category": "flow", "description": "Pause for human review (Lyzr SuperFlow)", "executable": True, "supports_expressions": True},
     {"type": "sub_workflow", "label": "Sub-workflow", "category": "flow", "description": "Execute another workflow (n8n Execute Workflow)", "executable": True, "supports_expressions": True},
-    {"type": "integration", "label": "Integration", "category": "tools", "description": "Slack, Discord, Email, or Postgres", "executable": True, "supports_expressions": True},
+    {
+        "type": "integration",
+        "label": "Integration",
+        "category": "tools",
+        "description": "Slack, Discord, Email, Postgres, GraphQL, or Notion",
+        "executable": True,
+        "supports_expressions": True,
+        "config_schema": {
+            "oneOf": [GRAPHQL_CONNECTOR_CONFIG_SCHEMA, NOTION_CONNECTOR_CONFIG_SCHEMA]
+        },
+    },
     {"type": "json_parse", "label": "JSON Parse", "category": "data", "executable": True},
     {"type": "delay", "label": "Delay", "category": "data", "executable": True},
     {"type": "evaluation", "label": "Evaluation", "category": "quality", "executable": True},
@@ -50,6 +68,7 @@ NODE_REGISTRY: list[NodeTypeMeta] = [
     {"type": "loop", "label": "Loop", "category": "flow", "description": "Repeat a template or sub-workflow while a condition holds, up to a fixed cap. The graph stays acyclic.", "executable": True, "supports_expressions": True},
     {"type": "note", "label": "Sticky Note", "category": "annotate", "executable": False},
     {"type": "group", "label": "Group", "category": "annotate", "description": "Visual grouping frame (display-only)", "executable": False},
+    *TABLE_NODE_REGISTRY,
 ]
 
 NODE_TYPES_BY_ID: dict[str, NodeTypeMeta] = {n["type"]: n for n in NODE_REGISTRY}
@@ -57,3 +76,9 @@ NODE_TYPES_BY_ID: dict[str, NodeTypeMeta] = {n["type"]: n for n in NODE_REGISTRY
 
 def get_node_meta(node_type: str) -> NodeTypeMeta | None:
     return NODE_TYPES_BY_ID.get(node_type)
+
+def register_node_definitions(user_id: object) -> tuple[list[NodeTypeMeta], dict]:
+    """Compatibility facade for the owner-scoped community registry adapter."""
+    from app.services.community_nodes import register_node_definitions as register
+
+    return register(user_id)

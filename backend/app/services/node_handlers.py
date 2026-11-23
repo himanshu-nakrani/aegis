@@ -414,19 +414,29 @@ def _make_kb_retrieve_fn(
     knowledge_base_id: str | None = None,
 ) -> Callable[[str], str]:
     def kb_retrieve(node_input: str) -> str:
+        from app.db.database import SessionLocal
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
         query = render_template(query_expr or "{{last_output}}", ctx, str(node_input))
-        if kb_source == "library":
+        pinned = ((context_ref or {}).get("_knowledge_revision_pins") or {}).get(node_id)
+        if kb_source == "library" and not pinned:
             from app.services.knowledge_library import query_library_for_node
 
             payload = query_library_for_node(
-                context_ref,
-                knowledge_base_id,
-                query,
-                top_k,
-                retrieval_method,
+                context_ref, knowledge_base_id, query, top_k, retrieval_method,
             )
             return json.dumps(payload, ensure_ascii=False)
+        if pinned:
+            from app.db.database import SessionLocal
+            from app.services.knowledge_revisions import query_revision
+            owner = (context_ref or {}).get("_user_id")
+            if not owner:
+                raise NodeExecutionError("Pinned knowledge requires workflow ownership")
+            db = SessionLocal()
+            try:
+                result = query_revision(db, UUID(str(owner)), UUID(str(pinned.get("revision_id"))), query=query, settings_override=pinned.get("retrieval"), top_k=max(1, top_k if top_k is not None else 3), method=retrieval_method)
+            finally:
+                db.close()
+            return json.dumps({"documents": [{"text": citation["text"], "score": None} for citation in result.get("citations") or []], "citations": result.get("citations") or []})
         docs = list(documents or [])
         workflow_id = None
         if kb_source == "workflow" and context_ref and context_ref.get("_workflow_id"):
@@ -483,6 +493,7 @@ def _make_kb_retrieve_fn(
                 "title": hit.get("title"),
                 "source_name": hit.get("source_name"),
                 "source_document_id": hit.get("source_document_id"),
+                "source_mime": hit.get("source_mime"),
                 "chunk_index": hit.get("chunk_index"),
                 "char_start": hit.get("char_start"),
                 "char_end": hit.get("char_end"),
@@ -588,8 +599,40 @@ def _make_integration_fn(
     query_template: str | None,
     adk_name: str,
     context_ref: dict[str, Any] | None = None,
+    connector_config: dict[str, Any] | None = None,
 ) -> Callable[[str], Any]:
     kind = (integration_type or "slack").lower()
+
+    if kind == "graphql":
+        from app.services.connectors import make_graphql_integration
+
+        data = connector_config or {}
+        return make_graphql_integration(
+            credential_id=credential_id,
+            credential_name=credential_name,
+            url=str(data.get("graphqlUrl") or ""),
+            query=str(data.get("graphqlQuery") or ""),
+            variables=data.get("graphqlVariables"),
+            adk_name=adk_name,
+            context_ref=context_ref,
+            credential_loader=_load_credential,
+        )
+    if kind == "notion":
+        from app.services.connectors import make_notion_integration
+
+        data = connector_config or {}
+        return make_notion_integration(
+            credential_id=credential_id,
+            credential_name=credential_name,
+            operation=str(data.get("notionOperation") or "search"),
+            query=str(data.get("notionQuery") or ""),
+            page_id=str(data.get("notionPageId") or ""),
+            block_id=str(data.get("notionBlockId") or ""),
+            page_size=int(data.get("notionPageSize") or 25),
+            adk_name=adk_name,
+            context_ref=context_ref,
+            credential_loader=_load_credential,
+        )
 
     async def integration(node_input: str) -> str:
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
@@ -643,6 +686,7 @@ def _make_sub_workflow_fn(
     input_template: str | None,
     adk_name: str,
     context_ref: dict[str, Any] | None = None,
+    resolved_graph_json: dict | None = None,
 ) -> Callable[[str], Any]:
     child_id = workflow_id or ""
     input_tpl = input_template or "{{last_output}}"
@@ -660,6 +704,7 @@ def _make_sub_workflow_fn(
             child_input,
             user_id=UUID(user_id) if user_id else None,
             parent_context=ctx,
+            resolved_graph_json=resolved_graph_json,
         )
 
     sub_workflow.__name__ = adk_name
@@ -717,6 +762,7 @@ def _make_iteration_fn(
     on_item_error: str,
     adk_name: str,
     context_ref: dict[str, Any] | None = None,
+    resolved_graph_json: dict | None = None,
 ) -> Callable[[str], Any]:
     """Map logic over each item of a list inside a single node (Dify-style).
 
@@ -767,6 +813,7 @@ def _make_iteration_fn(
                     _stringify_item(item),
                     user_id=UUID(user_id) if user_id else None,
                     parent_context=item_ctx,
+                    resolved_graph_json=resolved_graph_json,
                 )
             else:
                 output = render_template(per_item_template, item_ctx, str(node_input))
@@ -839,6 +886,7 @@ def _make_loop_fn(
     max_iterations: int,
     adk_name: str,
     context_ref: dict[str, Any] | None = None,
+    resolved_graph_json: dict | None = None,
 ) -> Callable[[str], Any]:
     """Bounded while-loop inside one node. The graph stays acyclic."""
     cond = condition or {}
@@ -877,6 +925,7 @@ def _make_loop_fn(
                     current,
                     user_id=UUID(str(user_id)) if user_id else None,
                     parent_context=work,
+                    resolved_graph_json=resolved_graph_json,
                 )
             else:
                 produced = render_template(body, work, str(node_input))

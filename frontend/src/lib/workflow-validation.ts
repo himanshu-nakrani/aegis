@@ -79,7 +79,7 @@ function attachedToolNodeIds(nodes: Node[]): Set<string> {
   const ids = new Set<string>();
   for (const node of nodes) {
     const data = node.data as NodeData;
-    if (data.nodeType !== "agent" || !Array.isArray(data.tools)) continue;
+    if (!["agent", "supervisor"].includes(data.nodeType) || !Array.isArray(data.tools)) continue;
     for (const reference of data.tools) {
       if (reference?.kind === "node" && typeof reference.nodeId === "string") {
         ids.add(reference.nodeId);
@@ -132,7 +132,7 @@ export function getWorkflowValidationIssues(nodes: Node[], edges: Edge[] = []): 
     // O5: a registry-bound agent resolves its prompt at run time — the inline
     // instruction is only the fallback, so it isn't required.
     const hasPromptRef = Boolean((data.promptRef as { prompt_id?: string } | undefined)?.prompt_id);
-    if (data.nodeType === "agent" && !data.instruction?.trim() && !hasPromptRef) {
+    if (["agent", "supervisor"].includes(data.nodeType) && !data.instruction?.trim() && !hasPromptRef) {
       issues.push({
         nodeId: node.id,
         nodeLabel: label,
@@ -144,8 +144,9 @@ export function getWorkflowValidationIssues(nodes: Node[], edges: Edge[] = []): 
     const report = (field: string, message: string) => {
       issues.push({ nodeId: node.id, nodeLabel: label, field, message });
     };
-    if (data.nodeType === "agent") {
-      for (const field of ["maxToolIterations", "tokenBudget"] as const) {
+    if (["agent", "supervisor"].includes(data.nodeType)) {
+      const bounds = data.nodeType === "supervisor" ? ["maxToolIterations", "tokenBudget", "maxDelegations"] as const : ["maxToolIterations", "tokenBudget"] as const;
+      for (const field of bounds) {
         const value = data[field];
         if (value !== undefined && (!Number.isInteger(value) || value <= 0)) {
           report(field, "Must be a positive integer");
@@ -164,12 +165,13 @@ export function getWorkflowValidationIssues(nodes: Node[], edges: Edge[] = []): 
             continue;
           }
           const kind = reference.kind;
-          const required = kind === "node" ? ["kind", "nodeId"] : kind === "mcp" ? ["kind", "credentialId", "toolName"] : [];
+          const required = kind === "node" ? ["kind", "nodeId"] : kind === "mcp" ? ["kind", "credentialId", "toolName"] : kind === "workflow" && data.nodeType === "supervisor" ? ["kind", "workflowId"] : [];
           if (!required.length) {
             report("tools", "Unknown tool reference kind");
             continue;
           }
-          if (required.some((key) => !(key in reference)) || Object.keys(reference).some((key) => ![...required, "requireApproval"].includes(key))) {
+          const optional = reference.kind === "workflow" ? ["description", "inputTemplate", "requireApproval"] : reference.kind === "node" && data.nodeType === "supervisor" ? ["description", "requireApproval"] : ["requireApproval"];
+          if (required.some((key) => !(key in reference)) || Object.keys(reference).some((key) => ![...required, ...optional].includes(key))) {
             report("tools", "Tools accept stable references only, not inline configuration or secrets");
             continue;
           }
@@ -188,13 +190,20 @@ export function getWorkflowValidationIssues(nodes: Node[], edges: Edge[] = []): 
             } else if ((idCounts.get(targetId) ?? 0) > 1) {
               report("tools", `Tool node '${targetId}' has an ambiguous ID`);
             } else if (!target) {
-              report("tools", `Referenced Tool node '${targetId}' is missing; restore it or remove this reference`);
-            } else if ((target.data as NodeData).nodeType !== "tool") {
+              report("tools", `Referenced declaration '${targetId}' is missing; restore it or remove this reference`);
+            } else if (data.nodeType === "supervisor" && !["agent", "supervisor", "tool"].includes((target.data as NodeData).nodeType)) {
+              report("tools", `Worker '${targetId}' must be an Agent, Supervisor, or Tool`);
+            } else if (data.nodeType === "agent" && (target.data as NodeData).nodeType !== "tool") {
               report("tools", `Referenced node '${targetId}' is not a Tool node`);
-            } else if (!["calculator", "http", "search"].includes((target.data as NodeData).toolType ?? "calculator")) {
+            } else if ((target.data as NodeData).nodeType === "tool" && !["calculator", "http", "search"].includes((target.data as NodeData).toolType ?? "calculator")) {
               report("tools", `Tool node '${targetId}' has an unsupported tool type`);
             } else if (edges.some((edge) => edge.source === targetId || edge.target === targetId)) {
-              report("tools", `Attached Tool node '${targetId}' must be disconnected from workflow edges`);
+              report("tools", `Attached declaration '${targetId}' must be disconnected from workflow edges`);
+            }
+          } else if (reference.kind === "workflow") {
+            identity = JSON.stringify(["workflow", String(reference.workflowId).toLowerCase()]);
+            if (typeof reference.workflowId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference.workflowId)) {
+              report("tools", "Sub-workflow ID must be a UUID");
             }
           } else {
             const credentialId = reference.credentialId;
@@ -210,8 +219,11 @@ export function getWorkflowValidationIssues(nodes: Node[], edges: Edge[] = []): 
           identities.add(identity);
         }
       }
-    } else if (["tools", "maxToolIterations", "tokenBudget"].some((field) => field in data)) {
-      report("tools", "Tool references and loop bounds are only supported on Agent nodes");
+    } else if (["tools", "maxToolIterations", "tokenBudget", "maxDelegations"].some((field) => field in data)) {
+      report("tools", "Tool and worker references require an Agent or Supervisor node");
+    }
+    if (data.nodeType === "supervisor" && !(data.tools || []).some((ref) => ref.kind === "node" || ref.kind === "workflow")) {
+      report("tools", "Configure at least one worker or sub-workflow");
     }
 
     if (data.nodeType === "trigger" && data.triggerType === "schedule") {

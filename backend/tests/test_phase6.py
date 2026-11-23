@@ -21,6 +21,7 @@ from app.services.output_schema import enforce_output_schema, normalize_output_s
 from app.services.retrieval import normalize_kb_settings, reciprocal_rank_fusion
 
 from conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 client = TestClient(app)
 
@@ -270,6 +271,10 @@ def test_slack_thread_reuses_session_history(monkeypatch):
             )
         )
         db.commit()
+        publish_version_direct(None, str(workflow.id), str(version.id))
+        db.expire_all()
+        workflow = db.get(models.Workflow, workflow.id)
+        version = db.get(models.WorkflowVersion, version.id)
 
         class _Deployment:
             id = uuid4()

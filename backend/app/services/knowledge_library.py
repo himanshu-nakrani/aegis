@@ -16,7 +16,12 @@ from sqlalchemy.orm import Session, load_only
 from app.config import settings
 from app.db import models
 from app.http_client import get_http_client
-from app.services.documents import MAX_UPLOAD_BYTES, chunk_by_strategy, parse_document
+from app.services.documents import (
+    MAX_UPLOAD_BYTES,
+    MediaConfigurationError,
+    chunk_by_strategy,
+    parse_document,
+)
 from app.services.embeddings import apply_embedding, retrieve_by_embedding
 from app.services.knowledge_base import retrieve_documents
 from app.services.retrieval import (
@@ -28,6 +33,17 @@ from app.services.retrieval import (
     normalize_tags,
 )
 from app.services.url_safety import safe_http_request
+
+
+def _source_processing(row: models.KnowledgeDocument) -> dict[str, Any]:
+    return _source_processing_from_mime(row.source_mime)
+
+def _source_processing_from_mime(mime: str | None) -> dict[str, str | None]:
+    kind = (mime or "").split("/", 1)[0]
+    if kind not in {"image", "audio", "video"}:
+        return {"media_kind": None, "processing": "text_extraction"}
+    return {"media_kind": kind, "processing": "gemini_media_processed"}
+
 
 _HTML_TAGS = re.compile(r"(?is)<(script|style)[^>]*>.*?</\1>|<[^>]+>")
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -151,6 +167,8 @@ def list_sources(db: Session, user_id: UUID, base_id: UUID) -> list[dict[str, An
             }
         else:
             entry["chunk_count"] += 1
+        entry = grouped[key]
+        entry.update(_source_processing(row))
     return list(grouped.values())
 
 
@@ -165,6 +183,10 @@ def add_text(
     source_name: str | None = None,
     source_mime: str | None = None,
     source_url: str | None = None,
+    processing: str | None = None,
+    processing_model: str | None = None,
+    truncated: bool = False,
+    text_body: str | None = None,
 ) -> dict[str, Any]:
     base = get_owned(db, user_id, base_id)
     body = (text or "").strip()
@@ -192,8 +214,11 @@ def add_text(
         source_name=source_name or (title or "paste.txt"),
         source_mime=source_mime or "text/plain",
         source_url=source_url,
+        processing=processing,
+        processing_model=processing_model,
+        truncated=truncated,
+        text_body=body,
     )
-
 
 def add_file(
     db: Session,
@@ -205,24 +230,41 @@ def add_file(
     mime: str | None,
     title: str | None,
     tags: list[str] | None,
+    source_url: str | None = None,
 ) -> dict[str, Any]:
+    # Verify ownership before parsing or sending user media to Gemini.
+    get_owned(db, user_id, base_id)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds the 8MB limit")
     try:
-        text, truncated = parse_document(filename, content, mime)
+        parsed = parse_document(filename, content, mime)
+    except MediaConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    result = add_text(
-        db,
-        user_id,
-        base_id,
-        title=title or filename,
-        text=text,
-        tags=tags,
-        source_name=filename,
-        source_mime=mime,
-    )
-    result["truncated"] = truncated
+    try:
+        result = add_text(
+            db,
+            user_id,
+            base_id,
+            title=title or filename,
+            text=parsed.text,
+            tags=tags,
+            source_name=filename,
+            source_mime=parsed.source_mime or mime,
+            processing=parsed.processing,
+            processing_model=parsed.processing_model,
+            truncated=parsed.truncated,
+            source_url=source_url,
+        )
+    except Exception:
+        # No partial media chunk set may become searchable when indexing fails.
+        db.rollback()
+        raise
+    result["truncated"] = parsed.truncated
+    result["media_kind"] = parsed.media_kind
+    result["processing"] = parsed.processing or "text_extraction"
+    result["processing_model"] = parsed.processing_model
     return result
 
 
@@ -273,6 +315,32 @@ def delete_source(db: Session, user_id: UUID, base_id: UUID, source_id: UUID) ->
     for row in rows:
         delete_embedding_vector(db, row.id)
         db.delete(row)
+    from app.db import knowledge_models as km
+    from app.services.knowledge_revisions import activate_candidates, deny_document
+
+    logical = db.query(km.KnowledgeSourceDocument).filter(
+        km.KnowledgeSourceDocument.id == source_id,
+        km.KnowledgeSourceDocument.user_id == user_id,
+        km.KnowledgeSourceDocument.knowledge_base_id == base.id,
+    ).first()
+    if logical is not None:
+        deny_document(db, user_id, logical.id, "owner_deleted")
+        pointer = db.query(km.KnowledgeRevisionPointer).filter(
+            km.KnowledgeRevisionPointer.user_id == user_id,
+            km.KnowledgeRevisionPointer.knowledge_base_id == base.id,
+        ).first()
+        if pointer and pointer.active_revision_id:
+            members = db.query(km.KnowledgeRevisionMember).filter(
+                km.KnowledgeRevisionMember.revision_id == pointer.active_revision_id,
+                km.KnowledgeRevisionMember.source_document_id != logical.id,
+            ).all()
+            retained = db.query(km.KnowledgeDocumentVersion).filter(
+                km.KnowledgeDocumentVersion.id.in_([member.document_version_id for member in members])
+            ).all() if members else []
+            activate_candidates(
+                db, user_id, knowledge_base_id=base.id, candidates=retained,
+                exclude_document_ids=[logical.id], settings=base.settings_json,
+            )
     db.commit()
     return len(rows)
 
@@ -302,6 +370,19 @@ def query_base(
     method: str | None = None,
 ) -> dict[str, Any]:
     base = get_owned(db, user_id, base_id)
+    from app.services.knowledge_revisions import query_revision, resolve_active_revision
+
+    try:
+        resolved = resolve_active_revision(db, user_id, knowledge_base_id=base.id)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        if detail.get("code") != "knowledge_revision_not_found":
+            raise
+    else:
+        return query_revision(
+            db, user_id, UUID(resolved["revision_id"]), query=query,
+            settings_override=settings_override, tags=tags, top_k=top_k, method=method,
+        )
     try:
         active = merge_kb_settings(base.settings_json, settings_override)
         wanted_tags = normalize_tags(tags)
@@ -404,6 +485,10 @@ def _store_chunks(
     source_name: str | None,
     source_mime: str | None,
     source_url: str | None,
+    processing: str | None = None,
+    processing_model: str | None = None,
+    truncated: bool = False,
+    text_body: str | None = None,
 ) -> dict[str, Any]:
     existing = (
         db.query(func.count(models.KnowledgeDocument.id))
@@ -443,11 +528,32 @@ def _store_chunks(
         db.add(row)
         db.flush()
         apply_embedding(row, db)
+    from app.db import knowledge_models as km
+    from app.services.knowledge_revisions import activate_manual_documents
+
+    logical = km.KnowledgeSourceDocument(
+        id=source_id, user_id=base.user_id, knowledge_base_id=base.id,
+        origin_kind="manual", remote_file_id=str(source_id),
+    )
+    revision = activate_manual_documents(
+        db, base.user_id, knowledge_base_id=base.id,
+        documents=[{
+            "document": logical, "name": source_name or base_title,
+            "text": text_body or "\n".join(chunk["text"] for chunk in chunks),
+            "mime": source_mime or "text/plain", "source_url": source_url, "tags": tags,
+        }], settings=base.settings_json,
+    )
+    db.flush()
     db.commit()
+    # MIME/source identity/generated-text spans preserve later citations;
+    # processing model and truncation are explicit on the upload response.
     return {
         "source_document_id": str(source_id),
         "chunks_created": len(chunks),
         "title": base_title,
+        "processing": processing or "text_extraction",
+        "processing_model": processing_model,
+        "truncated": truncated,
         "tags": tags,
     }
 
@@ -462,6 +568,7 @@ def _load_chunks(db: Session, base_id: UUID, tags: list[str]) -> list[dict[str, 
                 models.KnowledgeDocument.text,
                 models.KnowledgeDocument.embedding,
                 models.KnowledgeDocument.source_name,
+                models.KnowledgeDocument.source_mime,
                 models.KnowledgeDocument.source_document_id,
                 models.KnowledgeDocument.source_url,
                 models.KnowledgeDocument.chunk_index,
@@ -485,6 +592,7 @@ def _load_chunks(db: Session, base_id: UUID, tags: list[str]) -> list[dict[str, 
                 "text": row.text,
                 "embedding": row.embedding,
                 "source_name": row.source_name,
+                "source_mime": row.source_mime,
                 "source_document_id": str(row.source_document_id) if row.source_document_id else None,
                 "source_url": row.source_url,
                 "chunk_index": row.chunk_index,
@@ -574,9 +682,13 @@ def _citation(rank: int, hit: dict[str, Any]) -> dict[str, Any]:
         "rank": rank,
         "document_id": hit.get("id"),
         "title": hit.get("title"),
+        "text": hit.get("text"),
         "source_name": hit.get("source_name"),
         "source_document_id": hit.get("source_document_id"),
         "source_url": hit.get("source_url"),
+        "source_mime": hit.get("source_mime"),
+        "media_kind": _source_processing_from_mime(hit.get("source_mime")).get("media_kind"),
+        "processing": _source_processing_from_mime(hit.get("source_mime")).get("processing"),
         "chunk_index": hit.get("chunk_index"),
         "char_start": hit.get("char_start"),
         "char_end": hit.get("char_end"),

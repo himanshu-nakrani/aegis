@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ReleaseDialog } from "@/components/releases/ReleaseDialog";
 import { Compass, Download, MoreHorizontal, Rocket, Save, Upload } from "lucide-react";
 
 import { startCanvasTour } from "@/components/onboarding/CanvasTour";
@@ -16,9 +16,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
-import { queryKeys } from "@/lib/query-keys";
-import { toast } from "sonner";
 import { formatShortcutKeys } from "@/lib/shortcuts";
 
 export function HeaderActions({
@@ -43,31 +40,8 @@ export function HeaderActions({
   disabled?: boolean;
 }) {
   const [deployOpen, setDeployOpen] = React.useState(false);
-  const queryClient = useQueryClient();
+  const [releaseOpen, setReleaseOpen] = React.useState(false);
 
-  const publish = useMutation({
-    mutationFn: () => {
-      if (!workflowId || !versionId) {
-        throw new Error("Save a version before publishing.");
-      }
-      return api.publishVersion(workflowId, versionId);
-    },
-    onSuccess: (data) => {
-      toast.success(`Published v${data.published_version_number}`);
-      if (workflowId) {
-        // Keep VersionHistory / DeploySheet / any getPublished consumer in sync.
-        void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
-      }
-      setDeployOpen(true);
-    },
-    onError: (error) => {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to publish version"
-      );
-    },
-  });
 
   const canPublish = !!workflowId && !!versionId;
 
@@ -93,11 +67,11 @@ export function HeaderActions({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => publish.mutate()}
-            disabled={disabled || !canPublish || publish.isPending}
+            onClick={() => setReleaseOpen(true)}
+            disabled={disabled || !canPublish}
           >
             <Rocket className="h-4 w-4" />
-            {publish.isPending ? "Publishing…" : "Publish"}
+            Publish
           </Button>
         </TooltipTrigger>
         <TooltipContent>
@@ -147,13 +121,10 @@ export function HeaderActions({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {workflowId ? (
-        <DeploySheet
-          open={deployOpen}
-          onOpenChange={setDeployOpen}
-          workflowId={workflowId}
-        />
-      ) : null}
+      {workflowId ? <>
+        {versionId ? <ReleaseDialog workflowId={workflowId} versionId={versionId} open={releaseOpen} onOpenChange={setReleaseOpen} onPublished={() => setDeployOpen(true)} /> : null}
+        <DeploySheet open={deployOpen} onOpenChange={setDeployOpen} workflowId={workflowId} />
+      </> : null}
     </div>
   );
 }

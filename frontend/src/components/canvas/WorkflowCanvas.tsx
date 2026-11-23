@@ -117,13 +117,14 @@ const RunResultsPanel = dynamic(
   { ssr: false }
 );
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Kbd } from "@/components/ui/kbd";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusDot } from "@/components/ui/status-dot";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api } from "@/lib/api";
+import { api, ApiRequestError } from "@/lib/api";
 import type { GraphDiff } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -170,6 +171,7 @@ interface WorkflowCanvasProps {
   workflowName: string;
   initialGraph: WorkflowGraph;
   versionId?: string;
+  initialDraftRevision?: number;
 }
 
 function WorkflowCanvasInner({
@@ -177,6 +179,7 @@ function WorkflowCanvasInner({
   workflowName,
   initialGraph,
   versionId,
+  initialDraftRevision = 0,
 }: WorkflowCanvasProps) {
   const queryClient = useQueryClient();
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
@@ -244,6 +247,8 @@ function WorkflowCanvasInner({
   const [displayName, setDisplayName] = useState(workflowName);
   const [currentVersionId, setCurrentVersionId] = useState(versionId);
   const [currentVersionNumber, setCurrentVersionNumber] = useState<number | null>(null);
+  const draftRevisionRef = useRef(initialDraftRevision);
+  const [draftConflict, setDraftConflict] = useState(false);
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const [liveEvents, setLiveEvents] = useState<Array<Record<string, unknown>>>([]);
   const [observedStartNodeIds, setObservedStartNodeIds] = useState<string[]>([]);
@@ -1502,26 +1507,22 @@ function WorkflowCanvasInner({
   /** Push a successful save into the workflow query cache so navigating away
    *  and back reseeds the canvas from the just-saved version, not a stale one. */
   const syncWorkflowCache = useCallback(
-    (version: WorkflowVersion) => {
-      queryClient.setQueryData<Workflow>(queryKeys.workflow(workflowId), (prev) => {
-        if (!prev) {
-          return {
-            id: workflowId,
-            name: displayName,
-            created_at: version.created_at,
-            updated_at: version.created_at,
-            latest_version: version,
-          };
-        }
-        return {
-          ...prev,
+    async (version: WorkflowVersion) => {
+      try {
+        const refreshed = await api.getWorkflow(workflowId);
+        draftRevisionRef.current = refreshed.draft_revision ?? draftRevisionRef.current;
+        queryClient.setQueryData<Workflow>(queryKeys.workflow(workflowId), (prev) => ({
+          ...(prev || {}),
+          ...refreshed,
           updated_at: version.created_at,
           latest_version: version,
-        };
-      });
+        }));
+      } catch {
+        // The save committed; the next save retries the authoritative refresh.
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.workflowVersions(workflowId) });
     },
-    [queryClient, workflowId, displayName]
+    [queryClient, workflowId]
   );
 
   const handleSave = useCallback(
@@ -1529,6 +1530,10 @@ function WorkflowCanvasInner({
       // M19: a second Cmd+S / click while a save is in flight must not enqueue
       // another POST — the flushSync below already committed drafts, so an
       // early return is safe (nothing new to save).
+      if (draftConflict) {
+        toast.warning("Resolve the draft conflict before saving or running.");
+        return;
+      }
       if (isSavingRef.current) return;
       // Cmd+S does not blur the active field — flush DraftTextarea drafts into
       // node data before serializing so set-fields / kb / regex edits aren't lost.
@@ -1552,22 +1557,27 @@ function WorkflowCanvasInner({
         const version = await api.saveVersion(workflowId, {
           graph_json: graph,
           save_as_new_version: saveAsNewVersion,
+          expected_draft_revision: draftRevisionRef.current,
         });
         setCurrentVersionId(version.id);
         setCurrentVersionNumber(version.version_number);
         savedVersionIdRef.current = version.id;
         setHistoricalVersionNumber(null);
         lastSavedGraphRef.current = graphSignature(nodesNow, edgesNow);
-        syncWorkflowCache(version);
+        await syncWorkflowCache(version);
         toast.success(saveAsNewVersion ? "Saved as new version" : "Workflow saved");
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Failed to save workflow");
+        const draftConflict = error instanceof ApiRequestError && error.status === 409;
+        toast.error(draftConflict
+          ? "Another draft was saved. Export local edits before reloading the latest saved draft."
+          : error instanceof Error ? error.message : "Failed to save workflow");
+        if (draftConflict) setDraftConflict(true);
       } finally {
         isSavingRef.current = false;
         setIsSaving(false);
       }
     },
-    [workflowId, syncWorkflowCache]
+    [workflowId, draftConflict, syncWorkflowCache]
   );
 
   useEffect(() => {
@@ -1602,7 +1612,10 @@ function WorkflowCanvasInner({
     input: string,
     opts?: { startNodeId?: string; pinnedOutputs?: Record<string, string> }
   ) => {
-    if (isRunLocked || runStartPendingRef.current) return;
+    if (isRunLocked || runStartPendingRef.current || draftConflict) {
+      if (draftConflict) toast.warning("Resolve the draft conflict before saving or running.");
+      return;
+    }
 
     // Flush in-progress DraftTextarea drafts before validating / autosaving so
     // run-from-compose doesn't persist a graph missing uncommitted inspector edits.
@@ -1675,6 +1688,7 @@ function WorkflowCanvasInner({
           const version = await api.saveVersion(workflowId, {
             graph_json: graph,
             save_as_new_version: false,
+            expected_draft_revision: draftRevisionRef.current,
           });
           versionId = version.id;
           setCurrentVersionId(version.id);
@@ -1682,7 +1696,13 @@ function WorkflowCanvasInner({
           savedVersionIdRef.current = version.id;
           setHistoricalVersionNumber(null);
           lastSavedGraphRef.current = graphKey;
-          syncWorkflowCache(version);
+          await syncWorkflowCache(version);
+        } catch (error) {
+          if (error instanceof ApiRequestError && error.status === 409) {
+            setDraftConflict(true);
+            toast.error("Another draft was saved. The run was not started against stale authoring state.");
+          }
+          throw error;
         } finally {
           setIsSaving(false);
         }
@@ -1984,7 +2004,7 @@ function WorkflowCanvasInner({
         setCanvasMode("compose");
       }
     }
-  }, [workflowId, currentVersionId, isRunLocked, syncWorkflowCache]);
+  }, [workflowId, draftConflict, currentVersionId, isRunLocked, syncWorkflowCache]);
 
   const handleStop = useCallback(async () => {
     if (isRunStarting) {
@@ -3688,6 +3708,45 @@ function WorkflowCanvasInner({
           if (version) applyVersionSelect(version);
         }}
       />
+      {draftConflict && <Dialog open onOpenChange={(open) => {
+        if (!open) toast.warning("Local edits remain unsaved while the draft conflict is unresolved.");
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Another draft was saved</DialogTitle>
+            <DialogDescription>
+              Your local graph has not been replaced. Saving and running stay blocked
+              until you explicitly restore the latest saved draft. Export your local
+              graph first if you want to preserve or compare these edits.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => {
+              const blob = new Blob([JSON.stringify(toGraph(nodesRef.current, edgesRef.current), null, 2)], { type: "application/json" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `${workflowName || workflowId}-local-conflict.json`;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+              toast.success("Local conflict graph exported");
+            }}>Export local graph</Button>
+            <Button variant="destructive" onClick={async () => {
+              const refreshed = await api.getWorkflow(workflowId);
+              const version = refreshed.draft_version ?? refreshed.latest_version;
+              if (!version) throw new Error("No saved draft is available");
+              setHistoricalVersionNumber(null);
+              savedVersionIdRef.current = version.id;
+              draftRevisionRef.current = refreshed.draft_revision ?? draftRevisionRef.current;
+              queryClient.setQueryData(queryKeys.workflow(workflowId), refreshed);
+              applyVersionSelect(version);
+              lastSavedGraphRef.current = graphSignature(graphToNodes(version.graph_json), graphToEdges(version.graph_json));
+              setDraftConflict(false);
+              toast.info("Latest saved draft restored");
+            }}>Replace with latest saved draft</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
 
       <SnippetNameDialog
         open={snippetDraft !== null}

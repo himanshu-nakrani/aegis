@@ -8,8 +8,9 @@ from typing import Any
 from uuid import UUID
 
 from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
 from google.genai import types
+from google.adk.sessions import InMemorySessionService
+from copy import deepcopy
 from sqlalchemy.orm import joinedload
 
 from app.db import models
@@ -28,8 +29,12 @@ async def execute_sub_workflow(
     *,
     user_id: UUID | None = None,
     parent_context: dict[str, Any] | None = None,
+    tool_context: Any | None = None,
+    resolved_graph_json: dict | None = None,
 ) -> str:
     call_stack = list((parent_context or {}).get("_sub_workflow_stack") or [])
+    if not call_stack and parent_context and parent_context.get("_workflow_id"):
+        call_stack = [str(parent_context["_workflow_id"])]
     workflow_key = str(workflow_id)
     if workflow_key in call_stack:
         from app.services.node_handlers import NodeExecutionError
@@ -46,6 +51,8 @@ async def execute_sub_workflow(
     # session never blocks the event loop. The session is opened, read, and
     # closed entirely inside the thread; only the plain graph_json dict escapes.
     def _load_graph_json() -> dict | None:
+        if resolved_graph_json is not None:
+            return deepcopy(resolved_graph_json)
         db = SessionLocal()
         try:
             if user_id is None:
@@ -62,6 +69,15 @@ async def execute_sub_workflow(
             ).first()
             if not workflow or not workflow.versions:
                 return None
+            version_id = (parent_context or {}).get("_releaseSubWorkflowVersions", {}).get(workflow_key)
+            if version_id is not None:
+                selected = db.query(models.WorkflowVersion).filter(models.WorkflowVersion.id == version_id, models.WorkflowVersion.workflow_id == workflow_id).first()
+                if selected is None:
+                    return None
+                return selected.graph_json
+            version = next((item for item in workflow.versions if item.id == workflow.draft_version_id), None)
+            if version is not None:
+                return version.graph_json
             version = max(workflow.versions, key=lambda v: v.version_number)
             return version.graph_json
         finally:
@@ -83,6 +99,9 @@ async def execute_sub_workflow(
             "input": parent_context.get("input"),
             "last_output": parent_context.get("last_output"),
         }
+        for key in ("_run_id", "_workflow_id", "_emit", "_mark_awaiting_approval", "_resume_after_tool_approval", "_approval_lock", "_guardrail_policy_plugin", "_token_budget"):
+            if key in parent_context:
+                context_ref[key] = parent_context[key]
 
     from app.services.compiler import compile_workflow
     from app.services.llm_providers import validate_provider_endpoints
@@ -103,12 +122,21 @@ async def execute_sub_workflow(
         graph_json, context_ref=context_ref
     )
     session_service = InMemorySessionService()
+    runner_kwargs: dict[str, Any] = {}
+    if tool_context is not None:
+        invocation = getattr(tool_context, "_invocation_context", None)
+        if invocation is not None:
+            runner_kwargs["plugins"] = list(invocation.plugin_manager.plugins)
+            runner_kwargs["credential_service"] = invocation.credential_service
     runner = Runner(
         app_name="aegis-sub",
         node=compiled,
         session_service=session_service,
         auto_create_session=True,
+        **runner_kwargs,
     )
+    if runner_kwargs.get("plugins"):
+        runner.plugin_manager.set_skip_closing_plugins(True)
 
     from app.services.tracing import operation_span
 

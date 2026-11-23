@@ -458,10 +458,12 @@ def _build_adk_node(
     # only loads a bound credential for non-Google providers).
     provider_model = resolve_provider_model(data, context_ref)
 
-    if node_type == "agent":
+    if node_type in {"agent", "supervisor"}:
         instruction = data.get(
             "instruction",
-            "You are a helpful AI assistant. Respond clearly and concisely to the user input.",
+            "You supervise specialist workers. Delegate focused tasks, combine their results, and answer the request."
+            if node_type == "supervisor"
+            else "You are a helpful AI assistant. Respond clearly and concisely to the user input.",
         )
         output_schema = data.get("outputSchema") or None
         if isinstance(output_schema, str) and not output_schema.strip():
@@ -470,10 +472,10 @@ def _build_adk_node(
             from app.services.output_schema import schema_clause
 
             instruction = f"{instruction}\n\n{schema_clause(output_schema)}"
-        if data.get("tools"):
+        if data.get("tools") or node_type == "supervisor":
             from app.services.agent_tools import ToolAgentNode
 
-            name = _safe_adk_name(node_id, "agent")
+            name = _safe_adk_name(node_id, node_type)
             agent = Agent(name=name, model=build_adk_model(provider_model),
                 instruction=instruction, output_schema=None, mode="single_turn")
             return ToolAgentNode(name=name, agent=agent, node_id=node_id,
@@ -726,6 +728,7 @@ def _build_adk_node(
             data.get("integrationQuery"),
             _safe_adk_name(node_id, "integration"),
             context_ref,
+            connector_config=data,
         )
 
     if node_type == "sub_workflow":
@@ -735,6 +738,7 @@ def _build_adk_node(
             data.get("subWorkflowInput", "{{last_output}}"),
             _safe_adk_name(node_id, "sub_workflow"),
             context_ref,
+            resolved_graph_json=data.get("_resolvedSubWorkflowGraph"),
         )
 
     if node_type == "iteration":
@@ -748,6 +752,7 @@ def _build_adk_node(
             data.get("onItemError", "fail"),
             _safe_adk_name(node_id, "iteration"),
             context_ref,
+            resolved_graph_json=data.get("_resolvedSubWorkflowGraph"),
         )
 
     if node_type == "loop":
@@ -759,6 +764,7 @@ def _build_adk_node(
             _safe_int(data.get("maxIterations"), 5),
             _safe_adk_name(node_id, "loop"),
             context_ref,
+            resolved_graph_json=data.get("_resolvedSubWorkflowGraph"),
         )
 
     if node_type == "tool":
@@ -837,6 +843,11 @@ def _build_adk_node(
         return _make_guardrail_fn(
             node_id, rules, on_guardrail_result, provider_model=guardrail_model
         )
+
+    from app.services.data_table_nodes import build_table_node
+    table_node = build_table_node(node, context_ref)
+    if table_node is not None:
+        return table_node
 
     raise ValueError(f"Unsupported node type: {node_type}")
 
@@ -1093,7 +1104,9 @@ def _build_bound_workflow(
     error_guarded = _error_edge_sources(edges)
 
     if context_ref is not None:
-        context_ref["_tool_nodes"] = {n["id"]: n for n in graph_json.get("nodes", []) if _node_data(n).get("nodeType") == "tool"}
+        from app.services.agent_tool_schema import attached_tool_node_ids
+        declarations = attached_tool_node_ids(graph_json)
+        context_ref["_tool_nodes"] = {n["id"]: n for n in graph_json.get("nodes", []) if n["id"] in declarations or _node_data(n).get("nodeType") == "tool"}
     for node in nodes:
         node_id = node["id"]
         data = _node_data(node)
@@ -1102,12 +1115,16 @@ def _build_bound_workflow(
 
         if is_annotation_node(node_type):
             continue
+        if (context_ref or {}).get("_execution_read_only"):
+            unsafe = node_type in {"code", "tool", "integration", "table_upsert", "table_delete", "memory_store"}
+            if unsafe or (node_type in {"agent", "supervisor"} and bool(data.get("tools"))):
+                raise ValueError(f"Node '{node_id}' is unsafe for read-only evidence execution")
 
         built = _build_adk_node(node, on_guardrail_result, context_ref)
         from app.services.agent_tools import ToolAgentNode
         if isinstance(built, ToolAgentNode):
             built.error_branch = node_id in error_guarded
-            built.builtin_nodes = {n["id"]: n for n in graph_json.get("nodes", []) if _node_data(n).get("nodeType") == "tool"}
+            built.builtin_nodes = dict((context_ref or {}).get("_tool_nodes") or {n["id"]: n for n in graph_json.get("nodes", []) if _node_data(n).get("nodeType") == "tool"})
         if context_ref is not None and callable(built) and not isinstance(built, (Agent, JoinNode, BaseNode)):
             built = wrap_with_context(
                 node_id,
@@ -1123,7 +1140,7 @@ def _build_bound_workflow(
                     node_type == "guardrail"
                     and (data.get("rules", {}).get("guardrail_type") or "rules").lower() in {"llm", "prompt_injection", "moderation"}
                 ) or (
-                    node_type in {"agent", "router", "classifier"}
+                    node_type in {"agent", "supervisor", "router", "classifier"}
                     and context_ref.get("_guardrail_policy_plugin") is not None
                     and (context_ref["_guardrail_policy_plugin"].rules.get("guardrail_type") or "rules").lower() in {"llm", "prompt_injection", "moderation"}
                 ),
@@ -1139,6 +1156,8 @@ def compile_workflow(
     on_guardrail_result: Callable[[str, GuardrailResult], None] | None = None,
     context_ref: dict[str, Any] | None = None,
 ) -> tuple[Workflow, dict[str, dict], dict[str, str]]:
+    from app.services.community_nodes import resolve_community_graph
+    graph_json = resolve_community_graph(graph_json, (context_ref or {}).get("_user_id"))
     cache_key = _graph_cache_key(graph_json)
     cached = _compile_cache.get(cache_key)
     if cached:
@@ -1175,7 +1194,7 @@ def compile_workflow(
             }
             continue
         if node_id in declarations:
-            metadata[node_id] = {"type": "tool", "label": label, "node_id": node_id, "is_annotation": True, "is_tool_declaration": True}
+            metadata[node_id] = {"type": node_type, "label": label, "node_id": node_id, "adk_name": _safe_adk_name(node_id, node_type), "is_annotation": True, "is_tool_declaration": True}
             continue
 
         # Metadata is structural: do not build provider models/agents twice.
@@ -1183,7 +1202,7 @@ def compile_workflow(
         if node_type == "tool":
             prefix = data.get("toolType", "calculator")
         _populate_node_metadata(metadata, node, _safe_adk_name(node_id, prefix))
-        if node_type == "agent" and data.get("tools"):
+        if node_type in {"agent", "supervisor"} and data.get("tools"):
             metadata[node_id]["is_tool_agent"] = True
             aliases = {}
             for ref in data["tools"]:

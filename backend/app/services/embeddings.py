@@ -123,6 +123,9 @@ def retrieve_by_embedding(
                     "chunk_index": doc.get("chunk_index"),
                     "char_start": doc.get("char_start"),
                     "char_end": doc.get("char_end"),
+                    "source_mime": doc.get("source_mime"),
+                    "source_url": doc.get("source_url"),
+                    "tags": doc.get("tags") or [],
                 },
             )
         )

@@ -19,6 +19,7 @@ from app.db import models
 from app.db.database import Base, get_db
 from app.main import app
 from tests.conftest import valid_graph
+from tests.test_support.releases import publish_version_direct
 
 
 @pytest.fixture
@@ -54,10 +55,10 @@ def deployment_client(monkeypatch):
         engine.dispose()
 
 
-def workflow(client, publish=True):
+def workflow(client, publish=True, session_factory=None, graph=None):
     response = client.post("/api/workflows", json={
         "name": "Scoped deployment",
-        "graph_json": valid_graph([{
+        "graph_json": graph or valid_graph([{
             "id": "t", "position": {"x": 0, "y": 0},
             "data": {"nodeType": "transform", "label": "Echo", "transformTemplate": "{{input.text}}"},
         }]),
@@ -65,8 +66,7 @@ def workflow(client, publish=True):
     assert response.status_code == 200, response.text
     body = response.json()
     if publish:
-        response = client.post(f"/api/workflows/{body['id']}/publish", json={"version_id": body["latest_version"]["id"]})
-        assert response.status_code == 200, response.text
+        publish_version_direct(client, body["id"], body["latest_version"]["id"], session_factory=session_factory)
     return body
 
 
@@ -102,7 +102,7 @@ def signed_headers(credential, path, body, timestamp=None, nonce=None):
 
 def test_invoke_key_matches_only_published_deployment(deployment_client):
     client, sessions = deployment_client
-    first, second = workflow(client), workflow(client)
+    first, second = workflow(client, session_factory=sessions), workflow(client, session_factory=sessions)
     key = issue(client, first)
     other = issue(client, second)
     headers = invoke_headers(key)
@@ -124,8 +124,8 @@ def test_invoke_key_matches_only_published_deployment(deployment_client):
 
 
 def test_account_keys_cannot_invoke_and_invoke_keys_cannot_manage(deployment_client, monkeypatch):
-    client, _ = deployment_client
-    wf = workflow(client)
+    client, sessions = deployment_client
+    wf = workflow(client, session_factory=sessions)
     key = issue(client, wf)
     path = f"/v1/workflows/{wf['id']}/invoke"
     for enabled in (False, True):
@@ -138,8 +138,8 @@ def test_account_keys_cannot_invoke_and_invoke_keys_cannot_manage(deployment_cli
 
 
 def test_only_owner_editor_can_rotate_or_revoke(deployment_client, monkeypatch):
-    client, _ = deployment_client
-    wf = workflow(client)
+    client, sessions = deployment_client
+    wf = workflow(client, session_factory=sessions)
     monkeypatch.setattr(settings, "auth_enabled", True)
     monkeypatch.setattr(settings, "aegis_api_key", "admin")
     monkeypatch.setattr(settings, "aegis_api_key_user_map", json.dumps({
@@ -155,7 +155,7 @@ def test_only_owner_editor_can_rotate_or_revoke(deployment_client, monkeypatch):
 
 def test_rotation_revocation_and_new_publication_invalidate_old_credentials(deployment_client):
     client, sessions = deployment_client
-    wf = workflow(client)
+    wf = workflow(client, session_factory=sessions)
     first = issue(client, wf)
     rotated = issue(client, wf)
     path = f"/v1/workflows/{wf['id']}/invoke"
@@ -170,7 +170,7 @@ def test_rotation_revocation_and_new_publication_invalidate_old_credentials(depl
         db.add(new_version)
         db.commit()
         new_id = str(new_version.id)
-    assert client.post(f"/api/workflows/{wf['id']}/publish", json={"version_id": new_id}).status_code == 200
+    assert publish_version_direct(client, wf["id"], new_id, session_factory=sessions)["published_version_id"] == new_id
     assert client.post(path, json={"input": "stale"}, headers=invoke_headers(key)).status_code == 401
     body = b'{"input":"stale webhook"}'
     assert client.post(path, content=body, headers=signed_headers(webhook, path, body)).status_code == 401
@@ -179,8 +179,8 @@ def test_rotation_revocation_and_new_publication_invalidate_old_credentials(depl
 
 
 def test_webhook_raw_body_timestamp_path_and_replay_protection(deployment_client):
-    client, _ = deployment_client
-    wf = workflow(client)
+    client, sessions = deployment_client
+    wf = workflow(client, session_factory=sessions)
     credential = issue(client, wf, "webhook_secret")
     path = f"/v1/workflows/{wf['id']}/invoke"
     body = b'{"input":"signed"}'
@@ -206,7 +206,7 @@ def test_webhook_raw_body_timestamp_path_and_replay_protection(deployment_client
 
 def test_secrets_stored_safely_and_never_retrieved(deployment_client, monkeypatch):
     client, sessions = deployment_client
-    wf = workflow(client)
+    wf = workflow(client, session_factory=sessions)
     key, webhook = issue(client, wf), issue(client, wf, "webhook_secret")
     with sessions() as db:
         deployment = db.get(models.WorkflowDeployment, UUID(key["deployment_id"]))
@@ -231,15 +231,63 @@ def test_unpublished_and_legacy_publication_require_provisioning(deployment_clie
         legacy.published_version_id = UUID(unpublished["latest_version"]["id"])
         db.commit()
     assert client.post(f"/v1/workflows/{unpublished['id']}/invoke", json={"input": "legacy"}).status_code == 401
+    publish_version_direct(client, unpublished["id"], unpublished["latest_version"]["id"], session_factory=sessions)
     key = issue(client, unpublished)
     assert client.post(f"/v1/workflows/{unpublished['id']}/invoke", json={"input": "provisioned"}, headers=invoke_headers(key)).status_code == 200
 
 
-def test_invoke_quota_shared_across_routes_and_ignores_account_headers(deployment_client, monkeypatch):
-    client, _ = deployment_client
-    wf = workflow(client)
+def test_published_invoke_uses_sealed_manifest_after_draft_edits(deployment_client, monkeypatch):
+    from app.services import executor
+    from tests.test_support.releases import _run_async
+
+    monkeypatch.setattr(settings, "run_execution_mode", "worker")
+    async def no_drain():
+        return None
+    monkeypatch.setattr(executor, "_drain_queued_runs", no_drain)
+    client, sessions = deployment_client
+    graph = valid_graph([{"id": "echo", "data": {"nodeType": "transform", "template": "sealed {{input}}"}}])
+    wf = workflow(client, graph=graph, session_factory=sessions)
+    published = publish_version_direct(client, wf["id"], wf["latest_version"]["id"], session_factory=sessions)
+    from app.services import executor as executor_module
+    monkeypatch.setattr(executor_module, "_run_session", lambda expire_on_commit=False: sessions(expire_on_commit=expire_on_commit))
+    release_id = published["release_id"]
+    edited = client.post(f"/api/workflows/{wf['id']}/versions", json={
+        "graph_json": valid_graph([{"id": "echo", "data": {"nodeType": "transform", "template": "MUTABLE"}}]),
+        "save_as_new_version": True, "expected_draft_revision": 1,
+    })
+    assert edited.status_code == 200, edited.text
     credential = issue(client, wf)
-    other = workflow(client)
+    response = client.post(f"/v1/workflows/{wf['id']}/invoke", json={"input": "original"}, headers=invoke_headers(credential))
+    assert response.status_code == 200, response.text
+    _run_async(executor.execute_run(UUID(response.json()["run_id"])))
+    with sessions() as db:
+        run = db.get(models.WorkflowRun, UUID(response.json()["run_id"]))
+        assert run.status == "completed", run.final_output
+        assert run.final_output == "sealed original"
+        assert str(run.release_id) == release_id
+    from app.services import event_bus
+    monkeypatch.setattr(executor, "SessionLocal", sessions)
+    monkeypatch.setattr(event_bus, "SessionLocal", sessions)
+    queued = models.WorkflowRun(
+        workflow_version_id=UUID(wf["latest_version"]["id"]), status="pending", input_text="mismatch",
+        release_id=uuid4(), execution_manifest_id=run.execution_manifest_id,
+    )
+    with sessions() as db:
+        db.add(queued)
+        db.commit()
+        queued_id = queued.id
+    _run_async(executor.execute_run(queued_id))
+    with sessions() as db:
+        failed = db.get(models.WorkflowRun, queued_id)
+        assert failed.status == "failed"
+        assert failed.final_output == "Accepted release does not match this run's immutable execution manifest"
+
+
+def test_invoke_quota_shared_across_routes_and_ignores_account_headers(deployment_client, monkeypatch):
+    client, sessions = deployment_client
+    wf = workflow(client, session_factory=sessions)
+    credential = issue(client, wf)
+    other = workflow(client, session_factory=sessions)
     other_credential = issue(client, other)
     monkeypatch.setattr(settings, "auth_enabled", True)
     monkeypatch.setattr(settings, "rate_limit_invoke_per_minute", 2)

@@ -1,6 +1,6 @@
-"""Knowledge libraries: the RAG management page."""
-
 from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
 import asyncio
 from uuid import UUID
@@ -75,6 +75,28 @@ def get_libraries(
     return list_bases(db, user_id)
 
 
+@router.get("/capabilities")
+def get_capabilities():
+    """Deployment support used by upload controls; no user media is sent here."""
+    from app.config import settings
+
+    enabled = bool(settings.google_api_key.strip() and settings.gemini_model.strip())
+    return {
+        "multimodal": enabled,
+        "provider": "google",
+        "model": settings.gemini_model,
+        "max_bytes": MAX_UPLOAD_BYTES,
+        "images": [".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"],
+        "audio": [".wav", ".mp3", ".aif", ".aiff", ".aac", ".ogg", ".flac"],
+        "video": [".mp4", ".mpeg", ".mov", ".avi", ".flv", ".mpg", ".webm", ".wmv", ".3gp"],
+        "message": (
+            "Images, audio, and video are processed by Gemini into searchable descriptions/transcripts."
+            if enabled
+            else "Media ingestion requires GOOGLE_API_KEY and GEMINI_MODEL; text, PDF, and DOCX remain available."
+        ),
+    }
+
+
 @router.post("", status_code=201)
 def post_library(
     payload: KnowledgeBaseCreate,
@@ -135,22 +157,25 @@ def post_document(
     return add_text(db, user_id, base_id, title=payload.title, text=payload.text, tags=payload.tags)
 
 
+
+
 @router.post("/{base_id}/documents/upload", status_code=201)
 async def post_upload(
     base_id: UUID,
     request: Request,
     user_id: UUID = Depends(get_current_user_id),
 ):
-    body = await request.body()
-    if len(body) > MAX_UPLOAD_BYTES + 64_000:
-        raise HTTPException(status_code=413, detail="File exceeds the 8MB limit")
-    from app.api.workflows import _parse_capped_multipart
+    from app.api.workflows import _capped_request_body, _parse_capped_multipart
 
+    raw_limit = MAX_UPLOAD_BYTES + 64_000
+    body = await _capped_request_body(request, raw_limit)
     form = await _parse_capped_multipart(request, body, MAX_UPLOAD_BYTES)
     upload = form.get("file")
     if upload is None:
         raise HTTPException(status_code=400, detail="file is required")
     content = await upload.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds the 8MB limit")
     title = form.get("title")
     tags = form.get("tags")
     title_text = title if isinstance(title, str) else None
@@ -172,7 +197,10 @@ async def post_upload(
         finally:
             db.close()
 
-    return await asyncio.to_thread(_store)
+    try:
+        return await asyncio.to_thread(_store)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{base_id}/documents/url", status_code=201)
@@ -189,35 +217,16 @@ async def post_url(
     def _store():
         db = SessionLocal()
         try:
-            result = add_file(
-                db,
-                user_id,
-                base_id,
-                filename=filename,
-                content=content,
-                mime=mime,
-                title=payload.title,
-                tags=payload.tags,
+            return add_file(
+                db, user_id, base_id,
+                filename=filename, content=content, mime=mime,
+                title=payload.title, tags=payload.tags,
+                source_url=payload.url[:2048],
             )
-            result["source_url"] = payload.url
-            return result
         finally:
             db.close()
 
-    result = await asyncio.to_thread(_store)
-    # Stamp the URL onto the chunks the file path did not see.
-    db = SessionLocal()
-    try:
-        from app.db import models
-
-        db.query(models.KnowledgeDocument).filter(
-            models.KnowledgeDocument.source_document_id == UUID(result["source_document_id"])
-        ).update({models.KnowledgeDocument.source_url: payload.url[:2048]})
-        db.commit()
-    finally:
-        db.close()
-    result["source_url"] = payload.url
-    return result
+    return await asyncio.to_thread(_store)
 
 
 @router.delete("/{base_id}/documents/{source_id}", status_code=200)
@@ -258,3 +267,21 @@ def post_query(
         top_k=payload.top_k,
         method=payload.method,
     )
+
+
+@router.get("/libraries/{library_id}/revisions")
+def knowledge_revisions(library_id: UUID, db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id)):
+    from app.services.knowledge_revisions import list_revisions
+    return {"revisions": list_revisions(db, user_id, knowledge_base_id=library_id)}
+
+
+@router.get("/revisions/{revision_id}")
+def knowledge_revision_detail(revision_id: UUID, db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id)):
+    from app.services.knowledge_revisions import revision_detail
+    return revision_detail(db, user_id, revision_id)
+
+
+@router.get("/revision/{revision_id}")
+def knowledge_revision_query(revision_id: UUID, query: str = Query(min_length=1, max_length=4000), top_k: int = Query(default=6, ge=1, le=50), db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id)):
+    from app.services.knowledge_revisions import query_revision
+    return query_revision(db, user_id, revision_id, query=query, top_k=top_k)
