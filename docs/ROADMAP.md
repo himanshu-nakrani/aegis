@@ -101,6 +101,11 @@ Priority key: **P0** = table-stakes the app conspicuously lacks; **P1** = depth 
   was inconclusive (`run_not_terminal`, no scores). That is not a measured repair, and nothing
   was published.
 
+- **Verification (2026-11-23):** SQLite and Postgres 16 + pgvector migrations upgraded,
+  downgraded `039` to `038`, and re-upgraded. A declarative community package was published
+  and installed in the browser. A PNG upload reached Gemini and failed closed on an invalid
+  key, creating no documents. Drive, Notion, and S3 were not live-synced.
+
 ### P1.3 · Durable execution / run resilience
 - **Gap:** runs are in-process asyncio (we just added orphaned-run reconciliation); no
   checkpointing / resume-after-failure. A restart mid-run loses the run.
