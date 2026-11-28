@@ -709,6 +709,65 @@ def test_chat_fixture_matches_arguments_without_touching_credentials(monkeypatch
         assert val["summary"]["reason"] == "fixture_mismatch"
 
 
+@pytest.mark.parametrize("kind, config, record, output", [
+    ("integration", {"integrationType": "discord"}, {
+        "tool": "discord", "schema_version": "chat_message_v1", "message": "2+2", "response_status": 204,
+    }, "Discord 204"),
+    ("integration", {"integrationType": "email"}, {
+        "tool": "email", "schema_version": "email_message_v1", "subject": "Aegis notification", "body": "2+2",
+        "delivery": "sent", "recipient_alias": "demo@example.invalid",
+    }, "Email sent to demo@example.invalid"),
+    ("integration", {"integrationType": "postgres", "integrationQuery": "SELECT {{input.text}}"}, {
+        "tool": "postgres", "schema_version": "postgres_rows_v1", "query": "SELECT :p0", "binds": {"p0": "2+2"},
+        "rows": [{"value": "2+2"}],
+    }, '{"rows": [{"value": "2+2"}], "count": 1}'),
+    ("tool", {"toolType": "http", "httpUrl": "https://example.invalid/", "httpMethod": "POST"}, {
+        "tool": "http", "schema_version": "http_response_v1", "method": "POST", "url": "https://example.invalid/",
+        "body": "2+2", "response_status": 201, "response_body": "created",
+    }, "HTTP 201\ncreated"),
+    ("human_approval", {}, {
+        "tool": "human_approval", "schema_version": "human_approval_v1", "review": "2+2", "approved": True,
+    }, "2+2"),
+])
+def test_scenario_15_registered_effects_use_typed_offline_fixtures(monkeypatch, kind, config, record, output):
+    graph = valid_graph([_node("n1", kind, **config)])
+    workflow_id, run_id = _failed_run(graph)
+    candidate = deepcopy(graph)
+    candidate["nodes"][1]["data"]["label"] = "Fixed"
+    root = "/api/run-repairs/" + _candidate(workflow_id, run_id, candidate)
+
+    def no_live_call(*_args, **_kwargs):
+        pytest.fail("Live credential, network client, or approval accessed")
+
+    for name in ("_load_credential", "get_http_client", "park_approval", "wait_for_approval",
+                 "run_discord_integration", "run_email_integration", "run_postgres_integration"):
+        monkeypatch.setattr(f"app.services.node_handlers.{name}", no_live_call)
+    denied = client.post(f"{root}/validations", json={"expected_output": output}).json()["validation"]
+    assert denied["summary"]["reason"] == "unsafe_graph"
+    fixture_url = f"/api/workflows/{workflow_id}/evaluation-fixture-sets"
+    call = {
+        "input_hash": graph_hash({"input": "2+2"}), "case_ordinal": 1, "ordinal": 1, "node_id": "n1", **record,
+    }
+    assert client.post(fixture_url, json={"records": [dict(call, schema_version="unknown_v1")]}).status_code == 422
+    fixture = client.post(fixture_url, json={"records": [call]})
+    assert fixture.status_code == 201, fixture.text
+    checked = client.post(f"{root}/validations", json={
+        "expected_output": output, "fixture_set_id": fixture.json()["id"],
+    }).json()["validation"]
+    assert checked["status"] == "already_satisfied", checked
+    assert [checked["summary"][arm] for arm in ("base_output", "candidate_output")] == [output, output]
+    extra = client.post(fixture_url, json={"records": [call, dict(call, ordinal=2)]}).json()["id"]
+    checked = client.post(f"{root}/validations", json={
+        "expected_output": output, "fixture_set_id": extra,
+    }).json()["validation"]
+    assert checked["summary"]["reason"] == "fixture_mismatch"
+
+
+def test_scenario_15_unknown_integration_is_blocked_even_in_fixture_mode():
+    graph = valid_graph([_node("n1", "integration", integrationType="future_type")])
+    assert run_repair._blocked_nodes(graph, fixtures=True) == ["n1"]
+
+
 @pytest.mark.parametrize("node_data", [
     {"nodeType": "integration", "integrationType": "email"},
     {"nodeType": "tool", "toolType": "http", "httpMethod": "GET"},

@@ -23,7 +23,7 @@ from app.services.draft_graph import (
     authoring_version,
     graph_hash,
 )
-from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, FixtureMismatch, FixtureReplay, get_set
+from app.services.evaluation_fixtures import INTEGRATION_SCHEMAS, FixtureMismatch, FixtureReplay, get_set
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
 from app.services.knowledge_revisions import KnowledgeAccessDenied, assert_revision_allowed
 from app.services.node_handlers import WorkflowInputError
@@ -56,8 +56,11 @@ def _blocked_nodes(graph: dict, *, fixtures: bool = False) -> list[str]:
             continue
         if kind == "memory_store" and data.get("memoryPersistent") is False:
             continue
-        if fixtures and kind == "integration" and str(data.get("integrationType", "slack")).lower() in CHAT_INTEGRATIONS:
-            continue
+        if fixtures:
+            if kind == "integration" and str(data.get("integrationType") or "slack").lower() in INTEGRATION_SCHEMAS:
+                continue
+            if kind == "human_approval" or (kind == "tool" and data.get("toolType") == "http"):
+                continue
         if (
             kind == "kb_retrieve"
             and data.get("kbSource", "inline") == "inline"

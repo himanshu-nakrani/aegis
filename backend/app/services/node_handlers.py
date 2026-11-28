@@ -15,6 +15,9 @@ from app.services.credentials import get_user_credential, resolve_credential
 from app.services.expressions import evaluate_condition, render_template
 from app.services.workflow_context import context_lock
 from app.services.integrations import (
+    MAX_EMAIL_BODY,
+    MAX_MESSAGE_CHARS,
+    _parameterize_query,
     run_discord_integration,
     run_email_integration,
     run_postgres_integration,
@@ -139,6 +142,13 @@ def _make_http_fn(
         rendered_headers = {}
         for k, v in (headers or {}).items():
             rendered_headers[k] = render_template(v, ctx, str(node_input))
+
+        if replay := ctx.get("_evaluation_fixture_replay"):
+            from app.services.evaluation_fixtures import HTTP_SCHEMA
+
+            return replay(node_id, "http", HTTP_SCHEMA, {
+                "method": http_method, "url": target_url, "headers": rendered_headers, "body": body or None,
+            })
 
         try:
             await asyncio.to_thread(validate_http_url, target_url)
@@ -541,6 +551,12 @@ def _make_human_approval_fn(
     async def human_approval(node_input: str) -> str:
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
         review = render_template(review_tpl, ctx, str(node_input))
+        if replay := ctx.get("_evaluation_fixture_replay"):
+            from app.services.evaluation_fixtures import APPROVAL_SCHEMA
+
+            if not replay(node_id, "human_approval", APPROVAL_SCHEMA, {"review": review}):
+                raise HumanApprovalDenied(node_id, "")
+            return str(node_input)
         raw_run_id = (context_ref or {}).get("_run_id")
         try:
             run_id = str(UUID(str(raw_run_id))) if raw_run_id else ""
@@ -622,13 +638,22 @@ def _make_integration_fn(
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
         replay = ctx.get("_evaluation_fixture_replay")
         if replay is not None:
-            from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, CHAT_SCHEMA, FixtureMismatch
-            from app.services.integrations import MAX_MESSAGE_CHARS
+            from app.services.evaluation_fixtures import CHAT_SCHEMA, EMAIL_SCHEMA, INTEGRATION_SCHEMAS, FixtureMismatch
 
-            if kind not in CHAT_INTEGRATIONS:
+            schema = INTEGRATION_SCHEMAS.get(kind)
+            if schema is None:
                 raise FixtureMismatch()
-            message = render_template(message_template or "{{last_output}}", ctx, node_input)
-            return replay(node_id, kind, CHAT_SCHEMA, message[:MAX_MESSAGE_CHARS])
+            if schema == CHAT_SCHEMA:
+                arguments = {"message": render_template(message_template or "{{last_output}}", ctx, node_input)[:MAX_MESSAGE_CHARS]}
+            elif schema == EMAIL_SCHEMA:
+                arguments = {
+                    "subject": render_template(subject_template or "Aegis notification", ctx, node_input),
+                    "body": render_template(body_template or "{{last_output}}", ctx, node_input)[:MAX_EMAIL_BODY],
+                }
+            else:
+                query, binds = _parameterize_query(query_template or "SELECT 1", ctx, node_input)
+                arguments = {"query": query, "binds": binds}
+            return replay(node_id, kind, schema, arguments)
         config = await asyncio.to_thread(
             _load_credential,
             str(context_ref.get("_user_id")) if context_ref else None,
