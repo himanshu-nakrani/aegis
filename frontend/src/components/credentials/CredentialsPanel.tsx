@@ -250,6 +250,7 @@ export function CredentialsPanel() {
         >
           <form
             className="space-y-3"
+            noValidate
             onSubmit={(event) => {
               event.preventDefault();
               void handleCreateCredential();
