@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,9 +12,10 @@ from sqlalchemy.orm import Session
 from app.auth.deps import get_current_user_id
 from app.config import settings
 from app.db.database import get_db
-from app.db.models import RunRepairValidation
+from app.db import models
 from app.services import repair_jobs
 from app.services.evaluation_fixtures import FixtureRecord, create_set
+from app.services.repair_review import context_inventory, diagnose, editable_config, review_graph
 from app.services.run_repair import (
     _repair,
     add_proposal,
@@ -24,6 +26,7 @@ from app.services.run_repair import (
     prepare_validation,
     public_repair,
     record_context,
+    require_current_base,
 )
 
 router = APIRouter(prefix="/api/run-repairs", tags=["run-repairs"])
@@ -35,13 +38,17 @@ class RepairCreate(BaseModel):
 
 
 class RepairContextBody(BaseModel):
-    consent: list[str] = Field(min_length=1)
+    consent: list[str] = Field(max_length=3)
+    bundle_hash: str | None = None
 
 
 class RepairProposalBody(BaseModel):
     graph_json: dict
     origin: str = "manual"
-    diagnosis: dict | None = None
+
+
+class CandidateBody(BaseModel):
+    proposal_id: UUID
 
 
 class RepairValidationBody(BaseModel):
@@ -92,10 +99,47 @@ def get_repair(
 ):
     repair = _repair(db, user_id, repair_id)
     body = public_repair(repair)
-    body["validations"] = [_validation_out(row) for row in db.query(RunRepairValidation).filter_by(
+    body["validations"] = [_validation_out(row) for row in db.query(models.RunRepairValidation).filter_by(
         repair_id=repair.id,
-    ).order_by(RunRepairValidation.created_at.desc(), RunRepairValidation.id.desc()).all()]
+    ).order_by(models.RunRepairValidation.created_at.desc(), models.RunRepairValidation.id.desc()).all()]
+    base = db.get(models.WorkflowVersion, repair.base_version_id)
+    workflow = db.get(models.Workflow, repair.workflow_id)
+    run = db.get(models.WorkflowRun, repair.source_run_id) if repair.source_run_id else None
+    published = db.get(models.WorkflowVersion, workflow.published_version_id) if workflow.published_version_id else None
+    body.update(
+        base_graph=base.graph_json, base_version_number=base.version_number,
+        source_version_number=run.version.version_number if run else None,
+        published_version_number=published.version_number if published else None,
+        base_stale=workflow.draft_revision != repair.base_draft_revision and repair.state != "adopted",
+        editable_fields=editable_config(base.graph_json),
+        proposal=_proposal_out(db, repair, base.graph_json),
+    )
     return body
+
+
+def _proposal_out(db, repair, base_graph):
+    proposal = db.query(models.RunRepairProposal).filter_by(repair_id=repair.id).order_by(
+        models.RunRepairProposal.ordinal.desc(),
+    ).first()
+    if proposal is None:
+        return None
+    try:
+        changes = review_graph(base_graph, proposal.proposed_graph_json)
+    except HTTPException:
+        changes = []
+    return {
+        "id": str(proposal.id), "origin": proposal.origin, "changes": changes,
+        "diagnosis": proposal.diagnosis_json,
+    }
+
+
+@router.get("/{repair_id}/context")
+def preview_context(
+    repair_id: UUID, selections: str = "trace",
+    db: Session = Depends(get_db),
+    user_id: UUID = Depends(get_current_user_id),
+):
+    return context_inventory(db, _repair(db, user_id, repair_id), selections.split(",") if selections else [])
 
 
 @router.post("/{repair_id}/context")
@@ -106,10 +150,36 @@ def post_context(
     user_id: UUID = Depends(get_current_user_id),
 ):
     repair = _repair(db, user_id, repair_id)
-    record_context(db, repair, consent=payload.consent)
+    record_context(db, repair, consent=payload.consent, bundle_hash=payload.bundle_hash)
     db.commit()
     db.refresh(repair)
     return public_repair(repair)
+
+
+@router.post("/{repair_id}/diagnosis")
+def post_diagnosis(
+    repair_id: UUID, payload: RepairContextBody,
+    db: Session = Depends(get_db),
+    user_id: UUID = Depends(get_current_user_id),
+):
+    repair = _repair(db, user_id, repair_id)
+    bundle = context_inventory(db, repair, payload.consent)
+    if not payload.bundle_hash or payload.bundle_hash != bundle["bundle_hash"]:
+        raise HTTPException(409, {"code": "context_changed"})
+    record_context(db, repair, consent=payload.consent, bundle_hash=payload.bundle_hash)
+    result = diagnose(bundle)
+    base = db.get(models.WorkflowVersion, repair.base_version_id)
+    graph = deepcopy(base.graph_json)
+    node = next(node for node in graph["nodes"] if node["id"] == result.node_id)
+    node["data"][result.field] = result.value
+    add_proposal(db, repair, graph=graph, origin="assist", diagnosis={
+        "hypothesis": result.hypothesis, "evidence": [
+            entry for entry in bundle["evidence"] if entry["id"] in result.evidence_ids
+        ],
+    })
+    body = _proposal_out(db, repair, base.graph_json)
+    db.commit()
+    return body
 
 
 @router.post("/{repair_id}/proposals")
@@ -120,12 +190,13 @@ def post_proposal(
     user_id: UUID = Depends(get_current_user_id),
 ):
     repair = _repair(db, user_id, repair_id)
+    if payload.origin != "manual":
+        raise HTTPException(422, {"code": "unsupported_origin"})
     add_proposal(
         db,
         repair,
         graph=payload.graph_json,
         origin=payload.origin,
-        diagnosis=payload.diagnosis,
     )
     db.commit()
     db.refresh(repair)
@@ -135,11 +206,12 @@ def post_proposal(
 @router.post("/{repair_id}/candidate")
 def post_candidate(
     repair_id: UUID,
+    payload: CandidateBody | None = None,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
 ):
     repair = _repair(db, user_id, repair_id)
-    create_candidate(db, repair)
+    create_candidate(db, repair, proposal_id=payload.proposal_id if payload else None)
     db.commit()
     db.refresh(repair)
     return public_repair(repair)
@@ -172,7 +244,7 @@ def post_validation(
     return body
 
 
-def _validation_out(validation: RunRepairValidation) -> dict:
+def _validation_out(validation: models.RunRepairValidation) -> dict:
     return {
         "id": str(validation.id),
         "status": validation.status,
@@ -191,7 +263,7 @@ def cancel_validation(
     user_id: UUID = Depends(get_current_user_id),
 ):
     repair = _repair(db, user_id, repair_id)
-    validation = db.query(RunRepairValidation).filter_by(id=validation_id, repair_id=repair.id).first()
+    validation = db.query(models.RunRepairValidation).filter_by(id=validation_id, repair_id=repair.id).first()
     if validation is None:
         raise HTTPException(404, "Validation not found")
     repair_jobs.cancel(db, validation)

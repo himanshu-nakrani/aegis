@@ -1,7 +1,10 @@
 """Repair validates evidence and adopts a draft without publishing."""
 
-import pytest
+import json
+from unittest.mock import MagicMock, patch
 from uuid import UUID
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -239,9 +242,6 @@ def test_durable_validation_replays_frozen_dataset_and_reports_regression(monkey
     assert client.post(f"/api/datasets/{dataset['dataset_id']}/items", json={
         "input_text": "not frozen", "expected_output": "not frozen",
     }).status_code == 201
-    conflict = client.post(f"/api/run-repairs/{repair_id}/validations", json=payload)
-    assert conflict.status_code == 409
-    assert conflict.json()["detail"]["code"] == "dataset_changed"
     candidate_id = UUID(original.json()["candidate_version_id"])
     calls = []
 
@@ -260,6 +260,9 @@ def test_durable_validation_replays_frozen_dataset_and_reports_regression(monkey
     assert result["status"] == "regressed"
     assert result["summary"]["regressed_cases"] == [2]
     assert result["summary"]["delta"] == 4.0
+    conflict = client.post(f"/api/run-repairs/{repair_id}/validations", json=payload)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "dataset_changed"
 
 
 @pytest.mark.parametrize("message, status", [("2+2", "already_satisfied"), ("wrong", "incomplete")])
@@ -322,6 +325,95 @@ def test_missing_expectation_is_incomplete_before_dispatch(monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["validation"]["status"] == "incomplete"
     assert response.json()["validation"]["summary"]["reason"] == "expected_output_missing"
+
+
+@pytest.mark.parametrize("save_before", ["candidate", "validation"])
+def test_stale_base_blocks_new_artifacts(save_before):
+    workflow_id, run_id = _failed_run()
+    repair_id = (
+        _candidate(workflow_id, run_id) if save_before == "validation"
+        else client.post("/api/run-repairs", json={"source_run_id": run_id}).json()["id"]
+    )
+    if save_before == "candidate":
+        assert client.post(f"/api/run-repairs/{repair_id}/proposals", json={"graph_json": _graph("Fixed")}).status_code == 200
+    assert client.post(f"/api/workflows/{workflow_id}/versions", json={
+        "graph_json": _graph("Other editor"), "expected_draft_revision": 1,
+    }).status_code == 200
+    url = "candidate" if save_before == "candidate" else "validations"
+    rejected = client.post(
+        f"/api/run-repairs/{repair_id}/{url}",
+        json={"expected_output": "4.0"} if save_before == "validation" else None,
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "base_changed"
+    with SessionLocal() as db:
+        assert db.query(models.BackgroundJob).count() == 0
+        assert db.query(models.RunRepairValidation).count() == 0
+        assert db.query(models.WorkflowVersion).filter_by(version_kind="repair_candidate").count() == (
+            1 if save_before == "validation" else 0
+        )
+
+
+@patch("google.genai.Client")
+def test_diagnosis_sends_only_approved_context_and_rejects_unverified_citations(genai):
+    graph = valid_graph([{
+        "id": "normalize", "position": {"x": 0, "y": 0},
+        "data": {"label": "Normalize", "nodeType": "transform", "template": "urgent"},
+    }])
+    workflow = client.post("/api/workflows", json={"name": "Repair diagnosis", "graph_json": graph}).json()
+    with SessionLocal() as db:
+        run = models.WorkflowRun(
+            workflow_version_id=UUID(workflow["draft_version"]["id"]), status="failed",
+            input_text="unselected input", final_output="output token=from-private-run",
+        )
+        db.add(run)
+        db.commit()
+        run_id = str(run.id)
+    root = "/api/run-repairs/" + client.post("/api/run-repairs", json={"source_run_id": run_id}).json()["id"]
+    context = client.get(f"{root}/context?selections=output").json()
+    assert "[REDACTED]" in context["evidence"][-1]["text"]
+    assert "from-private-run" not in json.dumps(context)
+    assert not genai.called
+    request = {"consent": context["selections"], "bundle_hash": context["bundle_hash"]}
+    assert client.post(f"{root}/diagnosis", json={**request, "consent": ["input"]}).status_code == 409
+    assert not genai.called
+    response = MagicMock()
+    response.text = json.dumps({
+        "hypothesis": "The template may be too broad.", "evidence_ids": ["invented-event"],
+        "node_id": "normalize", "field": "template", "value": "standard",
+    })
+    genai.return_value.models.generate_content.return_value = response
+    assert client.post(f"{root}/diagnosis", json=request).status_code == 422
+    prompt = genai.return_value.models.generate_content.call_args.kwargs["contents"]
+    assert "unselected input" not in prompt and "from-private-run" not in prompt
+    assert client.get(root).json()["proposal"] is None
+    response.text = response.text.replace("invented-event", "run.output")
+    proposed = client.post(f"{root}/diagnosis", json=request)
+    assert proposed.status_code == 200, proposed.text
+    assert proposed.json()["changes"] == [
+        {"node_id": "normalize", "field": "template", "before": "urgent", "after": "standard"},
+    ]
+    assert client.get(root).json()["candidate_version_id"] is None
+
+
+def test_manual_repair_rejects_hidden_runtime_changes_and_adopt_never_syncs_schedules(monkeypatch):
+    workflow_id, run_id = _failed_run()
+    repair_id = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()["id"]
+    graph = _graph("Fixed")
+    next(node for node in graph["nodes"] if node["id"] == "n1")["data"]["apiBase"] = "https://example.invalid"
+    forbidden = client.post(f"/api/run-repairs/{repair_id}/proposals", json={"graph_json": graph})
+    assert forbidden.status_code == 422
+    assert forbidden.json()["detail"]["code"] == "unsupported_patch"
+    assert client.post(f"/api/run-repairs/{repair_id}/proposals", json={"graph_json": _graph("Fixed")}).status_code == 200
+    assert client.post(f"/api/run-repairs/{repair_id}/candidate").status_code == 200
+    monkeypatch.setattr("app.services.draft_graph.sync_workflow_schedule", lambda *_, **__: pytest.fail("schedule synced"))
+    adopted = client.post(f"/api/run-repairs/{repair_id}/adopt", json={
+        "expected_draft_revision": 1, "adoption_mode": "unvalidated",
+    })
+    assert adopted.status_code == 200, adopted.text
+    assert adopted.json()["state"] == "adopted"
+    with SessionLocal() as db:
+        assert db.get(models.Workflow, UUID(workflow_id)).published_version_id is None
 
 
 def test_stale_session_cannot_adopt_over_another_adoption():

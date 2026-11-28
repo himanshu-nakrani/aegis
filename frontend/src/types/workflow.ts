@@ -534,6 +534,7 @@ export interface DatasetSummary {
   workflow_id: string;
   name: string;
   item_count: number;
+  revision: number;
   created_at: string | null;
 }
 

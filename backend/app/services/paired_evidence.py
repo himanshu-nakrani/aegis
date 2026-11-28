@@ -91,6 +91,7 @@ def score_pair(item: models.EvaluationSnapshotItem, outputs: dict[str, str], ord
     candidate_score = scores["candidate"]["aggregate_score"]
     return {
         "ordinal": item.ordinal, "origin": item.origin,
+        "input": item.input_text, "expected_output": item.expected_output,
         "base_output": outputs["base"], "candidate_output": outputs["candidate"],
         "base_score": base_score, "candidate_score": candidate_score,
         "delta": candidate_score - base_score, "dispatch_order": order,

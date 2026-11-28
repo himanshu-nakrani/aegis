@@ -11,6 +11,7 @@ from typing import Callable
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.db import models
@@ -24,6 +25,7 @@ from app.services.draft_graph import (
 from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, FixtureMismatch, FixtureReplay, get_set
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
 from app.services.paired_evidence import POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair
+from app.services.repair_review import context_inventory, review_graph
 
 ArmRunner = Callable[..., str]
 
@@ -84,6 +86,17 @@ def _repair(db: Session, user_id: UUID, repair_id: UUID) -> models.RunRepair:
     return repair
 
 
+def require_current_base(db: Session, repair: models.RunRepair) -> None:
+    workflow = models.Workflow
+    matched = db.execute(update(workflow).where(
+        workflow.id == repair.workflow_id, workflow.user_id == repair.user_id,
+        workflow.draft_revision == repair.base_draft_revision,
+        workflow.draft_version_id == repair.base_version_id,
+    ).values(draft_revision=workflow.draft_revision)).rowcount
+    if matched != 1:
+        raise HTTPException(409, {"code": "base_changed", "message": "The saved draft changed. Open a new repair."})
+
+
 def open_repair(db: Session, *, user_id: UUID, source_run_id: UUID) -> models.RunRepair:
     run = _owned_run(db, user_id, source_run_id)
     version = run.version
@@ -110,17 +123,14 @@ def record_context(
     repair: models.RunRepair,
     *,
     consent: list[str],
+    bundle_hash: str | None = None,
 ) -> models.RunRepairContext:
-    required = {"input", "output"}
-    if not required.issubset(set(consent)):
+    require_current_base(db, repair)
+    if not bundle_hash and not {"input", "output"}.issubset(consent):
         raise HTTPException(status_code=422, detail="Consent must include input and output")
-    run = db.get(models.WorkflowRun, repair.source_run_id) if repair.source_run_id else None
-    bundle = {
-        "run_id": str(repair.source_run_id) if repair.source_run_id else None,
-        "status": run.status if run is not None else None,
-        "input_text": run.input_text if run is not None else None,
-        "final_output": run.final_output if run is not None else None,
-    }
+    bundle = context_inventory(db, repair, consent) if bundle_hash else {}
+    if bundle_hash and bundle_hash != bundle["bundle_hash"]:
+        raise HTTPException(409, {"code": "context_changed"})
     ordinal = (
         db.query(models.RunRepairContext)
         .filter(models.RunRepairContext.repair_id == repair.id)
@@ -130,10 +140,11 @@ def record_context(
         repair_id=repair.id,
         ordinal=ordinal + 1,
         redacted_bundle_json=bundle,
-        consent_json={"categories": sorted(set(consent))},
+        consent_json={"categories": sorted(set(consent)), "bundle_hash": bundle_hash},
     )
     db.add(context)
-    repair.state = "context_ready"
+    if repair.state == "open":
+        repair.state = "context_ready"
     db.flush()
     return context
 
@@ -146,8 +157,11 @@ def add_proposal(
     origin: str,
     diagnosis: dict | None = None,
 ) -> models.RunRepairProposal:
-    if repair.state not in {"context_ready", "proposed", "candidate"}:
-        raise HTTPException(status_code=409, detail="Record consent before a proposal")
+    if repair.state not in {"open", "context_ready", "proposed", "candidate"}:
+        raise HTTPException(status_code=409, detail="Open a new repair to revise this candidate")
+    require_current_base(db, repair)
+    base = db.get(models.WorkflowVersion, repair.base_version_id)
+    review_graph(base.graph_json, graph)
     try:
         validate_workflow_graph(graph)
     except GraphValidationError as exc:
@@ -171,7 +185,8 @@ def add_proposal(
     return proposal
 
 
-def create_candidate(db: Session, repair: models.RunRepair) -> models.WorkflowVersion:
+def create_candidate(db: Session, repair: models.RunRepair, *, proposal_id: UUID | None = None) -> models.WorkflowVersion:
+    require_current_base(db, repair)
     proposal = (
         db.query(models.RunRepairProposal)
         .filter(models.RunRepairProposal.repair_id == repair.id)
@@ -180,6 +195,12 @@ def create_candidate(db: Session, repair: models.RunRepair) -> models.WorkflowVe
     )
     if proposal is None or not proposal.proposed_graph_json:
         raise HTTPException(status_code=409, detail="Repair has no proposal")
+    if proposal_id is not None and proposal.id != proposal_id:
+        raise HTTPException(409, {"code": "proposal_changed"})
+    if repair.state == "candidate" and repair.candidate_version_id:
+        return db.get(models.WorkflowVersion, repair.candidate_version_id)
+    if repair.state != "proposed":
+        raise HTTPException(409, {"code": "proposal_unavailable"})
     workflow = db.get(models.Workflow, repair.workflow_id)
     if workflow is None:
         raise HTTPException(status_code=404, detail="Workflow not found")
@@ -309,8 +330,14 @@ def prepare_validation(
     dataset_revision: int | None = None,
     fixture_set_id: UUID | None = None,
 ) -> models.RunRepairValidation:
+    require_current_base(db, repair)
     if repair.candidate_version_id is None:
         raise HTTPException(status_code=409, detail="Repair has no candidate")
+    if db.query(models.RunRepairValidation.id).filter(
+        models.RunRepairValidation.repair_id == repair.id,
+        models.RunRepairValidation.status.in_(["queued", "running"]),
+    ).first():
+        raise HTTPException(409, {"code": "validation_active"})
     if repair.state not in {"context_ready", "proposed", "candidate", "validated"}:
         raise HTTPException(status_code=409, detail="Record consent before validation")
     run = db.get(models.WorkflowRun, repair.source_run_id) if repair.source_run_id else None
@@ -445,6 +472,14 @@ def adopt(
         raise HTTPException(status_code=422, detail="adoption_mode must be validated or unvalidated")
     if repair.candidate_version_id is None:
         raise HTTPException(status_code=409, detail="Repair has no candidate")
+    if (
+        repair.state == "adopted" and repair.adoption_mode == mode
+        and expected_revision == repair.base_draft_revision
+    ):
+        return db.get(models.Workflow, repair.workflow_id)
+    require_current_base(db, repair)
+    if expected_revision != repair.base_draft_revision:
+        raise HTTPException(409, {"code": "base_changed"})
     if mode == "validated":
         passed = (
             db.query(models.RunRepairValidation)

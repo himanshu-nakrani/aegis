@@ -188,13 +188,6 @@ def adopt_draft(
         db.refresh(workflow)
         raise DraftConflict(int(workflow.draft_revision or 0))
     db.refresh(workflow)
-    if workflow.published_version_id is None:
-        sync_workflow_schedule(
-            db,
-            workflow_id=workflow.id,
-            version_id=version.id,
-            graph_json=version.graph_json,
-        )
     return version
 
 
