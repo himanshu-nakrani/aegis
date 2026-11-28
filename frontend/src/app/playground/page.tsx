@@ -161,20 +161,23 @@ function PlaygroundInner() {
             )}
 
             <div className="space-y-5">
-              <div className={promptId ? "grid gap-4 sm:grid-cols-2" : "space-y-2"}>
+              <div className={promptId ? "grid grid-cols-1 gap-4 sm:grid-cols-2" : "space-y-2"}>
                 <div className="space-y-2">
                   <Label htmlFor="playground-prompt-source">Prompt source</Label>
                   <Select
                     value={promptMissing ? "" : promptId || "inline"}
                     onValueChange={selectPromptSource}
                   >
-                    <SelectTrigger id="playground-prompt-source" className="w-full">
+                    <SelectTrigger
+                      id="playground-prompt-source"
+                      className="w-full max-sm:[&>span[data-slot=select-value]]:block max-sm:[&>span[data-slot=select-value]]:truncate"
+                    >
                       <SelectValue placeholder={promptMissing ? "Choose a prompt" : "Inline template"} />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="max-sm:max-w-[calc(100vw-2.5rem)]">
                       <SelectItem value="inline">Inline template</SelectItem>
                       {prompts.map((prompt) => (
-                        <SelectItem key={prompt.id} value={prompt.id}>
+                        <SelectItem key={prompt.id} value={prompt.id} className="max-sm:[overflow-wrap:anywhere]">
                           {prompt.name} (v{prompt.current_version})
                         </SelectItem>
                       ))}
