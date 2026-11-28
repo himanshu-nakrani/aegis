@@ -167,7 +167,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
 
   React.useEffect(() => {
     setCredential(null);
-  }, [publishedVersionId]);
+  }, [publishedQuery.data?.published_version_id]);
 
   async function manageCredential(kind: DeploymentCredentialKind, revoke = false) {
     setBusy(true);
