@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Rocket } from "lucide-react";
+import { RefreshCw, Rocket } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,22 +16,24 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api, DeploymentCredential, DeploymentCredentialKind } from "@/lib/api";
+import { api, ApiRequestError, DeploymentCredential, DeploymentCredentialKind } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 /**
- * Detects the "no published version yet" case. The backend surfaces this as a
- * 409 whose detail message we can't read the status code of (request() throws a
- * plain Error with the detail string), so we match on the message shape.
+ * Detects the "no published version yet" case (HTTP 409 from the deploy
+ * descriptor endpoint).
  */
 function isNoPublishedVersion(error: unknown): boolean {
+  if (error instanceof ApiRequestError) {
+    return error.status === 409;
+  }
   if (!(error instanceof Error)) return false;
   const msg = error.message.toLowerCase();
   return (
     msg.includes("no published") ||
     msg.includes("not published") ||
-    msg.includes("publish") && msg.includes("first") ||
+    (msg.includes("publish") && msg.includes("first")) ||
     msg.includes("409")
   );
 }
@@ -144,12 +146,16 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     staleTime: 0,
   });
 
+  const publishedVersionId = publishedQuery.isSuccess
+    ? publishedQuery.data.published_version_id
+    : null;
+
   const descriptorQuery = useQuery({
     queryKey: queryKeys.deployDescriptor(workflowId),
     queryFn: () => api.getDeployDescriptor(workflowId),
     // Only fetch the descriptor once we know something is published; otherwise
     // the descriptor endpoint 409s too.
-    enabled: !!publishedQuery.data?.published_version_id,
+    enabled: !!publishedVersionId,
     retry: false,
     staleTime: 0,
   });
@@ -186,7 +192,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
   // descriptor loads for a published workflow.
   const loading =
     publishedQuery.isLoading ||
-    (!!publishedQuery.data?.published_version_id && descriptorQuery.isLoading);
+    (!!publishedVersionId && descriptorQuery.isLoading);
 
   if (loading) {
     return (
@@ -200,10 +206,13 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     );
   }
 
-  // No published version — either getPublished says so, or the descriptor 409'd.
+  // No published version — only when getPublished succeeded with no version,
+  // or when the descriptor 409'd after a successful published lookup.
   const notPublished =
-    (!publishedQuery.isLoading && !publishedQuery.data?.published_version_id) ||
-    (descriptorQuery.isError && isNoPublishedVersion(descriptorQuery.error));
+    (publishedQuery.isSuccess && !publishedVersionId) ||
+    (!publishedQuery.isError &&
+      descriptorQuery.isError &&
+      isNoPublishedVersion(descriptorQuery.error));
 
   if (notPublished) {
     return (
@@ -218,15 +227,31 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     );
   }
 
-  // Descriptor failed for some other reason.
+  // Published lookup or descriptor failed.
   if (publishedQuery.isError || descriptorQuery.isError) {
-    const err = publishedQuery.error ?? descriptorQuery.error;
+    const failedQuery = publishedQuery.isError ? publishedQuery : descriptorQuery;
+    const err = failedQuery.error;
     return (
       <div className="flex-1 overflow-y-auto px-5 py-6">
         <EmptyState
           variant="error"
           title="Couldn’t load deploy details"
           description={err instanceof Error ? err.message : "Please try again."}
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={failedQuery.isFetching}
+              onClick={() => void failedQuery.refetch()}
+            >
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", failedQuery.isFetching && "animate-spin")}
+                aria-hidden="true"
+              />
+              {failedQuery.isFetching ? "Retrying…" : "Retry"}
+            </Button>
+          }
         />
       </div>
     );
