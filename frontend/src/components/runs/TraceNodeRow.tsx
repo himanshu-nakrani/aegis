@@ -282,7 +282,9 @@ export function TraceNodeRow({
             </p>
           )}
           {onRetrySteps && (
-            <InlineQueryError message="Couldn't load steps" onRetry={onRetrySteps} />
+            <div className="rounded-lg border border-border bg-surface-input p-2.5">
+              <InlineQueryError message="Couldn't load steps" onRetry={onRetrySteps} />
+            </div>
           )}
           {steps.length > 0 && (
             <div className="rounded-lg border border-border bg-surface-input p-2.5">
