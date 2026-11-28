@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SectionCard } from "@/components/ui/section-card";
 import { Textarea } from "@/components/ui/textarea";
-import { api, type RepairField, type RepairValidation, type RepairValidationOptions } from "@/lib/api";
+import { api, ApiRequestError, type RepairField, type RepairValidation, type RepairValidationOptions } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import type { WorkflowGraph } from "@/types/workflow";
 
@@ -89,6 +91,7 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const [datasetId, setDatasetId] = useState("");
   const [approved, setApproved] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const detail = useQuery({
     queryKey: queryKeys.runRepair(repairId),
     queryFn: () => api.getRunRepair(repairId),
@@ -132,8 +135,53 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
     },
   });
 
-  if (detail.isPending) return <p className="p-6 text-muted">Loading repair…</p>;
-  if (!repair || repair.workflow_id !== id) return <p role="alert" className="p-6 text-destructive">Repair unavailable. {detail.error?.message}</p>;
+  if (detail.isPending && !retrying) return <p className="p-6 text-muted">Loading repair…</p>;
+  if (!repair || repair.workflow_id !== id) {
+    const notFound = (repair && repair.workflow_id !== id) ||
+      (detail.error instanceof ApiRequestError && detail.error.status === 404);
+    const retryPending = retrying || detail.isFetching;
+    const backToCanvas = (
+      <Button asChild variant="outline">
+        <Link href={`/workflows/${id}`}>← Back to canvas</Link>
+      </Button>
+    );
+
+    return (
+      <div className="page-container">
+        {notFound ? (
+          <EmptyState
+            icon={Wrench}
+            title="Repair not found"
+            description="This repair may have been deleted, belong to another workflow, or be unavailable to you."
+            action={backToCanvas}
+          />
+        ) : (
+          <EmptyState
+            variant="error"
+            title="Couldn't load repair"
+            description="The repair details couldn't be loaded. Try again, or return to the workflow canvas."
+            action={
+              <Button
+                type="button"
+                disabled={retryPending}
+                onClick={async () => {
+                  setRetrying(true);
+                  try {
+                    await detail.refetch();
+                  } finally {
+                    setRetrying(false);
+                  }
+                }}
+              >
+                {retryPending ? "Retrying…" : "Retry"}
+              </Button>
+            }
+            secondaryAction={backToCanvas}
+          />
+        )}
+      </div>
+    );
+  }
   const latest = repair.validations[0];
   const historyHash = useHistory ? validationContext.data?.history_hash ?? undefined : undefined;
   const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected, evaluator, mode, historyHash]);
