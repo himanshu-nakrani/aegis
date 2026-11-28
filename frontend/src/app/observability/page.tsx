@@ -499,46 +499,12 @@ export default function ObservabilityPage() {
     [regressionAlerts, summary?.recent_runs]
   );
 
-  if (loading) {
-    return <LoadingState label="Loading observability…" />;
-  }
-
-  if (isError) {
-    return (
-      <div className="page-container">
-        <ApiConnectionState
-          description="Observability data could not be loaded. Check the API target, then retry."
-          error={error}
-          onRetry={() => {
-            void refetch();
-          }}
-        />
-      </div>
-    );
-  }
-
-  if (!summary) {
-    return (
-      <div className="page-container">
-        <EmptyState
-          icon={Activity}
-          title="Couldn't load observability"
-          description="Check your connection and try refreshing the page."
-          action={
-            <Button variant="outline" onClick={refreshSummary}>
-              Retry
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
-  const hasCollectedTelemetry =
-    summary.run_count > 0 || summary.recent_runs.length > 0 || summary.active_runs > 0;
+  const hasCollectedTelemetry = summary
+    ? summary.run_count > 0 || summary.recent_runs.length > 0 || summary.active_runs > 0
+    : false;
   const runs = searchResult?.status === "success"
     ? searchResult.runs
-    : searchRequest ? [] : summary.recent_runs;
+    : searchRequest ? [] : summary?.recent_runs ?? [];
 
   const liveBadge = (
     <span role="status" title={STREAM_BADGE[streamStatus].title} className="inline-flex items-center gap-2 text-xs text-muted">
@@ -578,6 +544,27 @@ export default function ObservabilityPage() {
         <TraceSearch />
       ) : view === "review" ? (
         <div className="space-y-6"><TraceInsights /><AnnotationQueue /></div>
+      ) : loading ? (
+        <LoadingState label="Loading observability…" />
+      ) : isError ? (
+        <ApiConnectionState
+          description="Observability data could not be loaded. Check the API target, then retry."
+          error={error}
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      ) : !summary ? (
+        <EmptyState
+          icon={Activity}
+          title="Couldn't load observability"
+          description="Check your connection and try refreshing the page."
+          action={
+            <Button variant="outline" onClick={refreshSummary}>
+              Retry
+            </Button>
+          }
+        />
       ) : !hasCollectedTelemetry ? (
         <section className="flex min-h-[360px] flex-col items-start justify-center border-b border-border py-12 sm:px-6">
           <p className="text-xs font-medium text-subtle">Run history</p>
