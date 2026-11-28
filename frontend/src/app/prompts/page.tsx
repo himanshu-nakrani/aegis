@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown } from "lucide-react";
 import { toast } from "sonner";
 
 import { Page } from "@/components/layout/Page";
@@ -20,6 +21,7 @@ import { formatRelativeTime } from "@/lib/format-date";
 
 export default function PromptsPage() {
   const queryClient = useQueryClient();
+  const editorRef = useRef<HTMLElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newName, setNewName] = useState("");
@@ -107,6 +109,14 @@ export default function PromptsPage() {
     ? detail.versions.filter((version) => version.version !== detail.current_version)
     : [];
 
+  const goToEditor = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    editor.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "start" });
+  };
+
   return (
     <Page>
       <PageHeader
@@ -155,40 +165,66 @@ export default function PromptsPage() {
             <p className="py-4 text-sm text-muted">No prompts yet.</p>
           ) : (
             <ul className="divide-y divide-border">
-              {prompts.map((prompt) => (
-                <li key={prompt.id}>
-                  <button
-                    type="button"
-                    aria-pressed={!creatingPrompt && selectedId === prompt.id}
-                    onClick={() => {
-                      setSelectedId(prompt.id);
-                      setCreatingPrompt(false);
-                      setNewVersionTemplate(null);
-                    }}
+              {prompts.map((prompt) => {
+                const isSelected = !creatingPrompt && selectedId === prompt.id;
+                return (
+                  <li
+                    key={prompt.id}
                     className={
-                      "focus-ring w-full border-l-2 px-3 py-3 text-left transition-colors hover:bg-surface-input " +
-                      (!creatingPrompt && selectedId === prompt.id
-                        ? "border-foreground bg-surface-input"
-                        : "border-transparent")
+                      isSelected
+                        ? "grid grid-cols-[minmax(0,1fr)_auto] items-center bg-surface-input"
+                        : undefined
                     }
                   >
-                    <span className="block truncate text-sm font-medium text-foreground">
-                      {prompt.name}
-                    </span>
-                    <span className="mt-1 block text-xs leading-5 text-muted">
-                      v{prompt.current_version} · {prompt.version_count} version
-                      {prompt.version_count === 1 ? "" : "s"} ·{" "}
-                      {prompt.updated_at ? formatRelativeTime(prompt.updated_at) : "—"}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setSelectedId(prompt.id);
+                        setCreatingPrompt(false);
+                        setNewVersionTemplate(null);
+                      }}
+                      className={
+                        "focus-ring w-full border-l-2 px-3 py-3 text-left transition-colors hover:bg-surface-input " +
+                        (isSelected ? "border-foreground" : "border-transparent")
+                      }
+                    >
+                      <span className="block truncate text-sm font-medium text-foreground">
+                        {prompt.name}
+                      </span>
+                      <span className="mt-1 block text-xs leading-5 text-muted">
+                        v{prompt.current_version} · {prompt.version_count} version
+                        {prompt.version_count === 1 ? "" : "s"} ·{" "}
+                        {prompt.updated_at ? formatRelativeTime(prompt.updated_at) : "—"}
+                      </span>
+                    </button>
+                    {isSelected && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mr-2 min-h-11 md:hidden"
+                        aria-controls="prompt-editor"
+                        onClick={goToEditor}
+                      >
+                        Go to editor <ArrowDown aria-hidden="true" />
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           </aside>
         )}
 
-        <div className="min-w-0 border-t border-border pt-6 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0">
+        <section
+          id="prompt-editor"
+          ref={editorRef}
+          tabIndex={-1}
+          aria-label={detail && !creatingPrompt ? `Prompt editor: ${detail.name}` : "Prompt editor"}
+          className="focus-ring min-w-0 scroll-mt-14 border-t border-border pt-6 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0"
+        >
           {creatingPrompt || showInitialCreate ? (
             <div className="max-w-3xl">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
@@ -388,7 +424,7 @@ export default function PromptsPage() {
               )}
             </div>
           )}
-        </div>
+        </section>
       </div>
 
       <ConfirmDialog
