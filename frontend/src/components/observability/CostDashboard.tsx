@@ -212,8 +212,9 @@ export function CostDashboard({
         title="Cost breakdown"
         description="Slice spend and usage across workflows, node types, and models."
         flush
+        headerClassName="max-sm:flex-col max-sm:items-stretch"
         actions={
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 max-sm:flex-wrap">
             {DIMENSIONS.map((dim) => (
               <FilterChip
                 key={dim}
