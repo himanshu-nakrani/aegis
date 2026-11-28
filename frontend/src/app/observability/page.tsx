@@ -545,7 +545,7 @@ export default function ObservabilityPage() {
       ) : view === "review" ? (
         <div className="space-y-6"><TraceInsights /><AnnotationQueue /></div>
       ) : loading ? (
-        <LoadingState label="Loading observability…" />
+        <LoadingState variant="card" label="Loading observability…" />
       ) : isError ? (
         <ApiConnectionState
           description="Observability data could not be loaded. Check the API target, then retry."
