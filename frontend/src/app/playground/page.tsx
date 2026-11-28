@@ -338,6 +338,8 @@ function PlaygroundInner() {
                             updateModel(index, {
                               provider,
                               model: getProvider(provider).defaultModels[0] ?? "",
+                              credential_id: null,
+                              credential_name: null,
                             })
                           }
                         >
