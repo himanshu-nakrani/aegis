@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { AlertsCard, OpsConfigCard } from "@/components/settings/AlertsCard";
 import { EvalRubricCard } from "@/components/settings/EvalRubricCard";
 import { SettingsSection } from "@/components/settings/SettingsSection";
-import { SettingsNav } from "@/components/settings/SettingsNav";
+import { SettingsJumpMenu, SettingsNav } from "@/components/settings/SettingsNav";
 import { MCPServersPanel } from "@/components/credentials/MCPServersPanel";
 import { PageHeader } from "@/components/ui/page-header";
 import { Page } from "@/components/layout/Page";
@@ -72,7 +72,8 @@ export default function SettingsPage() {
 
       <div className="lg:grid lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
         <SettingsNav />
-        <div className="space-y-6">
+        <SettingsJumpMenu />
+        <div className="space-y-6 max-sm:[&>section[id]]:scroll-mt-16">
       {/* 0 · Appearance */}
       <SettingsSection
         id="settings-appearance"

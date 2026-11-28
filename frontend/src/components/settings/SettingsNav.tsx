@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 const SECTIONS = [
@@ -12,6 +20,43 @@ const SECTIONS = [
   { id: "settings-alerts", label: "Alerts" },
   { id: "settings-ops", label: "Operational config" },
 ] as const;
+
+export function SettingsJumpMenu() {
+  const followingLink = useRef(false);
+
+  return (
+    <nav aria-label="Settings sections" className="mb-4 sm:hidden">
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="outline" className="h-11 gap-2 px-3">
+            Jump to
+            <ChevronDown aria-hidden="true" className="size-4 text-muted" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          className="min-w-48 sm:hidden"
+          onCloseAutoFocus={(event) => {
+            if (followingLink.current) {
+              event.preventDefault();
+              followingLink.current = false;
+            }
+          }}
+        >
+          {SECTIONS.map(({ id, label }) => (
+            <DropdownMenuItem
+              key={id}
+              asChild
+              className="min-h-11"
+              onSelect={() => { followingLink.current = true; }}
+            >
+              <a href={`#${id}`}>{label}</a>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </nav>
+  );
+}
 
 /** Sticky anchor list with a single-observer scroll-spy (lg and up). */
 export function SettingsNav() {
