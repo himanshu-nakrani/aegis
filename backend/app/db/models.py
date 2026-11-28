@@ -177,6 +177,7 @@ class WorkflowRun(Base):
     # Trust-layer: group multi-turn runs into a session/thread, and attach
     # arbitrary key/value tags for filtering (e.g. {"env":"prod","variant":"A"}).
     session_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    session_origin: Mapped[str | None] = mapped_column(String(16), nullable=True)
     tags_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     # Cron-fire provenance + the durable per-minute claim (see the unique index
     # above). Written only by the scheduler; NULL on every other run path.

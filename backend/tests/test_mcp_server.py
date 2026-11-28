@@ -179,6 +179,19 @@ async def test_tools_call_runs_workflow_and_returns_output(monkeypatch):
     workflow, credential = _published_workflow(name)
     assert workflow["id"]
     headers = _invoke_headers(credential)
+    session_id = f"legacy-{uuid4()}"
+    with SessionLocal() as db:
+        legacy_run = models.WorkflowRun(
+            workflow_version_id=UUID(credential["version_id"]),
+            status="completed",
+            input_text="legacy input",
+            final_output="legacy output",
+            session_id=session_id,
+            session_origin="legacy",
+        )
+        db.add(legacy_run)
+        db.commit()
+        legacy_run_id = str(legacy_run.id)
 
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -201,7 +214,7 @@ async def test_tools_call_runs_workflow_and_returns_output(monkeypatch):
             tools = await session.list_tools()
             assert any(t.name == _tool_name(name) for t in tools.tools)
             result = await session.call_tool(
-                _tool_name(name), {"message": "hello from mcp"}
+                _tool_name(name), {"message": "hello from mcp", "session_id": session_id}
             )
             assert not result.isError
             assert result.content[0].text == "echo: hello from mcp"
@@ -213,6 +226,9 @@ async def test_tools_call_runs_workflow_and_returns_output(monkeypatch):
     try:
         run = db.get(models.WorkflowRun, UUID(result.structuredContent["run_id"]))
         assert run is not None and run.status == "completed"
+        assert run.session_origin == "mcp"
+        assert run.session_id.startswith("mcp:")
+        assert [turn["run_id"] for turn in run.metrics_json["session_history"]] == [legacy_run_id]
     finally:
         db.close()
 

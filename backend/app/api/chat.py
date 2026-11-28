@@ -148,4 +148,6 @@ async def chat_invoke(
         raw_body,
         "/v1/chat/invoke",
         internal=True,
+        # Already bound to the signed sid by _bind_session_id.
+        session_scope=None,
     )
