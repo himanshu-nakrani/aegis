@@ -94,14 +94,16 @@ export function TraceTimeline({
     : "node execution order";
 
   return (
-    /* --tl-left = rail (1.75rem) + label col (11rem) + gaps (2×0.75rem);
+    /* Below lg the span track stacks beneath identity+meta from the rail
+       (--tl-left: 2.5rem) to the right edge (--tl-meta: 0px). At lg+,
+       --tl-left = rail (1.75rem) + label col (11rem) + gaps (2×0.75rem) and
        --tl-meta = trailing gap (0.75rem) + right meta col (7.5rem). Axis and
        gridlines mirror both so every lane's track shares one left/right rule. */
     <SectionCard
       title="Node timeline"
       description={description}
       actions={<Badge variant="outline">{nodes.length} results</Badge>}
-      className="[--tl-left:14.25rem] [--tl-meta:8.25rem]"
+      className="[--tl-left:2.5rem] [--tl-meta:0px] lg:[--tl-left:14.25rem] lg:[--tl-meta:8.25rem]"
     >
       {awaitingResults && (
         <div className="mb-3 flex items-center gap-3 rounded-lg border border-border bg-surface-input px-3 py-2.5 text-sm text-muted">
