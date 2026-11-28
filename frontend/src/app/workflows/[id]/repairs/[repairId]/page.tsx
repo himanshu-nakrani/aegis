@@ -91,7 +91,6 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const [datasetId, setDatasetId] = useState("");
   const [approved, setApproved] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
-  const [retrying, setRetrying] = useState(false);
   const detail = useQuery({
     queryKey: queryKeys.runRepair(repairId),
     queryFn: () => api.getRunRepair(repairId),
@@ -135,11 +134,10 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
     },
   });
 
-  if (detail.isPending && !retrying) return <p className="p-6 text-muted">Loading repair…</p>;
+  if (detail.isPending && !detail.isFetched) return <p className="p-6 text-muted">Loading repair…</p>;
   if (!repair || repair.workflow_id !== id) {
     const notFound = (repair && repair.workflow_id !== id) ||
       (detail.error instanceof ApiRequestError && detail.error.status === 404);
-    const retryPending = retrying || detail.isFetching;
     const backToCanvas = (
       <Button asChild variant="outline">
         <Link href={`/workflows/${id}`}>← Back to canvas</Link>
@@ -163,17 +161,10 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
             action={
               <Button
                 type="button"
-                disabled={retryPending}
-                onClick={async () => {
-                  setRetrying(true);
-                  try {
-                    await detail.refetch();
-                  } finally {
-                    setRetrying(false);
-                  }
-                }}
+                disabled={detail.isFetching}
+                onClick={() => detail.refetch()}
               >
-                {retryPending ? "Retrying…" : "Retry"}
+                {detail.isFetching ? "Retrying…" : "Retry"}
               </Button>
             }
             secondaryAction={backToCanvas}
