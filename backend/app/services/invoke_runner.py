@@ -10,13 +10,16 @@ is the async orchestrator that does that and schedules the committed run.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -56,10 +59,17 @@ class InvokeRequestData:
 # metrics_json (which also carries aggregates) bounded on long sessions.
 _SESSION_TURN_MAX_CHARS = 4000
 _SESSION_HISTORY_MAX_TURNS = 50
+_LEGACY_SESSION_ORIGIN = "legacy"
+_CHAT_SID_RE = re.compile(r"[A-Za-z0-9_-]{21}[AQgw]")
 
 
 def _load_session_history(
-    db: Session, workflow_version_id: UUID, session_id: str
+    db: Session,
+    workflow_version_id: UUID,
+    session_id: str,
+    *,
+    scope: str | None = None,
+    legacy_session_id: str | None = None,
 ) -> list[dict]:
     """Prior completed turns for this session, oldest first (max 50).
 
@@ -68,15 +78,26 @@ def _load_session_history(
     same history and fork — the run rows only exist serially, so there is no
     cheap cross-process serialization to claim here; callers wanting linear
     sessions must serialize invokes themselves.
+
+    An existing scoped run, even an incomplete one, ends legacy fallback for
+    that session. Legacy rows can only come from the migration's cutover stamp.
     """
-    rows = (
-        db.query(models.WorkflowRun)
-        .filter(
-            models.WorkflowRun.workflow_version_id == workflow_version_id,
-            models.WorkflowRun.session_id == session_id,
-            models.WorkflowRun.status == "completed",
+    run = models.WorkflowRun
+    version_runs = db.query(run).filter(run.workflow_version_id == workflow_version_id)
+    session_runs = version_runs.filter(run.session_id == session_id)
+    if scope is None:
+        session_runs = session_runs.filter(
+            or_(run.session_origin.is_(None), run.session_origin == _LEGACY_SESSION_ORIGIN)
         )
-        .order_by(models.WorkflowRun.created_at.desc(), models.WorkflowRun.id.desc())
+    else:
+        session_runs = session_runs.filter(run.session_origin == scope)
+        if legacy_session_id and not db.query(session_runs.exists()).scalar():
+            session_runs = version_runs.filter(
+                run.session_id == legacy_session_id, run.session_origin == _LEGACY_SESSION_ORIGIN
+            )
+    rows = (
+        session_runs.filter(run.status == "completed")
+        .order_by(run.created_at.desc(), run.id.desc())
         .limit(_SESSION_HISTORY_MAX_TURNS)
         .all()
     )
@@ -112,9 +133,6 @@ def event_session_id(input_payload: dict | None) -> str | None:
     return f"slack:{team}:{channel}:{thread}"[:128]
 
 
-_SESSION_ID_MAX_CHARS = 128
-
-
 def scoped_session_id(scope: str | None, client_session_id: str | None) -> str | None:
     """Namespace a caller-supplied session id under its invoke origin.
 
@@ -127,9 +145,19 @@ def scoped_session_id(scope: str | None, client_session_id: str | None) -> str |
     if not client_part:
         return None
     if scope is None:
-        return client_part[:_SESSION_ID_MAX_CHARS]
-    prefix = f"{scope}:"
-    return prefix + client_part[: _SESSION_ID_MAX_CHARS - len(prefix)]
+        return client_part
+    digest = hashlib.sha256(client_part.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return f"{scope}:{digest}"
+
+
+def _legacy_caller_session_id(scope: str | None, client_session_id: str | None) -> str | None:
+    """Leave the Slack and signed hosted-chat key formats out of invoke fallback."""
+    client_part = (client_session_id or "").strip()
+    if scope is None or client_part.startswith("slack:"):
+        return None
+    if _CHAT_SID_RE.fullmatch(client_part.partition(":")[0]):
+        return None
+    return client_part or None
 
 
 def create_invoked_run(
@@ -190,13 +218,20 @@ def create_invoked_run(
 
     session_id = scoped_session_id(session_scope, payload.session_id)
     session_history = (
-        _load_session_history(db, version.id, session_id) if session_id else []
+        _load_session_history(
+            db,
+            version.id,
+            session_id,
+            scope=session_scope,
+            legacy_session_id=_legacy_caller_session_id(session_scope, payload.session_id),
+        ) if session_id else []
     )
     run = models.WorkflowRun(
         workflow_version_id=version.id,
         status="pending",
         input_text=payload.input,
         session_id=session_id,
+        session_origin=session_scope if session_id else None,
         # Staged on metrics_json (no dedicated column): execute_run reads it
         # back and seeds the workflow context before the first node runs.
         metrics_json={"session_history": session_history} if session_history else None,

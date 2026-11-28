@@ -2,7 +2,7 @@
 
 Covers the deployment-scoped contract:
 - session_id on invoke rehydrates prior completed turns into the run's
-  WorkflowContext (metrics_json staging, no new column).
+  WorkflowContext via metrics_json.
 - {{session.*}} expression roots resolve against that history.
 - ?stream=true returns a live SSE stream for the invoked run.
 - ADK partial events surface as node_delta run events.
@@ -92,6 +92,21 @@ def _get_run(run_id):
         db.close()
 
 
+def _seed_session_run(version_id, session_id, *, origin=None, status="completed", output=None):
+    with SessionLocal() as db:
+        run = models.WorkflowRun(
+            workflow_version_id=UUID(version_id),
+            status=status,
+            input_text="previous input",
+            final_output=output,
+            session_id=session_id,
+            session_origin=origin,
+        )
+        db.add(run)
+        db.commit()
+        return str(run.id)
+
+
 def _make_run(graph_json, input_text="hi"):
     """Persist workflow/version/run rows so checkpoint + node_result FKs hold."""
     db = SessionLocal()
@@ -161,33 +176,20 @@ def test_session_history_not_shared_across_sessions():
     assert other.json()["output"] == "|unrelated"
 
 
-def test_invoke_cannot_read_slack_event_session_history():
-    """An invoke reusing a Slack thread key gets its own namespaced session."""
+@pytest.mark.parametrize("reserved_key", ["slack:T1:C1:123.0", f"{'a' * 21}Q:browser", f"{'b' * 21}g"])
+def test_invoke_cannot_read_reserved_legacy_session_history(reserved_key):
     wf = _published_workflow()
     credential = _issue_invoke_key(wf)
-    slack_key = f"slack:T1:C1:{uuid4()}"
-    db = SessionLocal()
-    try:
-        db.add(
-            models.WorkflowRun(
-                workflow_version_id=UUID(credential["version_id"]),
-                status="completed",
-                input_text="internal question",
-                final_output="slack secret",
-                session_id=slack_key,
-            )
-        )
-        db.commit()
-    finally:
-        db.close()
+    _seed_session_run(credential["version_id"], reserved_key, origin="legacy", output="private turn")
 
-    probe = _invoke(wf, credential, {"input": "probe", "session_id": slack_key}, wait=True)
+    probe = _invoke(wf, credential, {"input": "probe", "session_id": reserved_key}, wait=True)
     assert probe.status_code == 200, probe.text
     assert probe.json()["status"] == "completed"
     assert probe.json()["output"] == "|probe"
 
     run = _get_run(probe.json()["run_id"])
-    assert run.session_id == f"inv:{slack_key}"
+    assert run.session_id.startswith("inv:")
+    assert run.session_origin == "inv"
     assert not (run.metrics_json or {}).get("session_history")
     context_snapshot = (run.metrics_json or {}).get("workflow_context") or {}
     assert not context_snapshot.get("session_history")
@@ -198,11 +200,59 @@ def test_scoped_session_id_namespaces_and_caps():
 
     assert scoped_session_id("inv", "  ") is None
     assert scoped_session_id("inv", None) is None
-    assert scoped_session_id("inv", "slack:T:C:1") == "inv:slack:T:C:1"
-    assert scoped_session_id("mcp", "s1") == "mcp:s1"
+    assert scoped_session_id("inv", "slack:T:C:1").startswith("inv:")
+    assert scoped_session_id("mcp", "s1").startswith("mcp:")
     assert scoped_session_id(None, "sid:s1") == "sid:s1"
-    capped = scoped_session_id("inv", "x" * 128)
-    assert len(capped) == 128 and capped.startswith("inv:")
+    assert len(scoped_session_id("inv", "x" * 128)) <= 128
+
+
+def test_invoke_long_session_ids_do_not_share_history():
+    wf = _published_workflow()
+    credential = _issue_invoke_key(wf)
+    prefix = "x" * 127
+    first = _invoke(wf, credential, {"input": "first", "session_id": prefix + "A"}, wait=True)
+    second = _invoke(wf, credential, {"input": "second", "session_id": prefix + "B"}, wait=True)
+
+    assert first.json()["output"] == "|first"
+    assert second.json()["output"] == "|second"
+    assert _get_run(first.json()["run_id"]).session_id != _get_run(second.json()["run_id"]).session_id
+
+
+def test_invoke_adopts_only_stamped_legacy_history_until_scoped_runs_exist():
+    wf = _published_workflow()
+    credential = _issue_invoke_key(wf)
+    session_id = f"legacy-{uuid4()}"
+    legacy_id = _seed_session_run(
+        credential["version_id"], session_id, origin="legacy", output="legacy turn"
+    )
+    _seed_session_run(credential["version_id"], session_id, output="post-cutover unscoped turn")
+    other_credential = _issue_invoke_key(_published_workflow())
+    _seed_session_run(other_credential["version_id"], session_id, origin="legacy", output="other workflow")
+
+    first = _invoke(wf, credential, {"input": "first", "session_id": session_id}, wait=True)
+    assert first.json()["output"] == "legacy turn|first"
+    first_run = _get_run(first.json()["run_id"])
+    assert [turn["run_id"] for turn in first_run.metrics_json["session_history"]] == [legacy_id]
+
+    second = _invoke(wf, credential, {"input": "second", "session_id": session_id}, wait=True)
+    assert second.json()["output"] == "legacy turn|first|second"
+    second_run = _get_run(second.json()["run_id"])
+    assert [turn["run_id"] for turn in second_run.metrics_json["session_history"]] == [str(first_run.id)]
+
+
+def test_invoke_pending_scoped_run_prevents_legacy_fallback():
+    from app.services.invoke_runner import scoped_session_id
+
+    wf = _published_workflow()
+    credential = _issue_invoke_key(wf)
+    session_id = f"legacy-{uuid4()}"
+    _seed_session_run(credential["version_id"], session_id, origin="legacy", output="legacy turn")
+    _seed_session_run(
+        credential["version_id"], scoped_session_id("inv", session_id), origin="inv", status="pending"
+    )
+
+    probe = _invoke(wf, credential, {"input": "probe", "session_id": session_id}, wait=True)
+    assert probe.json()["output"] == "|probe"
 
 
 def test_expression_session_roots():
