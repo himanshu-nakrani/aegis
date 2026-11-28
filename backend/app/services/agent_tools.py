@@ -57,6 +57,9 @@ class AgentToolState:
         remaining = self.token_budget - self.tokens
         config = llm_request.config
         if config is not None:
+            if configure := self.context.get("_evaluation_model_config"):
+                for key, value in configure(llm_request.contents, config.model_dump(exclude_none=True)).items():
+                    setattr(config, key, value)
             current = config.max_output_tokens
             config.max_output_tokens = min(current, remaining) if current else remaining
 

@@ -69,6 +69,7 @@ import { canvasNodeTypes, flowNodeTypeForData } from "@/components/canvas/nodes/
 import { CanvasSidebar, type CanvasSidebarTab } from "@/components/canvas/CanvasSidebar";
 import { supportsErrorBranch } from "@/components/canvas/nodes/category";
 import type { DiffKind } from "@/components/canvas/VersionDiffView";
+import { FixThisRun } from "@/components/runs/FixThisRun";
 import { EdgeInspector } from "@/components/canvas/EdgeInspector";
 import { DRAG_TYPE } from "@/components/canvas/NodePalette";
 import { QuickAddMenu } from "@/components/canvas/QuickAddMenu";
@@ -3573,6 +3574,7 @@ function WorkflowCanvasInner({
             </TabsContent>
             <TabsContent value="results">
               <div>
+                {run && !isRunning && <div className="p-3"><FixThisRun run={run} dirty={isDirty} /></div>}
                 <RunResultsPanel
                   embedded
                   run={run}

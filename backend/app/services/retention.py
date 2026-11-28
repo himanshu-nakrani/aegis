@@ -34,6 +34,16 @@ def purge_old_runs() -> int:
                 db.commit()
                 return total
 
+            repair_ids = db.query(models.RunRepair.id).filter(
+                models.RunRepair.source_run_id.in_(chunk),
+            ).statement
+            db.query(models.RunRepairContext).filter(
+                models.RunRepairContext.repair_id.in_(repair_ids),
+            ).update({"redacted_bundle_json": {"content_unavailable": True}}, synchronize_session=False)
+            db.query(models.RunRepairProposal).filter(
+                models.RunRepairProposal.repair_id.in_(repair_ids),
+            ).update({"diagnosis_json": None}, synchronize_session=False)
+
             # Bulk deletes bypass ORM relationship cascade, and SQLite does not
             # enable PRAGMA foreign_keys, so DB-level ON DELETE CASCADE does not
             # fire either — remove every child row explicitly or spans/results are

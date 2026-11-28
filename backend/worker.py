@@ -23,6 +23,7 @@ async def lifespan(_app: FastAPI):
     from app.http_client import shutdown_http_client, startup_http_client
     from app.services.async_tasks import set_main_loop
     from app.services.executor import shutdown_active_runs
+    from app.services.repair_jobs import worker_loop
     from app.services.startup import check_migrations_current, recover_stale_runs
     from app.services.tracing import init_tracing, shutdown_tracing
 
@@ -44,8 +45,11 @@ async def lifespan(_app: FastAPI):
     set_main_loop(asyncio.get_running_loop())
     await startup_http_client()
     start_run_worker()
+    repair_worker = asyncio.create_task(worker_loop())
     logger.info("Worker process started", extra={"mode": settings.run_execution_mode})
     yield
+    repair_worker.cancel()
+    await asyncio.gather(repair_worker, return_exceptions=True)
     set_main_loop(None)
     await stop_run_worker()
     try:

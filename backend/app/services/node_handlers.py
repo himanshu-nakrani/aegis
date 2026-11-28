@@ -15,6 +15,9 @@ from app.services.credentials import get_user_credential, resolve_credential
 from app.services.expressions import evaluate_condition, render_template
 from app.services.workflow_context import context_lock
 from app.services.integrations import (
+    MAX_EMAIL_BODY,
+    MAX_MESSAGE_CHARS,
+    _parameterize_query,
     run_discord_integration,
     run_email_integration,
     run_postgres_integration,
@@ -38,6 +41,10 @@ class NodeExecutionError(Exception):
     the error edge when the node carries one, and re-raises (failing the run)
     otherwise — a failure is never silently passed downstream as output text.
     """
+
+
+class WorkflowInputError(NodeExecutionError):
+    """Deterministic input failure, not a transport or dependency error."""
 
 
 def _make_transform_fn(
@@ -69,9 +76,9 @@ def _make_json_parse_fn(node_id: str, json_path: str | None, adk_name: str) -> C
                 try:
                     parsed = json.loads(match.group())
                 except json.JSONDecodeError:
-                    raise NodeExecutionError("JSON parse error: no valid JSON found in input") from None
+                    raise WorkflowInputError("JSON parse error: no valid JSON found in input") from None
             else:
-                raise NodeExecutionError("JSON parse error: no valid JSON found in input") from None
+                raise WorkflowInputError("JSON parse error: no valid JSON found in input") from None
 
         if json_path:
             current = parsed
@@ -84,11 +91,11 @@ def _make_json_parse_fn(node_id: str, json_path: str | None, adk_name: str) -> C
                         if 0 <= idx < len(current):
                             current = current[idx]
                         else:
-                            raise NodeExecutionError(f"JSON path '{json_path}' index out of range")
+                            raise WorkflowInputError(f"JSON path '{json_path}' index out of range")
                     except ValueError:
-                        raise NodeExecutionError(f"JSON path '{json_path}' not found") from None
+                        raise WorkflowInputError(f"JSON path '{json_path}' not found") from None
                 else:
-                    raise NodeExecutionError(f"JSON path '{json_path}' not found")
+                    raise WorkflowInputError(f"JSON path '{json_path}' not found")
             return json.dumps(current) if not isinstance(current, str) else current
 
         return json.dumps(parsed, indent=2) if isinstance(parsed, (dict, list)) else str(parsed)
@@ -135,6 +142,13 @@ def _make_http_fn(
         rendered_headers = {}
         for k, v in (headers or {}).items():
             rendered_headers[k] = render_template(v, ctx, str(node_input))
+
+        if replay := ctx.get("_evaluation_fixture_replay"):
+            from app.services.evaluation_fixtures import HTTP_SCHEMA
+
+            return replay(node_id, "http", HTTP_SCHEMA, {
+                "method": http_method, "url": target_url, "headers": rendered_headers, "body": body or None,
+            })
 
         try:
             await asyncio.to_thread(validate_http_url, target_url)
@@ -537,6 +551,12 @@ def _make_human_approval_fn(
     async def human_approval(node_input: str) -> str:
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
         review = render_template(review_tpl, ctx, str(node_input))
+        if replay := ctx.get("_evaluation_fixture_replay"):
+            from app.services.evaluation_fixtures import APPROVAL_SCHEMA
+
+            if not replay(node_id, "human_approval", APPROVAL_SCHEMA, {"review": review}):
+                raise HumanApprovalDenied(node_id, "")
+            return str(node_input)
         raw_run_id = (context_ref or {}).get("_run_id")
         try:
             run_id = str(UUID(str(raw_run_id))) if raw_run_id else ""
@@ -616,6 +636,24 @@ def _make_integration_fn(
 
     async def integration(node_input: str) -> str:
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
+        replay = ctx.get("_evaluation_fixture_replay")
+        if replay is not None:
+            from app.services.evaluation_fixtures import CHAT_SCHEMA, EMAIL_SCHEMA, INTEGRATION_SCHEMAS, FixtureMismatch
+
+            schema = INTEGRATION_SCHEMAS.get(kind)
+            if schema is None:
+                raise FixtureMismatch()
+            if schema == CHAT_SCHEMA:
+                arguments = {"message": render_template(message_template or "{{last_output}}", ctx, node_input)[:MAX_MESSAGE_CHARS]}
+            elif schema == EMAIL_SCHEMA:
+                arguments = {
+                    "subject": render_template(subject_template or "Aegis notification", ctx, node_input),
+                    "body": render_template(body_template or "{{last_output}}", ctx, node_input)[:MAX_EMAIL_BODY],
+                }
+            else:
+                query, binds = _parameterize_query(query_template or "SELECT 1", ctx, node_input)
+                arguments = {"query": query, "binds": binds}
+            return replay(node_id, kind, schema, arguments)
         config = await asyncio.to_thread(
             _load_credential,
             str(context_ref.get("_user_id")) if context_ref else None,

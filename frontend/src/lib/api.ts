@@ -1126,29 +1126,39 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ source_run_id: sourceRunId }),
     }),
-  recordRepairContext: (repairId: string, consent: string[]) =>
-    request<RunRepair>(`/api/run-repairs/${repairId}/context`, {
+  getRunRepair: (repairId: string) => request<RunRepairDetail>(`/api/run-repairs/${repairId}`),
+  getRepairContext: (repairId: string, selections: string[]) =>
+    request<RepairContext>(`/api/run-repairs/${repairId}/context?selections=${encodeURIComponent(selections.join(","))}`),
+  getRepairValidationContext: (repairId: string) =>
+    request<RepairValidationContext>(`/api/run-repairs/${repairId}/validation-context`),
+  diagnoseRepair: (repairId: string, context: RepairContext) =>
+    request<RepairProposal | { diagnosis_job: RepairDiagnosisJob }>(`/api/run-repairs/${repairId}/diagnosis`, {
       method: "POST",
-      body: JSON.stringify({ consent }),
+      body: JSON.stringify({ consent: context.selections, bundle_hash: context.bundle_hash }),
     }),
   addRepairProposal: (repairId: string, graph: WorkflowGraph) =>
     request<RunRepair>(`/api/run-repairs/${repairId}/proposals`, {
       method: "POST",
       body: JSON.stringify({ graph_json: graph, origin: "manual" }),
     }),
-  createRepairCandidate: (repairId: string) =>
-    request<RunRepair>(`/api/run-repairs/${repairId}/candidate`, { method: "POST" }),
-  validateRepair: (repairId: string, expectedOutput: string | null) =>
-    request<RunRepair & { validation: { status: string; publishable: boolean } }>(
+  createRepairCandidate: (repairId: string, proposalId: string) =>
+    request<RunRepair>(`/api/run-repairs/${repairId}/candidate`, {
+      method: "POST", body: JSON.stringify({ proposal_id: proposalId }),
+    }),
+  validateRepair: (repairId: string, options: RepairValidationOptions) =>
+    request<RunRepair & { validation: RepairValidation }>(
       `/api/run-repairs/${repairId}/validations`,
-      { method: "POST", body: JSON.stringify({ expected_output: expectedOutput }) }
+      { method: "POST", body: JSON.stringify(options) }
     ),
+  cancelRepairValidation: (repairId: string, validationId: string) =>
+    request<RepairValidation>(`/api/run-repairs/${repairId}/validations/${validationId}/cancel`, { method: "POST" }),
   adoptRepair: (repairId: string, expectedDraftRevision: number, adoptionMode: string) =>
     request<RunRepair>(`/api/run-repairs/${repairId}/adopt`, {
       method: "POST",
       body: JSON.stringify({
         expected_draft_revision: expectedDraftRevision,
         adoption_mode: adoptionMode,
+        acknowledge_unvalidated: adoptionMode === "unvalidated",
       }),
     }),
   getRunLlmCalls: (id: string) => request<LlmCall[]>(`/api/runs/${id}/llm-calls`),
@@ -1726,6 +1736,109 @@ export interface RunRepair {
   candidate_version_id: string | null;
   adoption_mode: string | null;
   publishable: boolean;
+}
+
+export interface RepairContext {
+  selections: string[];
+  evidence: { id: string; text: string | null }[];
+  editable_fields: RepairField[];
+  bundle_hash: string;
+  provider: string;
+  model: string;
+  timeout_seconds: number;
+  max_total_tokens: number;
+}
+
+export interface RepairDiagnosisJob {
+  id: string;
+  status: string;
+  reason: string | null;
+}
+
+export interface RepairField {
+  node_id: string;
+  label: string;
+  field: string;
+  value: string | string[] | null;
+  detach_prompt?: boolean;
+}
+
+export interface RepairValidationContext {
+  available: boolean;
+  session_scoped: boolean;
+  history: { input: string; output: string }[];
+  history_hash: string | null;
+}
+
+export interface RepairValidationOptions {
+  expected_output?: string;
+  evaluator: "exact" | "valid_json";
+  mode: "paired" | "absolute_recovery";
+  dataset_id: string;
+  dataset_revision: number;
+  history_hash?: string;
+}
+
+export interface RepairProposal {
+  id: string;
+  origin: string;
+  diagnosis?: { hypothesis: string; evidence: RepairContext["evidence"] } | null;
+  changes: { node_id: string; field: string; before: unknown; after: unknown }[];
+}
+
+export interface RepairValidation {
+  id: string;
+  status: string;
+  snapshot_id: string;
+  base_manifest_id: string;
+  candidate_manifest_id: string;
+  summary: {
+    reason?: string;
+    evaluator?: RepairValidationOptions["evaluator"];
+    purpose?: string;
+    coverage?: {
+      planned_arms: number;
+      finished_arms: number;
+      required_applicable_arms: number;
+      scored_applicable_arms: number;
+      baseline_not_applicable: number;
+      comparable_regression_cases: number;
+    };
+    selection?: { focal_used_during_repair: boolean; prior_dataset_snapshots: number } | null;
+    recovery_notice?: string;
+    comparison_notice?: string;
+    reference_notice?: string;
+    planned_cases?: number;
+    comparable_cases?: number;
+    regression_cases?: number;
+    regressed_cases?: number[];
+    blocked_nodes?: Record<string, string[]>;
+    cases?: {
+      ordinal: number;
+      origin: string;
+      input: string;
+      expected_output: string | null;
+      base_output: string | null;
+      candidate_output: string | null;
+      base_score: number | null;
+      candidate_score: number | null;
+      delta: number | null;
+      session_context?: "frozen" | "context_free";
+      historically_session_scoped?: boolean;
+    }[];
+  };
+}
+
+export interface RunRepairDetail extends RunRepair {
+  base_graph: WorkflowGraph;
+  base_version_number: number;
+  source_version_number: number | null;
+  published_version_number: number | null;
+  base_stale: boolean;
+  editable_fields: RepairField[];
+  proposal: RepairProposal | null;
+  diagnosis_job: RepairDiagnosisJob | null;
+  validations: RepairValidation[];
 }
 
 export interface KnowledgeSource {

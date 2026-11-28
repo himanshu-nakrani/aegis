@@ -17,6 +17,7 @@ from typing import Any
 from app.db import models
 from app.db.database import SessionLocal
 from app.services.executor import execute_run
+from app.services.run_repair import EvidenceAttempt, execute_graph_text, execute_validation
 
 logger = logging.getLogger("aegis.experiments")
 
@@ -143,13 +144,29 @@ def _compute_verdict(
     }
 
 
+def _run_frozen_evidence(artifacts: dict, created_at: datetime) -> dict:
+    attempt = EvidenceAttempt(
+        evaluation_snapshot_id=uuid.UUID(artifacts["snapshot_id"]),
+        base_manifest_id=uuid.UUID(artifacts["base_manifest_id"]),
+        candidate_manifest_id=uuid.UUID(artifacts["candidate_manifest_id"]),
+        created_at=created_at, summary_json={},
+    )
+    with _session() as db:
+        execute_validation(db, attempt, runner=execute_graph_text)
+    return {"paired_evidence": artifacts, "evidence_status": attempt.status, **attempt.summary_json}
+
+
 async def run_experiment(experiment_id: uuid.UUID) -> None:
     db = _session()
     try:
         exp = db.query(models.Experiment).filter(models.Experiment.id == experiment_id).first()
         if not exp:
             return
-        items = [
+        options = dict(exp.summary_json or {})
+        artifacts = options.get("paired_evidence")
+        if artifacts and exp.status != "pending":
+            return
+        items = [] if artifacts else [
             (str(item.id), item.input_text)
             for item in db.query(models.DatasetItem)
             .filter(models.DatasetItem.dataset_id == exp.dataset_id)
@@ -161,21 +178,23 @@ async def run_experiment(experiment_id: uuid.UUID) -> None:
         kind = exp.kind
         version_id = exp.version_id
         baseline_version_id = exp.baseline_version_id
-        options = dict(exp.summary_json or {})  # regression options stashed at creation
+        created_at = exp.created_at
     finally:
         db.close()
 
     summary: dict[str, Any] = {}
     status = "completed"
     try:
-        if not items:
+        if not items and not artifacts:
             raise ValueError("Dataset has no items")
 
         raw_drop = options.get("max_eval_drop")
         max_drop = float(raw_drop) if raw_drop is not None else DEFAULT_MAX_EVAL_DROP
         matrix = options.get("model_matrix") or []
 
-        if matrix:
+        if artifacts:
+            summary = await asyncio.to_thread(_run_frozen_evidence, artifacts, created_at)
+        elif matrix:
             # Multi-model matrix: run the candidate version once per
             # {provider, model} pair, each run re-targeting LLM nodes via the
             # persisted model_override. The baseline runs once (unmodified)

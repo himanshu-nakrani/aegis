@@ -33,6 +33,7 @@ from app.services.deployments import (
 from app.services.executor import schedule_run, stream_run_events
 from app.services.async_tasks import schedule_task
 from app.services.run_concurrency import schedule_committed_run
+from app.services.run_repair import require_release_check
 from app.services.schedule_sync import sync_workflow_schedule
 from app.services.invoke_runner import (
     create_invoked_run as _create_invoked_run,
@@ -52,6 +53,7 @@ router = APIRouter(tags=["platform"])
 
 class PublishPayload(BaseModel):
     version_id: UUID
+    release_check_id: UUID | None = None
 
 
 @router.post("/api/workflows/{workflow_id}/publish")
@@ -78,6 +80,7 @@ def publish_version(
     )
     if not version:
         raise HTTPException(status_code=404, detail="Version not found")
+    require_release_check(db, workflow, version, payload.release_check_id)
     previous = workflow.published_version_id
     workflow.published_version_id = version.id
     sync_deployment(db, workflow)
@@ -96,7 +99,10 @@ def publish_version(
         "publish",
         "workflow",
         workflow_id,
-        {"version": version.version_number, "previous_version_id": str(previous) if previous else None},
+        {
+            "version": version.version_number, "previous_version_id": str(previous) if previous else None,
+            **({"release_check_id": str(payload.release_check_id)} if payload.release_check_id else {}),
+        },
     )
     db.commit()
     return {

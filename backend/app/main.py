@@ -37,6 +37,7 @@ logger = logging.getLogger("aegis.api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app.services.async_tasks import set_main_loop
+    from app.services.repair_jobs import worker_loop
 
     init_tracing()
     # NOTE: schema is owned by Alembic (single source of truth). We intentionally
@@ -79,7 +80,11 @@ async def lifespan(app: FastAPI):
     # separate worker process, /stream and /approve served by the API process
     # cannot see that state. Cross-process streams/approvals require a shared
     # transport (out of scope for this fix).
+    repair_worker = asyncio.create_task(worker_loop()) if settings.run_execution_mode == "inline" else None
     yield
+    if repair_worker:
+        repair_worker.cancel()
+        await asyncio.gather(repair_worker, return_exceptions=True)
     set_main_loop(None)
     await stop_run_worker()
     await stop_schedule_worker()
@@ -110,6 +115,7 @@ app.include_router(knowledge.router)
 app.include_router(node_test.router)
 app.include_router(runs.router)
 app.include_router(run_repairs.router)
+app.include_router(run_repairs.fixture_router)
 app.include_router(templates.router)
 app.include_router(observability.router)
 app.include_router(jobs.router)

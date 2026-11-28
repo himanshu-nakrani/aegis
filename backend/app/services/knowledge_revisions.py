@@ -150,34 +150,27 @@ def assert_allowed(
     revision = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
     if revision is None:
         return None
+    assert_revision_allowed(
+        db, revision_id=revision.id, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+    )
+    return revision
+
+
+def assert_revision_allowed(
+    db: Session, *, revision_id: UUID, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None,
+) -> None:
     denied = (
-        db.query(models.KnowledgeAccessDenial.id)
-        .filter(_scope_filter(models.KnowledgeAccessDenial, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id))
+        db.query(models.KnowledgeAccessDenial.id).join(
+            models.KnowledgeRevisionMember,
+            models.KnowledgeRevisionMember.source_document_id == models.KnowledgeAccessDenial.source_document_id,
+        ).filter(
+            models.KnowledgeRevisionMember.revision_id == revision_id,
+            _scope_filter(models.KnowledgeAccessDenial, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id),
+        )
         .first()
     )
     if denied is not None:
-        member_ids = [
-            row.source_document_id
-            for row in db.query(models.KnowledgeRevisionMember.source_document_id)
-            .filter(models.KnowledgeRevisionMember.revision_id == revision.id)
-            .all()
-        ]
-        if member_ids:
-            hit = (
-                db.query(models.KnowledgeAccessDenial.id)
-                .filter(
-                    models.KnowledgeAccessDenial.source_document_id.in_(member_ids),
-                    _scope_filter(
-                        models.KnowledgeAccessDenial,
-                        knowledge_base_id=knowledge_base_id,
-                        workflow_id=workflow_id,
-                    ),
-                )
-                .first()
-            )
-            if hit is not None:
-                raise KnowledgeAccessDenied()
-    return revision
+        raise KnowledgeAccessDenied()
 
 
 def deny_document(

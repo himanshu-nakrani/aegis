@@ -276,12 +276,14 @@ def _make_expression_agent_fn(
             if policy is not None else str(node_input)
         )
         rendered = render_template(instruction_template, context_ref, str(node_input))
+        configure_model = context_ref.get("_evaluation_model_config")
 
         def _call() -> str:
             return generate_text(
                 provider_model,
                 system_instruction=rendered,
                 contents=reviewed_input,
+                extra_config=configure_model(rendered, reviewed_input) if configure_model else None,
                 on_usage=_record_direct_call(context_ref, node_id, adk_name),
             )
 
@@ -295,13 +297,12 @@ def _make_expression_agent_fn(
             from app.services.output_schema import enforce_output_schema
 
             def _repair(text: str, errors: list[str], schema: dict) -> str:
+                instruction = f"Return only a JSON object that satisfies the schema. Problems: {'; '.join(errors)}"
                 return generate_text(
                     provider_model,
-                    system_instruction=(
-                        "Return only a JSON object that satisfies the schema. "
-                        f"Problems: {'; '.join(errors)}"
-                    ),
+                    system_instruction=instruction,
                     contents=text,
+                    extra_config=configure_model(instruction, text) if configure_model else None,
                     on_usage=_record_direct_call(context_ref, node_id, adk_name),
                 )
 
@@ -344,6 +345,8 @@ def _make_llm_decision_fn(
             await asyncio.to_thread(policy.enforce_direct, str(node_input), "input")
             if policy is not None else str(node_input)
         )
+        configure_model = (context_ref or {}).get("_evaluation_model_config")
+
         def _call() -> Any:
             return generate_structured(
                 provider_model,
@@ -351,6 +354,8 @@ def _make_llm_decision_fn(
                 contents=reviewed_input[:8000],
                 schema=schema,
                 on_usage=_record_direct_call(context_ref, node_id, adk_name),
+                **({"extra_config": configure_model(instruction, reviewed_input[:8000], schema.model_json_schema())}
+                   if configure_model else {}),
             )
         decision = await asyncio.wait_for(
             asyncio.to_thread(_call), timeout=_direct_call_timeout_s()
@@ -368,9 +373,9 @@ def _make_calculator_fn(node_id: str) -> Callable[[str], str]:
     def calculator(node_input: str) -> str:
         result = _safe_eval(str(node_input))
         if result.startswith("Calculator error"):
-            from app.services.node_handlers import NodeExecutionError
+            from app.services.node_handlers import WorkflowInputError
 
-            raise NodeExecutionError(result)
+            raise WorkflowInputError(result)
         return result
 
     calculator.__name__ = _safe_adk_name(node_id, "calculator")
@@ -459,6 +464,7 @@ def _build_adk_node(
     provider_model = resolve_provider_model(data, context_ref)
 
     if node_type == "agent":
+        configure_model = (context_ref or {}).get("_evaluation_model_config")
         instruction = data.get(
             "instruction",
             "You are a helpful AI assistant. Respond clearly and concisely to the user input.",
@@ -480,7 +486,7 @@ def _build_adk_node(
                 context_ref=context_ref if context_ref is not None else {}, data=data,
                 instruction=instruction,
                 builtin_nodes=(context_ref or {}).get("_tool_nodes", {}))
-        if output_schema or (context_ref is not None and template_uses_expressions(instruction)):
+        if configure_model or output_schema or (context_ref is not None and template_uses_expressions(instruction)):
             return _make_expression_agent_fn(
                 node_id,
                 instruction,
@@ -499,10 +505,12 @@ def _build_adk_node(
     if node_type == "router":
         routes = data.get("routes") or ["default"]
         route_list = ", ".join(f'"{r}"' for r in routes)
+        instruction = data.get("instruction")
         return _make_llm_decision_fn(
             node_id,
             (
-                f"Analyze the input and choose exactly one route from: {route_list}. "
+                (f"{instruction}\n\n" if instruction else "")
+                + f"Analyze the input and choose exactly one route from: {route_list}. "
                 "Return the route key and brief reasoning."
             ),
             RouterDecision,
@@ -514,10 +522,12 @@ def _build_adk_node(
     if node_type == "classifier":
         categories = data.get("categories") or ["default"]
         cat_list = ", ".join(f'"{c}"' for c in categories)
+        instruction = data.get("instruction")
         return _make_llm_decision_fn(
             node_id,
             (
-                f"Classify the input into exactly one category from: {cat_list}. "
+                (f"{instruction}\n\n" if instruction else "")
+                + f"Classify the input into exactly one category from: {cat_list}. "
                 "Return the category key and brief reasoning."
             ),
             RouterDecision,
