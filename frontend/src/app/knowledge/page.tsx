@@ -72,7 +72,10 @@ export default function KnowledgePage() {
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
-  const [queryResult, setQueryResult] = useState<KnowledgeQueryResult | null>(null);
+  const [queryResponse, setQueryResponse] = useState<{
+    libraryId: string;
+    result: KnowledgeQueryResult;
+  } | null>(null);
 
   const basesQuery = useQuery({
     queryKey: queryKeys.knowledgeBases,
@@ -82,6 +85,7 @@ export default function KnowledgePage() {
   // A failed read is not an empty list: only a successful empty response means "no libraries yet".
   const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
+  const queryResult = queryResponse?.libraryId === selectedId ? queryResponse.result : null;
 
   const documentsQuery = useQuery({
     queryKey: queryKeys.knowledgeDocuments(selectedId ?? ""),
@@ -109,7 +113,7 @@ export default function KnowledgePage() {
     setName(selected.name);
     setDescription(selected.description ?? "");
     setSettings({ ...EMPTY_SETTINGS, ...selected.settings });
-    setQueryResult(null);
+    setQueryResponse(null);
     // Reload the form when the saved library changes, not on every chunk-count refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.updated_at]);
@@ -225,14 +229,14 @@ export default function KnowledgePage() {
   });
 
   const queryMutation = useMutation({
-    mutationFn: () =>
-      api.queryKnowledgeBase(selectedId!, {
+    mutationFn: (libraryId: string) =>
+      api.queryKnowledgeBase(libraryId, {
         query: queryText.trim(),
         settings,
         tags: splitTags(queryTags),
         ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
       }),
-    onSuccess: (result) => setQueryResult(result),
+    onSuccess: (result, libraryId) => setQueryResponse({ libraryId, result }),
     onError: (error) => toast.error(error.message),
   });
 
@@ -809,7 +813,7 @@ export default function KnowledgePage() {
                   size="sm"
                   className="w-full sm:w-fit"
                   disabled={!queryText.trim() || queryMutation.isPending}
-                  onClick={() => queryMutation.mutate()}
+                  onClick={() => queryMutation.mutate(selected.id)}
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
                 </Button>
