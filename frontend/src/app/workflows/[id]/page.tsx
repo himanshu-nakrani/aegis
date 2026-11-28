@@ -8,12 +8,12 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { CanvasTour } from "@/components/onboarding/CanvasTour";
 import { recordWorkflowVisit } from "@/lib/recent-workflows";
 import Link from "next/link";
-import { Workflow } from "lucide-react";
+import { RefreshCw, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiConnectionState } from "@/components/ui/connection-state";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
-import { api } from "@/lib/api";
+import { api, ApiRequestError } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import type { WorkflowGraph } from "@/types/workflow";
 
@@ -64,9 +64,17 @@ export default function WorkflowPage({ params }: { params: { id: string } }) {
 
   if (error) {
     const message = error instanceof Error ? error.message : "Failed to load workflow";
-    const isNotFound = /not found|404/i.test(message);
-    const isAuth = /unauthorized|401|sign in|forbidden|403/i.test(message);
-    const isNetwork = /fetch|network|failed to fetch|connection/i.test(message);
+    const status = error instanceof ApiRequestError ? error.status : undefined;
+    const isNotFound = status === undefined ? /not found|404/i.test(message) : status === 404;
+    const isAuth = status === undefined
+      ? /unauthorized|401|sign in|forbidden|403/i.test(message)
+      : status === 401 || status === 403;
+    const isNetwork = status === undefined && /fetch|network|connection/i.test(message);
+    const isRetryable = status !== undefined &&
+      (status === 408 || status === 429 || (status >= 500 && status < 600));
+    const retry = () => {
+      void refetch();
+    };
 
     const title = isNotFound
       ? "Workflow not found"
@@ -92,9 +100,7 @@ export default function WorkflowPage({ params }: { params: { id: string } }) {
               title={title}
               description={description}
               error={error}
-              onRetry={() => {
-                void refetch();
-              }}
+              onRetry={retry}
             />
           </div>
         </div>
@@ -105,10 +111,18 @@ export default function WorkflowPage({ params }: { params: { id: string } }) {
       <div className="flex h-screen items-center justify-center p-6">
         <EmptyState
           icon={Workflow}
-          variant={isNotFound || isNetwork ? "error" : "default"}
+          variant={isNotFound ? "error" : "default"}
           title={title}
           description={description}
           action={
+            isRetryable && (
+              <Button type="button" onClick={retry}>
+                <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                Retry
+              </Button>
+            )
+          }
+          secondaryAction={
             <Button asChild variant="outline">
               <Link href="/">Back to workflows</Link>
             </Button>
