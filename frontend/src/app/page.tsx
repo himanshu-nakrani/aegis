@@ -147,7 +147,11 @@ export default function HomePage() {
                 Browse templates
               </Link>
             </Button>
-            <Button asChild className="w-full sm:w-auto">
+            <Button
+              asChild
+              variant={isEmptyLibrary ? "outline" : "default"}
+              className="w-full sm:w-auto"
+            >
               <Link href="/workflows/new">
                 <Plus className="h-4 w-4" />
                 New workflow
