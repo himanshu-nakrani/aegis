@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Row } from "@/components/ui/row";
@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingState } from "@/components/ui/loading-state";
+import { RowDeleteButton } from "@/components/ui/row-delete-button";
 import { SectionCard } from "@/components/ui/section-card";
 import {
   Select,
@@ -231,14 +232,11 @@ export function CredentialsPanel() {
                     </span>
                   )}
                 </Row>
-                <button
-                  type="button"
+                <RowDeleteButton
                   aria-label={`Delete credential ${cred.name}`}
                   onClick={() => setDeleteTarget({ id: cred.id, name: cred.name })}
-                  className="focus-ring absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                  className="absolute right-2 top-1/2 -translate-y-1/2"
+                />
               </li>
             ))}
           </ul>
