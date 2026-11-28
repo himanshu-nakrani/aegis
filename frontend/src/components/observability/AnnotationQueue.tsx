@@ -116,6 +116,13 @@ function LabelForm({
 
   return (
     <div className="space-y-2 border-t border-border px-4 py-3">
+      {datasetsQuery.isError && (
+        <InlineQueryError
+          message="Target datasets could not be loaded."
+          detail={datasetsQuery.error.message}
+          onRetry={() => void datasetsQuery.refetch()}
+        />
+      )}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <Select
           value={draft.datasetId}
