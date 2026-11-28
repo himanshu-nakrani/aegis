@@ -40,6 +40,10 @@ class NodeExecutionError(Exception):
     """
 
 
+class WorkflowInputError(NodeExecutionError):
+    """Deterministic input failure, not a transport or dependency error."""
+
+
 def _make_transform_fn(
     node_id: str,
     template: str,
@@ -69,9 +73,9 @@ def _make_json_parse_fn(node_id: str, json_path: str | None, adk_name: str) -> C
                 try:
                     parsed = json.loads(match.group())
                 except json.JSONDecodeError:
-                    raise NodeExecutionError("JSON parse error: no valid JSON found in input") from None
+                    raise WorkflowInputError("JSON parse error: no valid JSON found in input") from None
             else:
-                raise NodeExecutionError("JSON parse error: no valid JSON found in input") from None
+                raise WorkflowInputError("JSON parse error: no valid JSON found in input") from None
 
         if json_path:
             current = parsed
@@ -84,11 +88,11 @@ def _make_json_parse_fn(node_id: str, json_path: str | None, adk_name: str) -> C
                         if 0 <= idx < len(current):
                             current = current[idx]
                         else:
-                            raise NodeExecutionError(f"JSON path '{json_path}' index out of range")
+                            raise WorkflowInputError(f"JSON path '{json_path}' index out of range")
                     except ValueError:
-                        raise NodeExecutionError(f"JSON path '{json_path}' not found") from None
+                        raise WorkflowInputError(f"JSON path '{json_path}' not found") from None
                 else:
-                    raise NodeExecutionError(f"JSON path '{json_path}' not found")
+                    raise WorkflowInputError(f"JSON path '{json_path}' not found")
             return json.dumps(current) if not isinstance(current, str) else current
 
         return json.dumps(parsed, indent=2) if isinstance(parsed, (dict, list)) else str(parsed)

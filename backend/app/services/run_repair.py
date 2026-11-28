@@ -6,6 +6,7 @@ comparison still leaves publication to the quality-gated release path.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from uuid import UUID, uuid4
@@ -25,14 +26,18 @@ from app.services.draft_graph import (
 from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, FixtureMismatch, FixtureReplay, get_set
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
 from app.services.knowledge_revisions import KnowledgeAccessDenied, assert_revision_allowed
-from app.services.paired_evidence import ExactBudget, POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair
-from app.services.repair_review import context_inventory, review_graph
+from app.services.node_handlers import WorkflowInputError
+from app.services.paired_evidence import (
+    ComparisonMode, Evaluator, ExactBudget, POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair,
+)
+from app.services.repair_review import context_inventory, resolve_evidence_prompts, review_graph
+from app.services.workflow_capabilities import validate_mcp_tool_bindings
 
 ArmRunner = Callable[..., str]
 
 READ_ONLY_NODE_TYPES = frozenset({
     "trigger", "end", "note", "join", "transform", "json_parse",
-    "input_schema", "set_fields", "filter", "if", "switch",
+    "input_schema", "set_fields", "filter", "if", "switch", "memory_retrieve",
 })
 
 
@@ -48,6 +53,8 @@ def _blocked_nodes(graph: dict, *, fixtures: bool = False) -> list[str]:
         if kind in READ_ONLY_NODE_TYPES:
             continue
         if kind == "tool" and data.get("toolType", "calculator") == "calculator":
+            continue
+        if kind == "memory_store" and data.get("memoryPersistent") is False:
             continue
         if fixtures and kind == "integration" and str(data.get("integrationType", "slack")).lower() in CHAT_INTEGRATIONS:
             continue
@@ -166,9 +173,10 @@ def add_proposal(
         raise HTTPException(status_code=409, detail="Open a new repair to revise this candidate")
     require_current_base(db, repair)
     base = db.get(models.WorkflowVersion, repair.base_version_id)
-    review_graph(base.graph_json, graph)
+    review_graph(base.graph_json, graph, db=db, owner_id=repair.user_id)
     try:
         validate_workflow_graph(graph)
+        validate_mcp_tool_bindings(graph, db, repair.user_id)
     except GraphValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     ordinal = (
@@ -206,6 +214,9 @@ def create_candidate(db: Session, repair: models.RunRepair, *, proposal_id: UUID
         return db.get(models.WorkflowVersion, repair.candidate_version_id)
     if repair.state != "proposed":
         raise HTTPException(409, {"code": "proposal_unavailable"})
+    base = db.get(models.WorkflowVersion, repair.base_version_id)
+    review_graph(base.graph_json, proposal.proposed_graph_json, db=db, owner_id=repair.user_id)
+    resolve_evidence_prompts(db, repair.user_id, proposal.proposed_graph_json)
     workflow = db.get(models.Workflow, repair.workflow_id)
     if workflow is None:
         raise HTTPException(status_code=404, detail="Workflow not found")
@@ -224,6 +235,7 @@ def create_candidate(db: Session, repair: models.RunRepair, *, proposal_id: UUID
 
 
 def _manifest(db: Session, workflow: models.Workflow, version: models.WorkflowVersion) -> models.ExecutionManifest:
+    resolved_graph = resolve_evidence_prompts(db, workflow.user_id, version.graph_json)
     manifest = models.ExecutionManifest(
         user_id=workflow.user_id,
         workflow_id=workflow.id,
@@ -233,11 +245,12 @@ def _manifest(db: Session, workflow: models.Workflow, version: models.WorkflowVe
             {
                 "version": str(version.id),
                 "graph": version.graph_hash or graph_hash(version.graph_json),
+                "resolved_graph": graph_hash(resolved_graph),
                 "knowledge": str(workflow.active_knowledge_revision_id) if workflow.active_knowledge_revision_id else None,
             }
         ),
         knowledge_revision_id=workflow.active_knowledge_revision_id,
-        resolved_graph_json=version.graph_json,
+        resolved_graph_json=resolved_graph,
     )
     db.add(manifest)
     db.flush()
@@ -268,6 +281,7 @@ def validation_sources_allowed(db: Session, validation: models.RunRepairValidati
 def execute_graph_text(
     version: models.WorkflowVersion, text: str, *,
     fixture: FixtureReplay | None = None, timeout_seconds: float = 20,
+    session_history: list[dict] | None = None,
 ) -> str:
     """Run one workflow version and return its final output.
 
@@ -297,7 +311,9 @@ def execute_graph_text(
         db.close()
 
     async def _run() -> str:
-        context_ref = WorkflowContext.from_input(text).to_dict()
+        context = WorkflowContext.from_input(text)
+        context.set_session_history(session_history)
+        context_ref = context.to_dict()
         if fixture is not None:
             context_ref["_evaluation_fixture_replay"] = fixture
         # Same bindings execute_run stamps before the first node. Without
@@ -315,12 +331,17 @@ def execute_graph_text(
             auto_create_session=True,
         )
         final_output: str | None = None
+        errors: set[str] = set()
         async for event in runner.run_async(
             user_id="aegis-repair-user",
             session_id=str(uuid4()),
             new_message=types.Content(parts=[types.Part(text=text)]),
         ):
-            output = getattr(event, "output", None) or getattr(event, "content", None)
+            if error_code := getattr(event, "error_code", None):
+                errors.add(error_code)
+            output = getattr(event, "output", None)
+            if output is None:
+                output = getattr(event, "content", None)
             if output is None:
                 continue
             node_path = getattr(getattr(event, "node_info", None), "path", None)
@@ -338,6 +359,8 @@ def execute_graph_text(
                 final_output = rendered
         if final_output is not None:
             return final_output
+        if errors == {WorkflowInputError.__name__}:
+            raise WorkflowInputError()
         raise ExecutionDeferred()
 
     result = asyncio.run(asyncio.wait_for(_run(), timeout=min(timeout_seconds, 20)))
@@ -355,6 +378,9 @@ def prepare_validation(
     dataset_revision: int | None = None,
     fixture_set_id: UUID | None = None,
     budget: ExactBudget | None = None,
+    history_hash: str | None = None,
+    evaluator: Evaluator = "exact",
+    mode: ComparisonMode = "paired",
 ) -> models.RunRepairValidation:
     require_current_base(db, repair)
     if repair.candidate_version_id is None:
@@ -382,6 +408,7 @@ def prepare_validation(
     snapshot, _ = freeze_exact_cases(
         db, run=run, workflow=workflow, expected_output=expected_output,
         dataset_id=dataset_id, dataset_revision=dataset_revision, fixture_set=fixture_set, budget=budget,
+        history_hash=history_hash, evaluator=evaluator, mode=mode,
     )
     base_manifest = _manifest(db, workflow, base)
     candidate_manifest = _manifest(db, workflow, candidate)
@@ -451,7 +478,7 @@ def execute_validation(
         summary.update(reason="unsafe_graph", blocked_nodes=blocked)
     elif fixture_set and fixture_set.content_hash != plan["fixture_hash"]:
         summary["reason"] = "fixture_changed"
-    elif any(item.expected_output is None for item in items):
+    elif plan["evaluator"] == "exact" and any(item.expected_output is None for item in items):
         summary["reason"] = "expected_output_missing"
     elif validation.summary_json.get("in_flight_case") is not None:
         summary["reason"] = "uncertain_execution"
@@ -469,14 +496,22 @@ def execute_validation(
                     assert_manifest_sources_allowed(db, *manifests.values())
                     remaining = remaining_seconds()
                     options = {"timeout_seconds": remaining} if execute is execute_graph_text else {}
-                    if fixture_set:
-                        fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text)
-                        outputs[arm] = execute(versions[arm], item.input_text, fixture=fixture, **options)
-                        fixture.require_complete()
-                    else:
+                    if history := (item.case_metadata_json or {}).get("session_history"):
+                        options["session_history"] = deepcopy(history)
+                    fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text) if fixture_set else None
+                    if fixture is not None:
+                        options["fixture"] = fixture
+                    try:
                         outputs[arm] = execute(versions[arm], item.input_text, **options)
+                        if not isinstance(outputs[arm], str):
+                            raise ExecutionDeferred()
+                    except WorkflowInputError:
+                        outputs[arm] = None
+                    if fixture is not None:
+                        fixture.require_complete()
                     remaining_seconds()
                     assert_manifest_sources_allowed(db, *manifests.values())
+                pair = score_pair(plan, item, outputs, order)
             except KnowledgeAccessDenied:
                 status, summary = "incomplete", {"reason": "source_revoked", "content_unavailable": True}
                 break
@@ -492,7 +527,7 @@ def execute_validation(
             except Exception:
                 status, summary["reason"] = "incomplete", "execution_failed"
                 break
-            cases.append(score_pair(item, outputs, order))
+            cases.append(pair)
             status, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
             if checkpoint:
                 checkpoint("running", summary)

@@ -30,6 +30,7 @@ export const queryKeys = {
   run: (runId: string) => ["run", runId] as const,
   runRepair: (repairId: string) => ["run-repair", repairId] as const,
   repairContext: (repairId: string, selections: string[]) => ["repair-context", repairId, selections] as const,
+  repairValidationContext: (repairId: string) => ["repair-validation-context", repairId] as const,
   runLlmCalls: (runId: string) => ["run-llm-calls", runId] as const,
   tracingConfig: ["tracing-config"] as const,
   deployDescriptor: (workflowId: string) => ["deploy-descriptor", workflowId] as const,

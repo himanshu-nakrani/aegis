@@ -1,6 +1,7 @@
 """Repair validates evidence and adopts a draft without publishing."""
 
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -36,8 +37,8 @@ def _graph(label: str) -> dict:
     )
 
 
-def _failed_run() -> tuple[str, str]:
-    created = client.post("/api/workflows", json={"name": "Repair", "graph_json": _graph("Live")})
+def _failed_run(graph=None, *, input_text="2+2") -> tuple[str, str]:
+    created = client.post("/api/workflows", json={"name": "Repair", "graph_json": graph or _graph("Live")})
     assert created.status_code == 200, created.text
     workflow_id = created.json()["id"]
     version_id = created.json()["draft_version"]["id"]
@@ -45,7 +46,7 @@ def _failed_run() -> tuple[str, str]:
     run = models.WorkflowRun(
         workflow_version_id=UUID(version_id),
         status="failed",
-        input_text="2+2",
+        input_text=input_text,
         final_output="5",
     )
     db.add(run)
@@ -55,7 +56,7 @@ def _failed_run() -> tuple[str, str]:
     return workflow_id, run_id
 
 
-def _candidate(workflow_id: str, run_id: str) -> str:
+def _candidate(workflow_id: str, run_id: str, graph=None) -> str:
     repair = client.post("/api/run-repairs", json={"source_run_id": run_id})
     assert repair.status_code == 201, repair.text
     repair_id = repair.json()["id"]
@@ -69,7 +70,7 @@ def _candidate(workflow_id: str, run_id: str) -> str:
     ).status_code == 200
     assert client.post(
         f"/api/run-repairs/{repair_id}/proposals",
-        json={"graph_json": _graph("Fixed"), "origin": "manual"},
+        json={"graph_json": graph or _graph("Fixed"), "origin": "manual"},
     ).status_code == 200
     candidate = client.post(f"/api/run-repairs/{repair_id}/candidate")
     assert candidate.status_code == 200, candidate.text
@@ -90,6 +91,180 @@ def _dataset(workflow_id: str, text: str = "3+3", expected: str = "6.0") -> dict
         "input_text": text, "expected_output": expected,
     }).status_code == 201
     return {"dataset_id": dataset["id"], "dataset_revision": 1}
+
+
+def _node(node_id, kind, **data):
+    return {"id": node_id, "position": {"x": 0, "y": 0}, "data": {"label": node_id, "nodeType": kind, **data}}
+
+
+def _edge(edge_id, source, target, route=None):
+    return {"id": edge_id, "source": source, "target": target, **({"data": {"route": route}} if route else {})}
+
+
+def test_scenario_06_prompt_isolation_detaches_a_pinned_copy():
+    prompt = client.post("/api/prompts", json={"name": "Shared repair prompt", "template": "Pinned copy"}).json()
+    ref = {"prompt_id": prompt["id"], "version": 1}
+    graph = valid_graph([_node("agent", "agent", instruction="Inline fallback", promptRef=ref)])
+    workflow_id, run_id = _failed_run(graph)
+    other_workflow_id, _ = _failed_run(graph)
+    detached = deepcopy(graph)
+    detached["nodes"][1]["data"].pop("promptRef")
+    detached["nodes"][1]["data"]["instruction"] = "Edited copy"
+    root = "/api/run-repairs/" + _candidate(workflow_id, run_id, detached)
+    detail = client.get(root).json()
+    assert detail["editable_fields"][0]["value"] == "Pinned copy"
+    with SessionLocal() as db:
+        candidate = db.get(models.WorkflowVersion, UUID(detail["candidate_version_id"]))
+        assert candidate.graph_json["nodes"][1]["data"] == detached["nodes"][1]["data"]
+        for wid in (workflow_id, other_workflow_id):
+            workflow = db.get(models.Workflow, UUID(wid))
+            assert db.get(models.WorkflowVersion, workflow.draft_version_id).graph_json == graph
+        stored = db.get(models.Prompt, UUID(prompt["id"]))
+        assert stored.current_version == 1 and stored.versions[0].template == "Pinned copy"
+        db.delete(stored.versions[0])
+        db.commit()
+    result = client.post(f"{root}/validations", json={"expected_output": "Edited copy"})
+    assert result.status_code == 404
+    assert result.json()["detail"]["code"] == "prompt_version_not_found"
+
+
+def test_scenario_07_supported_classifier_edges_and_mandatory_control():
+    graph = valid_graph(
+        [_node("route", "classifier", instruction="original", categories=["a", "b"]),
+         _node("first", "transform", template="first"), _node("second", "transform", template="second"),
+         _node("approval", "human_approval")],
+        [_edge("a", "route", "first", "a"), _edge("b", "route", "second", "b"),
+         _edge("first-approval", "first", "approval"), _edge("second-approval", "second", "approval")],
+    )
+    _, run_id = _failed_run(graph)
+    repair = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()
+    root = f"/api/run-repairs/{repair['id']}/proposals"
+    changed = deepcopy(graph)
+    changed["nodes"][1]["data"].update(instruction="updated", categories=["new-a", "b"])
+    outgoing = [edge for edge in changed["edges"] if edge["source"] == "route"]
+    outgoing[0].update(data={"route": "new-a"}, target="second")
+    outgoing[1]["target"] = "first"
+    result = client.post(root, json={"graph_json": changed})
+    assert result.status_code == 200, result.text
+    bypass = deepcopy(changed)
+    bypass["edges"].append(_edge("bypass", "route", "end", "b"))
+    result = client.post(root, json={"graph_json": bypass})
+    assert result.status_code == 422, result.text
+    assert result.json()["detail"]["code"] == "control_bypass"
+    hidden = deepcopy(changed)
+    hidden["nodes"][1]["data"]["apiBase"] = "https://example.invalid"
+    assert client.post(root, json={"graph_json": hidden}).status_code == 422
+
+
+def test_scenario_11_reference_free_rubric_does_not_freeze_observed_or_reference_answers():
+    graph = valid_graph([_node("render", "transform", template="not JSON")])
+    workflow_id, run_id = _failed_run(graph)
+    edited = deepcopy(graph)
+    edited["nodes"][1]["data"]["template"] = '{"ok":true}'
+    root = "/api/run-repairs/" + _candidate(workflow_id, run_id, edited)
+    result = client.post(f"{root}/validations", json={
+        "evaluator": "valid_json", **_dataset(workflow_id, expected="unused reference"),
+    }).json()["validation"]
+    assert result["summary"]["reference_notice"] == "No reference answer; limited correctness evidence"
+    assert result["summary"]["candidate_score"] == 5
+    assert all(case["expected_output"] is None for case in result["summary"]["cases"])
+
+
+def test_scenario_12_real_execution_recovery_has_no_focal_quality_delta():
+    graph = valid_graph(
+        [_node("render", "transform", template="{{input.text}}"), _node("calc", "tool", toolType="calculator")],
+        [_edge("calc-input", "render", "calc")],
+    )
+    workflow_id, run_id = _failed_run(graph, input_text="invalid expression")
+    edited = deepcopy(graph)
+    edited["nodes"][1]["data"]["template"] = "2+2"
+    root = "/api/run-repairs/" + _candidate(workflow_id, run_id, edited)
+    regression = _dataset(workflow_id, text="2+2", expected="4.0")
+    result = client.post(f"{root}/validations", json={"expected_output": "4.0", **regression}).json()["validation"]
+    assert result["status"] == "passed", result
+    assert result["summary"]["recovery_notice"] == "Execution restored; focal quality delta unavailable"
+    assert result["summary"]["cases"][0]["base_content_status"] == "NOT_APPLICABLE"
+    assert result["summary"]["base_score"] is result["summary"]["delta"] is None
+    assert result["summary"]["comparable_cases"] == 1
+
+
+def test_scenario_12_absolute_recovery_is_explicit_and_uncertainty_cannot_pass(queued_repair):
+    root, payload = queued_repair
+
+    def runner(version, text):
+        if str(version.id) == client.get(root).json()["base_version_id"]:
+            raise run_repair.WorkflowInputError()
+        return "4.0" if text == "2+2" else "6.0"
+
+    def attempt(options, run):
+        validation = client.post(f"{root}/validations", json={**payload, **options}).json()["validation"]
+        repair_jobs.dispatch(UUID(validation["id"]), runner=run)
+        return next(row for row in client.get(root).json()["validations"] if row["id"] == validation["id"])
+
+    assert attempt({}, runner)["status"] == "incomplete"
+    absolute = attempt({"mode": "absolute_recovery"}, runner)
+    assert absolute["status"] == "passed"
+    assert absolute["summary"]["classification"] == "absolute_only_recovery"
+    assert absolute["summary"]["comparable_cases"] == 0
+    uncertain = attempt({"mode": "absolute_recovery"}, lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    assert uncertain["status"] == "incomplete"
+    assert uncertain["summary"]["reason"] == "timeout"
+
+
+def test_scenario_16_pinned_preview_can_be_diagnosed_but_not_used_as_evidence():
+    workflow_id, run_id = _failed_run()
+    with SessionLocal() as db:
+        db.get(models.WorkflowRun, UUID(run_id)).authoring_overrides_json = {"pinned_outputs": {"n1": "5"}}
+        db.commit()
+    root = "/api/run-repairs/" + _candidate(workflow_id, run_id)
+    assert client.get(f"{root}/context?selections=trace").status_code == 200
+    result = client.post(f"{root}/validations", json={"expected_output": "4.0"})
+    assert result.status_code == 422
+    assert result.json()["detail"]["code"] == "authoring_preview_not_evidence"
+
+
+def test_scenario_17_approved_session_history_is_frozen_and_memory_is_isolated(monkeypatch, queued_repair):
+    root, payload = queued_repair
+    run_id = UUID(client.get(root).json()["source_run_id"])
+    with SessionLocal() as db:
+        run = db.get(models.WorkflowRun, run_id)
+        run.session_id = "live-session"
+        run.metrics_json = {"session_history": [{"input": "previous request", "output": "previous answer"}]}
+        db.commit()
+    approved = client.get(f"{root}/validation-context").json()
+    validation = client.post(f"{root}/validations", json={**payload, "history_hash": approved["history_hash"]})
+    assert validation.status_code == 200, validation.text
+    with SessionLocal() as db:
+        db.get(models.WorkflowRun, run_id).metrics_json = {"session_history": [{"input": "changed", "output": "changed"}]}
+        db.commit()
+    seen = []
+
+    def runner(_version, text, *, session_history=None):
+        if text == "2+2":
+            seen.append(deepcopy(session_history))
+            session_history[0]["output"] = "arm-local mutation"
+        return "4.0" if text == "2+2" else "6.0"
+
+    repair_jobs.dispatch(UUID(validation.json()["validation"]["id"]), runner=runner)
+    assert seen == [approved["history"], approved["history"]]
+    result = client.post(f"{root}/validations", json={**payload, "history_hash": approved["history_hash"]})
+    assert result.status_code == 409
+    persistent = valid_graph([_node("mem", "memory_store", memoryPersistent=True)])
+    assert run_repair._blocked_nodes(persistent) == ["mem"]
+
+
+def test_scenario_17_real_workflow_memory_and_session_are_arm_local():
+    workflow_id, _ = _failed_run()
+    nodes = [
+        _node("local", "memory_store", memoryPersistent=False, memoryValue="{{session.last_output}}"),
+        _node("read", "memory_retrieve"),
+    ]
+    def execute(graph):
+        version = models.WorkflowVersion(id=uuid4(), workflow_id=UUID(workflow_id), graph_json=graph)
+        return run_repair.execute_graph_text(version, "same key", session_history=[{"output": "frozen context"}])
+
+    assert execute(valid_graph(nodes, [_edge("local-read", "local", "read")])) == "frozen context"
+    assert execute(valid_graph(nodes[1:])) == ""
 
 
 def test_validation_blocks_workflow_knowledge_until_it_can_pin_the_revision(monkeypatch):

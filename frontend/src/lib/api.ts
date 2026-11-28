@@ -1129,6 +1129,8 @@ export const api = {
   getRunRepair: (repairId: string) => request<RunRepairDetail>(`/api/run-repairs/${repairId}`),
   getRepairContext: (repairId: string, selections: string[]) =>
     request<RepairContext>(`/api/run-repairs/${repairId}/context?selections=${encodeURIComponent(selections.join(","))}`),
+  getRepairValidationContext: (repairId: string) =>
+    request<RepairValidationContext>(`/api/run-repairs/${repairId}/validation-context`),
   diagnoseRepair: (repairId: string, context: RepairContext) =>
     request<RepairProposal | { diagnosis_job: RepairDiagnosisJob }>(`/api/run-repairs/${repairId}/diagnosis`, {
       method: "POST",
@@ -1143,10 +1145,10 @@ export const api = {
     request<RunRepair>(`/api/run-repairs/${repairId}/candidate`, {
       method: "POST", body: JSON.stringify({ proposal_id: proposalId }),
     }),
-  validateRepair: (repairId: string, expectedOutput: string, datasetId: string, revision: number) =>
+  validateRepair: (repairId: string, options: RepairValidationOptions) =>
     request<RunRepair & { validation: RepairValidation }>(
       `/api/run-repairs/${repairId}/validations`,
-      { method: "POST", body: JSON.stringify({ expected_output: expectedOutput, dataset_id: datasetId, dataset_revision: revision }) }
+      { method: "POST", body: JSON.stringify(options) }
     ),
   cancelRepairValidation: (repairId: string, validationId: string) =>
     request<RepairValidation>(`/api/run-repairs/${repairId}/validations/${validationId}/cancel`, { method: "POST" }),
@@ -1757,6 +1759,23 @@ export interface RepairField {
   label: string;
   field: string;
   value: string | string[] | null;
+  detach_prompt?: boolean;
+}
+
+export interface RepairValidationContext {
+  available: boolean;
+  session_scoped: boolean;
+  history: { input: string; output: string }[];
+  history_hash: string | null;
+}
+
+export interface RepairValidationOptions {
+  expected_output?: string;
+  evaluator: "exact" | "valid_json";
+  mode: "paired" | "absolute_recovery";
+  dataset_id: string;
+  dataset_revision: number;
+  history_hash?: string;
 }
 
 export interface RepairProposal {
@@ -1774,6 +1793,10 @@ export interface RepairValidation {
   candidate_manifest_id: string;
   summary: {
     reason?: string;
+    evaluator?: RepairValidationOptions["evaluator"];
+    recovery_notice?: string;
+    comparison_notice?: string;
+    reference_notice?: string;
     planned_cases?: number;
     comparable_cases?: number;
     regression_cases?: number;
@@ -1783,12 +1806,14 @@ export interface RepairValidation {
       ordinal: number;
       origin: string;
       input: string;
-      expected_output: string;
-      base_output: string;
-      candidate_output: string;
-      base_score: number;
-      candidate_score: number;
-      delta: number;
+      expected_output: string | null;
+      base_output: string | null;
+      candidate_output: string | null;
+      base_score: number | null;
+      candidate_score: number | null;
+      delta: number | null;
+      session_context?: "frozen" | "context_free";
+      historically_session_scoped?: boolean;
     }[];
   };
 }

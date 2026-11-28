@@ -2,6 +2,7 @@
 
 import json
 import re
+from copy import deepcopy
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -12,12 +13,13 @@ from app.config import settings
 from app.db import models
 from app.services.draft_graph import graph_hash
 from app.services.guardrail import redact_pii
+from app.services.prompt_service import resolve_prompt_template
 
 EDITABLE_FIELDS = {
     "transform": ("template",),
     "agent": ("instruction",),
-    "classifier": ("categories",),
-    "router": ("routes",),
+    "classifier": ("instruction", "categories"),
+    "router": ("instruction", "routes"),
 }
 CONTEXT_CATEGORIES = {"trace", "input", "output"}
 DIAGNOSIS_MAX_TOKENS = 12_000
@@ -35,23 +37,149 @@ def _excerpt(value: str | None, limit: int = 1200) -> str | None:
     return redact_pii(_SENSITIVE.sub("[REDACTED]", value[:limit * 2]))[:limit]
 
 
-def editable_config(graph: dict) -> list[dict]:
-    return [
+def editable_config(graph: dict, *, db: Session | None = None, owner_id: UUID | None = None) -> list[dict]:
+    fields = [
         {"node_id": node["id"], "label": _excerpt(data.get("label") or node["id"], 120),
          "field": field, "value": data.get(field)}
         for node in graph.get("nodes", [])
-        if not (data := node.get("data") or {}).get("promptRef")
+        if not ((data := node.get("data") or {}).get("promptRef") or data.get("prompt_ref"))
         for field in EDITABLE_FIELDS.get(data.get("nodeType"), ())
     ]
+    if db is not None and owner_id is not None:
+        for node in graph.get("nodes", []):
+            data = node.get("data") or {}
+            ref = data.get("promptRef") or data.get("prompt_ref")
+            if not ref or data.get("nodeType") != "agent":
+                continue
+            try:
+                template = _prompt_copy(db, owner_id, ref)
+            except HTTPException:
+                continue
+            fields.append({
+                "node_id": node["id"], "label": _excerpt(data.get("label") or node["id"], 120),
+                "field": "instruction", "value": template, "detach_prompt": True,
+            })
+    return fields
 
 
-def review_graph(base: dict, proposal: dict) -> list[dict]:
+def _prompt_copy(db: Session, owner_id: UUID, ref: dict) -> str:
+    try:
+        prompt_id = UUID(str(ref.get("prompt_id") or ref.get("promptId")))
+        version = ref["version"]
+        if type(version) is not int or version < 1:
+            raise ValueError
+    except (AttributeError, KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(422, {"code": "immutable_prompt_required"}) from exc
+    template = resolve_prompt_template(db, prompt_id, owner_id, version)
+    if template is None:
+        raise HTTPException(404, {"code": "prompt_version_not_found"})
+    return template
+
+
+def resolve_evidence_prompts(db: Session, owner_id: UUID, graph: dict) -> dict:
+    graph = deepcopy(graph)
+    for node in graph.get("nodes", []):
+        data = node.get("data") or {}
+        if ref := data.get("promptRef") or data.get("prompt_ref"):
+            data["instruction"] = _prompt_copy(db, owner_id, ref)
+    return graph
+
+
+def _reachable(edges: list[dict], start: str, *, excluding: str | None = None) -> set[str]:
+    neighbors: dict[str, list[str]] = {}
+    for edge in edges:
+        neighbors.setdefault(edge["source"], []).append(edge["target"])
+    reached: set[str] = set()
+    pending = [start]
+    while pending:
+        current = pending.pop()
+        if current not in reached and current != excluding:
+            reached.add(current)
+            pending.extend(neighbors.get(current, []))
+    return reached
+
+
+def _review_branch_edges(base: dict, proposal: dict, nodes: dict[str, dict]) -> list[dict]:
+    before, after = base.get("edges", []), proposal.get("edges", [])
+    prior = {edge["id"]: edge for edge in before}
+    node_types = {node_id: (node.get("data") or {}).get("nodeType", "agent") for node_id, node in nodes.items()}
+    revised = {}
+    for edge in after:
+        if not isinstance(edge, dict) or not isinstance(edge.get("id"), str) or edge["id"] in revised:
+            raise HTTPException(422, {"code": "invalid_patch_edge"})
+        revised[edge["id"]] = edge
+
+    def check(edge: dict, allowed_routes: dict[str, set[str]]) -> str:
+        source = edge.get("source")
+        data = edge.get("data", {})
+        route = (data.get("route") or edge.get("label")) if isinstance(data, dict) else None
+        if (
+            not isinstance(data, dict) or not isinstance(source, str)
+            or not isinstance(edge.get("target"), str) or edge["target"] not in node_types
+            or node_types.get(source) not in {"router", "classifier"}
+            or not isinstance(route, str) or route not in allowed_routes.get(source, set())
+            or route == "error"
+            or ("label" in edge and not isinstance(edge["label"], str))
+            or ("route" in data and not isinstance(data["route"], str))
+        ):
+            raise HTTPException(422, {"code": "unsupported_patch_edge"})
+        return source
+
+    def route_map(graph: dict) -> dict[str, set[str]]:
+        return {
+            node["id"]: set(node["data"].get("routes" if node["data"]["nodeType"] == "router" else "categories") or [])
+            for node in graph.get("nodes", []) if node_types[node["id"]] in {"router", "classifier"}
+        }
+
+    old_routes, new_routes = route_map(base), route_map(proposal)
+    diff = []
+    for edge_id in sorted(prior.keys() | revised.keys()):
+        old, new = prior.get(edge_id), revised.get(edge_id)
+        if old == new:
+            source = new["source"]
+            route = (new.get("data") or {}).get("route") or new.get("label")
+            if source in new_routes and route not in new_routes[source] | {"error"}:
+                raise HTTPException(422, {"code": "undeclared_patch_route"})
+            continue
+        old_source = check(old, old_routes) if old else None
+        new_source = check(new, new_routes) if new else None
+        if new:
+            unchanged = {"id", "source", "target", "label", "data"}
+            if {k: v for k, v in new.items() if k not in unchanged} != {
+                k: v for k, v in (old or {}).items() if k not in unchanged
+            }:
+                raise HTTPException(422, {"code": "unsupported_patch_edge"})
+            if {k: v for k, v in (new.get("data") or {}).items() if k != "route"} != {
+                k: v for k, v in ((old or {}).get("data") or {}).items() if k != "route"
+            }:
+                raise HTTPException(422, {"code": "unsupported_patch_edge"})
+        if old_source and new_source and old_source != new_source:
+            raise HTTPException(422, {"code": "unsupported_patch_edge"})
+        diff.append({"node_id": new_source or old_source, "field": f"edge:{edge_id}", "before": old, "after": new})
+
+    if not diff:
+        return diff
+    entry = next(node_id for node_id, kind in node_types.items() if kind == "trigger")
+    for control, kind in node_types.items():
+        if kind in {"guardrail", "human_approval", "evaluation"}:
+            mandatory = _reachable(before, control) - _reachable(before, entry, excluding=control)
+            if mandatory & _reachable(after, entry, excluding=control):
+                raise HTTPException(422, {"code": "control_bypass", "node_id": control})
+    return diff
+
+
+def review_graph(
+    base: dict, proposal: dict, *, db: Session | None = None, owner_id: UUID | None = None,
+) -> list[dict]:
     base_by_id = {node["id"]: node for node in base.get("nodes", [])}
     candidate_nodes = proposal.get("nodes", [])
-    if len(base_by_id) != len(candidate_nodes) or set(base_by_id) != {
+    if not isinstance(candidate_nodes, list) or not isinstance(proposal.get("edges"), list) or any(
+        not isinstance(node, dict) or not isinstance(node.get("id"), str)
+        or not isinstance(node.get("data"), dict) for node in candidate_nodes
+    ) or len(base_by_id) != len(candidate_nodes) or set(base_by_id) != {
         node.get("id") for node in candidate_nodes
-    } or {key: value for key, value in base.items() if key != "nodes"} != {
-        key: value for key, value in proposal.items() if key != "nodes"
+    } or {key: value for key, value in base.items() if key not in {"nodes", "edges"}} != {
+        key: value for key, value in proposal.items() if key not in {"nodes", "edges"}
     }:
         raise HTTPException(422, {"code": "unsupported_patch", "message": "Repair cannot change topology."})
     diff = []
@@ -62,22 +190,33 @@ def review_graph(base: dict, proposal: dict) -> list[dict]:
         }:
             raise HTTPException(422, {"code": "unsupported_patch"})
         previous, proposed = before.get("data", {}), node.get("data", {})
-        fields = set(EDITABLE_FIELDS.get(previous.get("nodeType"), ())) if not previous.get("promptRef") else set()
+        ref_key = "promptRef" if previous.get("promptRef") else "prompt_ref"
+        ref = previous.get(ref_key)
+        detached = bool(ref and ref_key not in proposed and "instruction" in proposed)
+        template = None
+        fields = set(EDITABLE_FIELDS.get(previous.get("nodeType"), ())) if not ref else set()
+        if detached and db is not None and owner_id is not None and previous.get("nodeType") == "agent":
+            template = _prompt_copy(db, owner_id, ref)
+            fields = {ref_key, "instruction"}
         for key in previous.keys() | proposed.keys():
             if previous.get(key) == proposed.get(key) and (key in previous) == (key in proposed):
                 continue
             if key not in fields | {"label"}:
                 raise HTTPException(422, {"code": "unsupported_patch", "node_id": node["id"], "field": key})
             value = proposed.get(key)
+            if detached and key == ref_key:
+                diff.append({"node_id": node["id"], "field": key, "before": ref, "after": None})
+                continue
             if key in {"routes", "categories"}:
                 valid = isinstance(value, list) and 0 < len(value) <= 20 and all(
                     isinstance(item, str) and 0 < len(item) <= 120 for item in value
-                )
+                ) and len(set(value)) == len(value)
             else:
                 valid = isinstance(value, str) and len(value) <= 8000
             if not valid:
                 raise HTTPException(422, {"code": "invalid_patch_value", "field": key})
-            diff.append({"node_id": node["id"], "field": key, "before": previous.get(key), "after": value})
+            diff.append({"node_id": node["id"], "field": key, "before": template if key == "instruction" and detached else previous.get(key), "after": value})
+    diff.extend(_review_branch_edges(base, proposal, base_by_id))
     return sorted(diff, key=lambda row: (row["node_id"], row["field"]))
 
 

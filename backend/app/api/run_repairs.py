@@ -17,7 +17,7 @@ from app.db import models
 from app.services import repair_jobs, repair_mutations
 from app.services.draft_graph import graph_hash
 from app.services.evaluation_fixtures import FixtureRecord, create_set
-from app.services.paired_evidence import ExactBudget
+from app.services.paired_evidence import ComparisonMode, Evaluator, ExactBudget, preview_session_history
 from app.services.repair_review import context_inventory, editable_config, review_graph
 from app.services.run_repair import (
     _repair,
@@ -64,6 +64,9 @@ class RepairValidationBody(BaseModel):
     dataset_revision: int | None = Field(default=None, ge=0)
     fixture_set_id: UUID | None = None
     budget: ExactBudget | None = None
+    history_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    evaluator: Evaluator = "exact"
+    mode: ComparisonMode = "paired"
 
 
 class RepairAdoptBody(BaseModel):
@@ -132,7 +135,7 @@ def get_repair(
         source_version_number=run.version.version_number if run else None,
         published_version_number=published.version_number if published else None,
         base_stale=workflow.draft_revision != repair.base_draft_revision and repair.state != "adopted",
-        editable_fields=editable_config(base.graph_json),
+        editable_fields=editable_config(base.graph_json, db=db, owner_id=repair.user_id),
         proposal=_proposal_out(db, repair, base.graph_json, workflow.knowledge_access_generation),
     )
     return body
@@ -148,7 +151,7 @@ def _proposal_out(db, repair, base_graph, access_generation, proposal_id=None):
     if proposal is None or proposal.proposed_graph_json is None:
         return None
     try:
-        changes = review_graph(base_graph, proposal.proposed_graph_json)
+        changes = review_graph(base_graph, proposal.proposed_graph_json, db=db, owner_id=repair.user_id)
     except HTTPException:
         changes = []
     diagnosis = proposal.diagnosis_json
@@ -275,8 +278,13 @@ def post_validation(
     idempotency_key: IdempotencyKey = None,
 ):
     repair = _repair(db, user_id, repair_id)
-    payload_hash = graph_hash(payload.model_dump(mode="json")) if idempotency_key else None
+    payload_hash = None
     if idempotency_key:
+        keyed_payload = payload.model_dump(mode="json")
+        for field, default in (("evaluator", "exact"), ("mode", "paired"), ("history_hash", None)):
+            if keyed_payload[field] == default:
+                keyed_payload.pop(field)
+        payload_hash = graph_hash(keyed_payload)
         original = repair_jobs.find_retry(db, repair, idempotency_key, payload_hash)
         if original is not None:
             return {**public_repair(repair), "validation": _validation_out(db, original)}
@@ -287,6 +295,8 @@ def post_validation(
         dataset_revision=payload.dataset_revision,
         fixture_set_id=payload.fixture_set_id,
         budget=payload.budget,
+        history_hash=payload.history_hash,
+        evaluator=payload.evaluator, mode=payload.mode,
     )
     validation_id = validation.id
     repair_jobs.enqueue(db, repair, validation, key=idempotency_key, payload_hash=payload_hash)
@@ -298,6 +308,19 @@ def post_validation(
     body = public_repair(repair)
     body["validation"] = _validation_out(db, validation)
     return body
+
+
+@router.get("/{repair_id}/validation-context")
+def get_validation_context(
+    repair_id: UUID,
+    db: Session = Depends(get_db),
+    user_id: UUID = Depends(get_current_user_id),
+):
+    repair = _repair(db, user_id, repair_id)
+    run = db.get(models.WorkflowRun, repair.source_run_id) if repair.source_run_id else None
+    if run is None or repair.state == "evidence_erased":
+        raise HTTPException(409, {"code": "source_unavailable"})
+    return preview_session_history(run)
 
 
 def _validation_out(db: Session, validation: models.RunRepairValidation) -> dict:

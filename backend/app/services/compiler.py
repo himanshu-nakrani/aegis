@@ -368,9 +368,9 @@ def _make_calculator_fn(node_id: str) -> Callable[[str], str]:
     def calculator(node_input: str) -> str:
         result = _safe_eval(str(node_input))
         if result.startswith("Calculator error"):
-            from app.services.node_handlers import NodeExecutionError
+            from app.services.node_handlers import WorkflowInputError
 
-            raise NodeExecutionError(result)
+            raise WorkflowInputError(result)
         return result
 
     calculator.__name__ = _safe_adk_name(node_id, "calculator")

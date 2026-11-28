@@ -6,8 +6,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/ui/section-card";
 import { Textarea } from "@/components/ui/textarea";
-import { api, type RepairField, type RepairValidation } from "@/lib/api";
+import { api, type RepairField, type RepairValidation, type RepairValidationOptions } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
+import type { WorkflowGraph } from "@/types/workflow";
 
 const active = (status: string) => status === "queued" || status === "running";
 const titles: Record<string, string> = {
@@ -26,7 +27,9 @@ function Result({ validation }: { validation: RepairValidation }) {
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
       <div>
-        <h3 className="font-semibold">{titles[status] ?? status}</h3>
+        <h3 className="font-semibold">{summary.recovery_notice ?? titles[status] ?? status}</h3>
+        {summary.comparison_notice && <p className="text-xs text-muted">{summary.comparison_notice}</p>}
+        {summary.reference_notice && <p className="text-xs text-muted">{summary.reference_notice}</p>}
         <p className="text-xs text-muted">{summary.reason?.replaceAll("_", " ")}</p>
         <p className="mt-1 text-xs text-muted">
           {summary.comparable_cases ?? 0}/{summary.planned_cases ?? 0} comparable cases · {summary.regression_cases ?? 0} planned regressions
@@ -38,18 +41,22 @@ function Result({ validation }: { validation: RepairValidation }) {
             {item.origin === "repair_focal" ? "Focal case" : `Regression case ${item.ordinal - 1}`}
             {summary.regressed_cases?.includes(item.ordinal) && " · Regressed"}
           </p>
-          <p className="break-words text-xs text-muted">Input: {JSON.stringify(item.input)} · Expected: {JSON.stringify(item.expected_output)}</p>
+          <p className="break-words text-xs text-muted">
+            Input: {JSON.stringify(item.input)}{summary.evaluator !== "valid_json" ? ` · Expected: ${JSON.stringify(item.expected_output)}` : ""}
+            {item.session_context === "frozen" && " · With frozen session history"}
+            {item.historically_session_scoped && item.session_context === "context_free" && " · Context-free; historical session not replayed"}
+          </p>
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="rounded bg-surface-input p-2 text-xs">
-              <strong>Current base, re-evaluated · {item.base_score}/5</strong>
+              <strong>Current base, re-evaluated · {item.base_score === null ? "Execution failed; no quality score" : `${item.base_score}/5`}</strong>
               <pre className="mt-1 whitespace-pre-wrap break-words">{JSON.stringify(item.base_output)}</pre>
             </div>
             <div className="rounded bg-surface-input p-2 text-xs">
-              <strong>Candidate, re-evaluated · {item.candidate_score}/5</strong>
+              <strong>Candidate, re-evaluated · {item.candidate_score === null ? "Execution failed; no quality score" : `${item.candidate_score}/5`}</strong>
               <pre className="mt-1 whitespace-pre-wrap break-words">{JSON.stringify(item.candidate_output)}</pre>
             </div>
           </div>
-          <p className="text-xs text-muted">Paired score delta: {item.delta > 0 ? "+" : ""}{item.delta}</p>
+          <p className="text-xs text-muted">Paired score delta: {item.delta === null ? "Unavailable" : `${item.delta > 0 ? "+" : ""}${item.delta}`}</p>
         </div>
       ))}
       <details className="break-all text-xs text-muted">
@@ -69,7 +76,11 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const [manual, setManual] = useState(false);
   const [edit, setEdit] = useState<RepairField | null>(null);
   const [value, setValue] = useState("");
+  const [branchEdges, setBranchEdges] = useState<WorkflowGraph["edges"]>([]);
   const [expected, setExpected] = useState("");
+  const [evaluator, setEvaluator] = useState<RepairValidationOptions["evaluator"]>("exact");
+  const [mode, setMode] = useState<RepairValidationOptions["mode"]>("paired");
+  const [useHistory, setUseHistory] = useState(false);
   const [datasetId, setDatasetId] = useState("");
   const [approved, setApproved] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
@@ -97,6 +108,11 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
     queryKey: queryKeys.datasets(id), queryFn: () => api.listDatasets(id),
     enabled: !!repair?.candidate_version_id,
   });
+  const validationContext = useQuery({
+    queryKey: queryKeys.repairValidationContext(repairId),
+    queryFn: () => api.getRepairValidationContext(repairId),
+    enabled: Boolean(repair?.candidate_version_id && repair.state !== "adopted" && repair.state !== "evidence_erased"),
+  });
   const dataset = useQuery({
     queryKey: queryKeys.dataset(datasetId), queryFn: () => api.getDataset(datasetId), enabled: !!datasetId,
   });
@@ -114,20 +130,33 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   if (detail.isPending) return <p className="p-6 text-muted">Loading repair…</p>;
   if (!repair || repair.workflow_id !== id) return <p role="alert" className="p-6 text-destructive">Repair unavailable. {detail.error?.message}</p>;
   const latest = repair.validations[0];
-  const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected]);
+  const historyHash = useHistory ? validationContext.data?.history_hash ?? undefined : undefined;
+  const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected, evaluator, mode, historyHash]);
   const diagnosisPending = active(repair.diagnosis_job?.status ?? "");
   const busy = action.isPending || diagnosisPending || repair.base_stale || repair.state === "adopted";
   const selectedField = (field: RepairField) => {
     setEdit(field);
     setValue(Array.isArray(field.value) ? field.value.join("\n") : field.value ?? "");
+    setBranchEdges(field.field === "routes" || field.field === "categories"
+      ? repair.base_graph.edges.filter((edge) => edge.source === field.node_id && (edge.data?.route ?? edge.label) !== "error")
+      : []);
   };
+  const proposedRoutes = value.split("\n").map((line) => line.trim()).filter(Boolean);
   const submitEdit = () => {
     if (!edit) return;
-    const next = edit.field === "routes" || edit.field === "categories" ? value.split("\n").map((line) => line.trim()).filter(Boolean) : value;
+    const next = edit.field === "routes" || edit.field === "categories" ? proposedRoutes : value;
     const graph = {
       ...repair.base_graph,
-      nodes: repair.base_graph.nodes.map((node) => node.id === edit.node_id
-        ? { ...node, data: { ...node.data, [edit.field]: next } } : node),
+      nodes: repair.base_graph.nodes.map((node) => {
+        if (node.id !== edit.node_id) return node;
+        const data = { ...node.data, [edit.field]: next };
+        if (edit.detach_prompt) {
+          delete data.promptRef;
+          delete data.prompt_ref;
+        }
+        return { ...node, data };
+      }),
+      edges: repair.base_graph.edges.map((edge) => branchEdges.find((changed) => changed.id === edge.id) ?? edge),
     };
     action.mutate(() => api.addRepairProposal(repairId, graph));
   };
@@ -200,10 +229,35 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
                     if (field) selectedField(field); else setEdit(null);
                   }}>
                   <option value="">Select a field</option>
-                  {repair.editable_fields.map((field) => <option key={`${field.node_id}:${field.field}`} value={`${field.node_id}:${field.field}`}>{field.label} · {field.field}</option>)}
+                  {repair.editable_fields.map((field) => <option key={`${field.node_id}:${field.field}`} value={`${field.node_id}:${field.field}`}>
+                    {field.label} · {field.detach_prompt ? "Detach and edit prompt copy" : field.field}
+                  </option>)}
                 </select>
               </label>
               {edit && <label className="block text-sm">Proposed value<Textarea value={value} onChange={(event) => setValue(event.target.value)} /></label>}
+              {edit?.detach_prompt && <p className="text-xs text-muted">Only the candidate uses this inline copy. The shared prompt stays unchanged.</p>}
+              {branchEdges.map((edge) => (
+                <div key={edge.id} className="flex flex-wrap gap-2 text-xs">
+                  <label>Route for {edge.id}{" "}
+                    <select className="rounded border border-border bg-surface-input p-1" value={edge.data?.route ?? edge.label ?? ""}
+                      onChange={(event) => setBranchEdges((edges) => edges.map((item) => item.id === edge.id ? {
+                        ...item,
+                        ...(item.label === undefined ? {} : { label: event.target.value }),
+                        ...(item.data?.route === undefined && item.label !== undefined ? {} : { data: { ...item.data, route: event.target.value } }),
+                      } : item))}>
+                      {!proposedRoutes.includes(edge.data?.route ?? edge.label ?? "") && <option value={edge.data?.route ?? edge.label ?? ""}>Choose a valid route</option>}
+                      {proposedRoutes.map((route, index) => <option key={index} value={route}>{route}</option>)}
+                    </select>
+                  </label>
+                  <label>Destination{" "}
+                    <select className="rounded border border-border bg-surface-input p-1" value={edge.target}
+                      onChange={(event) => setBranchEdges((edges) => edges.map((item) => item.id === edge.id ? { ...item, target: event.target.value } : item))}>
+                      {repair.base_graph.nodes.filter((node) => node.id !== edge.source && node.data.nodeType !== "trigger")
+                        .map((node) => <option key={node.id} value={node.id}>{node.data.label ?? node.id}</option>)}
+                    </select>
+                  </label>
+                </div>
+              ))}
               <Button size="sm" variant="outline" disabled={busy || !edit} onClick={submitEdit}>Review manual proposal</Button>
             </>}
             {repair.proposal?.changes.map((change) => <div key={`${change.node_id}:${change.field}`} className="rounded border border-border p-2 text-xs">
@@ -221,11 +275,36 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
       )}
 
       {repair.candidate_version_id && repair.state !== "adopted" && (
-        <SectionCard title="3 · Freeze and validate" description="Exact match on the focal input and every selected regression case. Only verified local operations are permitted.">
+        <SectionCard title="3 · Freeze and validate" description="Both versions use the same frozen cases and local evaluator. Unsafe operations are blocked.">
           <div className="space-y-3 text-sm">
-            <label className="block">Human expected output <span className="text-xs text-muted">(empty is an explicit answer)</span>
-              <Textarea value={expected} onChange={(event) => { setExpected(event.target.value); setApproved(null); }} />
+            <label className="block">Evaluator{" "}
+              <select className="rounded border border-border bg-surface-input p-1" value={evaluator}
+                onChange={(event) => { setEvaluator(event.target.value as RepairValidationOptions["evaluator"]); setApproved(null); }}>
+                <option value="exact">Exact match</option>
+                <option value="valid_json">Valid JSON (reference-free rubric)</option>
+              </select>
             </label>
+            {evaluator === "valid_json" && <p className="text-xs text-muted">No reference answer; limited correctness evidence</p>}
+            {evaluator === "exact" && <label className="block">Human expected output <span className="text-xs text-muted">(empty is an explicit answer)</span>
+              <Textarea value={expected} onChange={(event) => { setExpected(event.target.value); setApproved(null); }} />
+            </label>}
+            <label className="block">Comparison mode{" "}
+              <select className="rounded border border-border bg-surface-input p-1" value={mode}
+                onChange={(event) => { setMode(event.target.value as RepairValidationOptions["mode"]); setApproved(null); }}>
+                <option value="paired">Paired comparison</option>
+                <option value="absolute_recovery">Allow absolute-only recovery when the base fails</option>
+              </select>
+            </label>
+            {validationContext.data?.session_scoped && <details className="rounded border border-border p-2 text-xs" open>
+              <summary>Historical session context</summary>
+              {validationContext.data.available ? <>
+                {validationContext.data.history.map((turn, index) => <p key={index} className="my-1 break-words">
+                  {JSON.stringify(turn.input)} → {JSON.stringify(turn.output)}
+                </p>)}
+                <label className="flex items-center gap-2"><input type="checkbox" checked={useHistory}
+                  onChange={(event) => { setUseHistory(event.target.checked); setApproved(null); }} /> Replay this frozen history in isolated sessions.</label>
+              </> : <p>Historical context is unavailable. Validation will be context-free.</p>}
+            </details>}
             <label className="block">Regression dataset
               <select className="mt-1 block w-full rounded border border-border bg-surface-input p-2" value={datasetId}
                 onChange={(event) => { setDatasetId(event.target.value); setApproved(null); }}>
@@ -235,14 +314,19 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
             </label>
             {dataset.data && <details className="rounded border border-border p-2 text-xs" open>
               <summary>Evaluation data preview · dataset revision {dataset.data.revision}</summary>
-              <p className="mt-1 break-words">Focal: {JSON.stringify(source.data?.input_text)} → {JSON.stringify(expected)}</p>
-              {dataset.data.items.map((item) => <p key={item.id} className="break-words">{JSON.stringify(item.input_text)} → {item.expected_output === null ? "Missing expectation" : JSON.stringify(item.expected_output)}</p>)}
-              <p className="text-muted">Both arms receive the same inputs. The exact-match evaluator is local; reference answers are not sent to Assist.</p>
+              <p className="mt-1 break-words">Focal: {JSON.stringify(source.data?.input_text)}{evaluator === "exact" ? ` → ${JSON.stringify(expected)}` : ""}</p>
+              {dataset.data.items.map((item) => <p key={item.id} className="break-words">{JSON.stringify(item.input_text)}
+                {evaluator === "exact" ? ` → ${item.expected_output === null ? "Missing expectation" : JSON.stringify(item.expected_output)}` : ""}
+              </p>)}
+              <p className="text-muted">Both arms receive the same inputs. Reference answers are not sent to Assist or the workflow.</p>
             </details>}
             <label className="flex items-center gap-2"><input type="checkbox" checked={approved === approvalKey}
-              onChange={(event) => setApproved(event.target.checked ? approvalKey : null)} /> I approve these inputs and expectations for paired validation.</label>
-            <Button size="sm" disabled={busy || approved !== approvalKey || !source.data || !dataset.data?.items.length || Boolean(latest && active(latest.status))}
-              onClick={() => dataset.data && action.mutate(() => api.validateRepair(repairId, expected, datasetId, dataset.data!.revision))}>Run paired validation</Button>
+              onChange={(event) => setApproved(event.target.checked ? approvalKey : null)} /> I approve these cases and comparison settings for validation.</label>
+            <Button size="sm" disabled={busy || approved !== approvalKey || (useHistory && !historyHash) || !source.data || !dataset.data?.items.length || Boolean(latest && active(latest.status))}
+              onClick={() => dataset.data && action.mutate(() => api.validateRepair(repairId, {
+                evaluator, mode, dataset_id: datasetId, dataset_revision: dataset.data!.revision,
+                expected_output: evaluator === "exact" ? expected : undefined, history_hash: historyHash,
+              }))}>Run validation</Button>
             {latest && active(latest.status) && <Button className="ml-2" size="sm" variant="outline" disabled={action.isPending}
               onClick={() => action.mutate(() => api.cancelRepairValidation(repairId, latest.id))}>Cancel validation</Button>}
           </div>
