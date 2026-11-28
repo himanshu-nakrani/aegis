@@ -112,6 +112,26 @@ def event_session_id(input_payload: dict | None) -> str | None:
     return f"slack:{team}:{channel}:{thread}"[:128]
 
 
+_SESSION_ID_MAX_CHARS = 128
+
+
+def scoped_session_id(scope: str | None, client_session_id: str | None) -> str | None:
+    """Namespace a caller-supplied session id under its invoke origin.
+
+    Invoke and MCP callers choose ``session_id`` freely, so storing it raw
+    would let them address Slack thread keys (``slack:…``) or other origins'
+    sessions and read or plant history there. ``scope=None`` is for callers
+    that already bound the id themselves (hosted chat's signed ``sid``).
+    """
+    client_part = (client_session_id or "").strip()
+    if not client_part:
+        return None
+    if scope is None:
+        return client_part[:_SESSION_ID_MAX_CHARS]
+    prefix = f"{scope}:"
+    return prefix + client_part[: _SESSION_ID_MAX_CHARS - len(prefix)]
+
+
 def create_invoked_run(
     db: Session,
     workflow_id: UUID,
@@ -121,11 +141,14 @@ def create_invoked_run(
     path: str,
     *,
     internal: bool = False,
+    session_scope: str | None = "inv",
 ) -> tuple[UUID, int]:
     """Blocking DB portion of an invoke call (runs in a worker thread).
 
     Returns the run id, not the ORM object — attributes expire on commit, so
     reading ``run.id`` back on the event loop would emit a refresh query there.
+    The stored ``session_id`` is namespaced by ``session_scope`` (see
+    ``scoped_session_id``).
     """
     workflow, version = authenticate_invoke(
         db, workflow_id, payload.version_id, headers, raw_body, path, internal=internal
@@ -165,7 +188,7 @@ def create_invoked_run(
             ),
         )
 
-    session_id = (payload.session_id or "").strip() or None
+    session_id = scoped_session_id(session_scope, payload.session_id)
     session_history = (
         _load_session_history(db, version.id, session_id) if session_id else []
     )
@@ -300,6 +323,7 @@ async def invoke_and_wait(
     timeout: float = 90.0,
     poll_interval: float = 0.5,
     internal: bool = False,
+    session_scope: str | None = "inv",
 ) -> dict:
     """Create, admit and block on an invoked run until terminal or ``timeout``.
 
@@ -309,7 +333,17 @@ async def invoke_and_wait(
     commits are visible.
     """
     create = asyncio.ensure_future(
-        asyncio.to_thread(create_invoked_run, db, workflow_id, payload, headers, raw_body, path, internal=internal)
+        asyncio.to_thread(
+            create_invoked_run,
+            db,
+            workflow_id,
+            payload,
+            headers,
+            raw_body,
+            path,
+            internal=internal,
+            session_scope=session_scope,
+        )
     )
     try:
         run_id, version_number = await asyncio.shield(create)

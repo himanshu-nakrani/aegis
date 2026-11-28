@@ -161,6 +161,50 @@ def test_session_history_not_shared_across_sessions():
     assert other.json()["output"] == "|unrelated"
 
 
+def test_invoke_cannot_read_slack_event_session_history():
+    """An invoke reusing a Slack thread key gets its own namespaced session."""
+    wf = _published_workflow()
+    credential = _issue_invoke_key(wf)
+    slack_key = f"slack:T1:C1:{uuid4()}"
+    db = SessionLocal()
+    try:
+        db.add(
+            models.WorkflowRun(
+                workflow_version_id=UUID(credential["version_id"]),
+                status="completed",
+                input_text="internal question",
+                final_output="slack secret",
+                session_id=slack_key,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    probe = _invoke(wf, credential, {"input": "probe", "session_id": slack_key}, wait=True)
+    assert probe.status_code == 200, probe.text
+    assert probe.json()["status"] == "completed"
+    assert probe.json()["output"] == "|probe"
+
+    run = _get_run(probe.json()["run_id"])
+    assert run.session_id == f"inv:{slack_key}"
+    assert not (run.metrics_json or {}).get("session_history")
+    context_snapshot = (run.metrics_json or {}).get("workflow_context") or {}
+    assert not context_snapshot.get("session_history")
+
+
+def test_scoped_session_id_namespaces_and_caps():
+    from app.services.invoke_runner import scoped_session_id
+
+    assert scoped_session_id("inv", "  ") is None
+    assert scoped_session_id("inv", None) is None
+    assert scoped_session_id("inv", "slack:T:C:1") == "inv:slack:T:C:1"
+    assert scoped_session_id("mcp", "s1") == "mcp:s1"
+    assert scoped_session_id(None, "sid:s1") == "sid:s1"
+    capped = scoped_session_id("inv", "x" * 128)
+    assert len(capped) == 128 and capped.startswith("inv:")
+
+
 def test_expression_session_roots():
     from app.services.expressions import _resolve_path, render_template
 
