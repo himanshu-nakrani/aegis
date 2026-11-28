@@ -1130,7 +1130,7 @@ export const api = {
   getRepairContext: (repairId: string, selections: string[]) =>
     request<RepairContext>(`/api/run-repairs/${repairId}/context?selections=${encodeURIComponent(selections.join(","))}`),
   diagnoseRepair: (repairId: string, context: RepairContext) =>
-    request<RepairProposal>(`/api/run-repairs/${repairId}/diagnosis`, {
+    request<RepairProposal | { diagnosis_job: RepairDiagnosisJob }>(`/api/run-repairs/${repairId}/diagnosis`, {
       method: "POST",
       body: JSON.stringify({ consent: context.selections, bundle_hash: context.bundle_hash }),
     }),
@@ -1743,6 +1743,13 @@ export interface RepairContext {
   provider: string;
   model: string;
   timeout_seconds: number;
+  max_total_tokens: number;
+}
+
+export interface RepairDiagnosisJob {
+  id: string;
+  status: string;
+  reason: string | null;
 }
 
 export interface RepairField {
@@ -1794,6 +1801,7 @@ export interface RunRepairDetail extends RunRepair {
   base_stale: boolean;
   editable_fields: RepairField[];
   proposal: RepairProposal | null;
+  diagnosis_job: RepairDiagnosisJob | null;
   validations: RepairValidation[];
 }
 

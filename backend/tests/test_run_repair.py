@@ -655,8 +655,74 @@ def test_scenario_03_consent_integrity_blocks_changed_bundle(monkeypatch, tamper
         payload["consent"].append("output")
     else:
         payload["bundle_hash"] = "0" * 64
-    monkeypatch.setattr("app.api.run_repairs.diagnose", lambda _: pytest.fail("stale consent dispatched"))
+    monkeypatch.setattr("app.services.repair_jobs.diagnose", lambda _: pytest.fail("stale consent dispatched"))
     assert client.post(f"{root}/diagnosis", json=payload).status_code == 409
+
+
+@patch("google.genai.Client")
+def test_scenario_03_queued_diagnosis_rechecks_consent_before_dispatch(genai, monkeypatch):
+    monkeypatch.setattr(repair_jobs, "_next_id", lambda: None)
+    monkeypatch.setattr(settings, "run_execution_mode", "worker")
+    _, run_id = _failed_run()
+    repair = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()
+    root = f"/api/run-repairs/{repair['id']}"
+    context = client.get(f"{root}/context").json()
+    queued = client.post(f"{root}/diagnosis", json={
+        "consent": context["selections"], "bundle_hash": context["bundle_hash"],
+    })
+    assert queued.status_code == 202
+    job_id = UUID(queued.json()["diagnosis_job"]["id"])
+    monkeypatch.setattr(settings, "gemini_model", "replacement-model")
+    repair_jobs.dispatch(job_id)
+    current = client.get(root).json()
+    assert current["diagnosis_job"]["status"] == "failed"
+    assert current["diagnosis_job"]["reason"] == "context_changed"
+    assert current["proposal"] is None
+    genai.assert_not_called()
+
+
+@patch("google.genai.Client")
+def test_scenario_19_expired_diagnosis_lease_fences_late_proposal(genai, monkeypatch):
+    monkeypatch.setattr(repair_jobs, "_next_id", lambda: None)
+    monkeypatch.setattr(settings, "run_execution_mode", "worker")
+    graph = valid_graph([{
+        "id": "normalize", "position": {"x": 0, "y": 0},
+        "data": {"label": "Normalize", "nodeType": "transform", "template": "urgent"},
+    }])
+    workflow = client.post("/api/workflows", json={"name": "Fenced diagnosis", "graph_json": graph}).json()
+    with SessionLocal() as db:
+        run = models.WorkflowRun(
+            workflow_version_id=UUID(workflow["draft_version"]["id"]), status="failed", input_text="standard",
+        )
+        db.add(run)
+        db.commit()
+        run_id = str(run.id)
+    root = "/api/run-repairs/" + client.post("/api/run-repairs", json={"source_run_id": run_id}).json()["id"]
+    context = client.get(f"{root}/context").json()
+    queued = client.post(f"{root}/diagnosis", json={
+        "consent": context["selections"], "bundle_hash": context["bundle_hash"],
+    })
+    assert queued.status_code == 202
+    job_id = UUID(queued.json()["diagnosis_job"]["id"])
+
+    def expired(**_):
+        with SessionLocal() as db:
+            job = db.get(models.BackgroundJob, job_id)
+            job.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+        repair_jobs.dispatch(job_id)
+        return MagicMock(text=json.dumps({
+            "hypothesis": "The template may be too broad.", "evidence_ids": ["run.status"],
+            "node_id": "normalize", "field": "template", "value": "standard",
+        }))
+
+    generate = genai.return_value.models.generate_content
+    generate.side_effect = expired
+    repair_jobs.dispatch(job_id)
+    generate.assert_called_once()
+    current = client.get(root).json()
+    assert current["diagnosis_job"]["reason"] == "diagnosis_interrupted"
+    assert current["proposal"] is None
 
 
 def test_manual_repair_rejects_hidden_runtime_changes_and_adopt_never_syncs_schedules(monkeypatch):

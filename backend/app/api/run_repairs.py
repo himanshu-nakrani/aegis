@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlalchemy.orm import Session
@@ -19,7 +18,7 @@ from app.services import repair_jobs
 from app.services.draft_graph import graph_hash
 from app.services.evaluation_fixtures import FixtureRecord, create_set
 from app.services.paired_evidence import ExactBudget
-from app.services.repair_review import context_inventory, diagnose, editable_config, review_graph
+from app.services.repair_review import context_inventory, editable_config, review_graph
 from app.services.run_repair import (
     _repair,
     add_proposal,
@@ -107,6 +106,10 @@ def get_repair(
 ):
     repair = _repair(db, user_id, repair_id)
     body = public_repair(repair)
+    job = repair_jobs.diagnosis_jobs(db, repair).order_by(
+        models.BackgroundJob.created_at.desc(), models.BackgroundJob.id.desc(),
+    ).first()
+    body["diagnosis_job"] = _diagnosis_job_out(job) if job else None
     body["validations"] = [_validation_out(db, row) for row in db.query(models.RunRepairValidation).filter_by(
         repair_id=repair.id,
     ).order_by(models.RunRepairValidation.created_at.desc(), models.RunRepairValidation.id.desc()).all()]
@@ -125,8 +128,11 @@ def get_repair(
     return body
 
 
-def _proposal_out(db, repair, base_graph, access_generation):
-    proposal = db.query(models.RunRepairProposal).filter_by(repair_id=repair.id).order_by(
+def _proposal_out(db, repair, base_graph, access_generation, proposal_id=None):
+    proposals = db.query(models.RunRepairProposal).filter_by(repair_id=repair.id)
+    if proposal_id is not None:
+        proposals = proposals.filter_by(id=proposal_id)
+    proposal = proposals.order_by(
         models.RunRepairProposal.ordinal.desc(),
     ).first()
     if proposal is None or proposal.proposed_graph_json is None:
@@ -141,6 +147,14 @@ def _proposal_out(db, repair, base_graph, access_generation):
     return {
         "id": str(proposal.id), "origin": proposal.origin, "changes": changes,
         "diagnosis": diagnosis,
+    }
+
+
+def _diagnosis_job_out(job: models.BackgroundJob) -> dict:
+    detail = (job.result_json or {}).get("detail")
+    return {
+        "id": str(job.id), "status": job.status,
+        "reason": detail.get("code") if isinstance(detail, dict) else None,
     }
 
 
@@ -170,30 +184,32 @@ def post_context(
 @router.post("/{repair_id}/diagnosis")
 def post_diagnosis(
     repair_id: UUID, payload: RepairContextBody,
+    response: Response,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
 ):
     repair = _repair(db, user_id, repair_id)
     if not payload.bundle_hash:
         raise HTTPException(409, {"code": "context_changed"})
-    bundle = record_context(db, repair, consent=payload.consent, bundle_hash=payload.bundle_hash).redacted_bundle_json
-    result = diagnose(bundle)
-    db.expire_all()
-    if context_inventory(db, repair, payload.consent)["bundle_hash"] != payload.bundle_hash:
-        raise HTTPException(409, {"code": "context_changed"})
-    base = db.get(models.WorkflowVersion, repair.base_version_id)
-    graph = deepcopy(base.graph_json)
-    node = next(node for node in graph["nodes"] if node["id"] == result.node_id)
-    node["data"][result.field] = result.value
-    add_proposal(db, repair, graph=graph, origin="assist", diagnosis={
-        "hypothesis": result.hypothesis, "evidence": [
-            entry for entry in bundle["evidence"] if entry["id"] in result.evidence_ids
-        ],
-        "knowledge_access_generation": bundle["knowledge_access_generation"],
-    })
-    body = _proposal_out(db, repair, base.graph_json, bundle["knowledge_access_generation"])
+    context = record_context(db, repair, consent=payload.consent, bundle_hash=payload.bundle_hash)
+    if repair_jobs.diagnosis_jobs(db, repair).filter(models.BackgroundJob.status.in_(("queued", "running"))).first():
+        raise HTTPException(409, {"code": "diagnosis_active"})
+    job = repair_jobs.enqueue_diagnosis(db, repair, context)
+    job_id = job.id
     db.commit()
-    return body
+    if settings.run_execution_mode == "inline":
+        repair_jobs.dispatch(job_id)
+        db.refresh(job)
+        if job.status == "failed":
+            raise HTTPException(job.result_json["status_code"], job.result_json["detail"])
+        if job.status == "completed":
+            base = db.get(models.WorkflowVersion, repair.base_version_id)
+            workflow = db.get(models.Workflow, repair.workflow_id)
+            return _proposal_out(
+                db, repair, base.graph_json, workflow.knowledge_access_generation, UUID(job.result_json["proposal_id"]),
+            )
+    response.status_code = 202
+    return {"diagnosis_job": _diagnosis_job_out(job)}
 
 
 @router.post("/{repair_id}/proposals")
@@ -304,6 +320,9 @@ def erase_repair_evidence(
     db.execute(update(workflow).where(
         workflow.id == repair.workflow_id, workflow.user_id == user_id,
     ).values(draft_revision=workflow.draft_revision))
+    repair_jobs.diagnosis_jobs(db, repair).filter(models.BackgroundJob.status.in_(("queued", "running"))).update({
+        "status": "cancelled", "lease_token": None, "lease_expires_at": None,
+    }, synchronize_session=False)
     for validation in db.query(models.RunRepairValidation).filter_by(repair_id=repair.id):
         repair_jobs.cancel(db, validation)
         db.refresh(validation)

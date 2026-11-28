@@ -76,7 +76,11 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const detail = useQuery({
     queryKey: queryKeys.runRepair(repairId),
     queryFn: () => api.getRunRepair(repairId),
-    refetchInterval: (query) => query.state.data?.validations.some((row) => active(row.status)) ? 1500 : false,
+    refetchInterval: (query) => {
+      const current = query.state.data;
+      return current && (active(current.diagnosis_job?.status ?? "") ||
+        current.validations.some((row) => active(row.status))) ? 1500 : false;
+    },
   });
   const repair = detail.data;
   const source = useQuery({
@@ -111,7 +115,8 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   if (!repair || repair.workflow_id !== id) return <p role="alert" className="p-6 text-destructive">Repair unavailable. {detail.error?.message}</p>;
   const latest = repair.validations[0];
   const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected]);
-  const busy = action.isPending || repair.base_stale || repair.state === "adopted";
+  const diagnosisPending = active(repair.diagnosis_job?.status ?? "");
+  const busy = action.isPending || diagnosisPending || repair.base_stale || repair.state === "adopted";
   const selectedField = (field: RepairField) => {
     setEdit(field);
     setValue(Array.isArray(field.value) ? field.value.join("\n") : field.value ?? "");
@@ -163,6 +168,9 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
               </ul>
             )}
             <p className="text-xs text-muted">Analyze sends only this selected evidence and bounded draft configuration to {context.data?.model ?? "Assist"}.</p>
+            {context.data && <p className="text-xs text-muted">Diagnosis limit: {context.data.max_total_tokens.toLocaleString()} tokens · {context.data.timeout_seconds}s.</p>}
+            {diagnosisPending && <p role="status" className="text-xs text-muted">Diagnosis {repair.diagnosis_job?.status}…</p>}
+            {repair.diagnosis_job?.reason && <p role="alert" className="text-xs text-destructive">Diagnosis did not complete: {repair.diagnosis_job.reason.replaceAll("_", " ")}.</p>}
             <details className="text-xs text-muted">
               <summary>Editable draft configuration sent to Assist</summary>
               {context.data?.editable_fields.map((field) => <p key={`${field.node_id}:${field.field}`} className="break-words">{field.label} · {field.field}: {field.value}</p>)}

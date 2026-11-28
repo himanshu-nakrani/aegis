@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -11,10 +12,14 @@ from sqlalchemy.orm import Session
 
 from app.db import models
 from app.db.database import SessionLocal
-from app.services.run_repair import ArmRunner, execute_graph_text, execute_validation
+from app.services.repair_review import context_inventory, diagnose
+from app.services.run_repair import ArmRunner, add_proposal, execute_graph_text, execute_validation, require_current_base
 
 JOB_TYPE = "repair_comparison"
+DIAGNOSIS_JOB_TYPE = "repair_diagnosis"
+JOB_TYPES = (JOB_TYPE, DIAGNOSIS_JOB_TYPE)
 LEASE = timedelta(seconds=60)
+DIAGNOSIS_LEASE = timedelta(seconds=120)
 logger = logging.getLogger("aegis.repair_jobs")
 
 
@@ -50,9 +55,79 @@ def enqueue(
     ))
 
 
+def enqueue_diagnosis(
+    db: Session, repair: models.RunRepair, context: models.RunRepairContext,
+) -> models.BackgroundJob:
+    job = models.BackgroundJob(
+        job_type=DIAGNOSIS_JOB_TYPE, user_id=repair.user_id, workflow_id=repair.workflow_id,
+        status="queued", payload_json={"repair_id": str(repair.id), "context_id": str(context.id)},
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
+def diagnosis_jobs(db: Session, repair: models.RunRepair):
+    return db.query(models.BackgroundJob).filter(
+        models.BackgroundJob.job_type == DIAGNOSIS_JOB_TYPE,
+        models.BackgroundJob.user_id == repair.user_id, models.BackgroundJob.workflow_id == repair.workflow_id,
+        models.BackgroundJob.payload_json["repair_id"].as_string() == str(repair.id),
+    )
+
+
+def _diagnosis_context(db: Session, job: models.BackgroundJob) -> tuple[models.RunRepair, dict]:
+    repair = db.get(models.RunRepair, UUID(job.payload_json["repair_id"]))
+    context = db.get(models.RunRepairContext, UUID(job.payload_json["context_id"]))
+    if repair is None or context is None or repair.user_id != job.user_id or context.repair_id != repair.id:
+        raise HTTPException(404, {"code": "context_unavailable"})
+    require_current_base(db, repair)
+    bundle = context_inventory(db, repair, context.consent_json["categories"])
+    if bundle["bundle_hash"] != context.consent_json["bundle_hash"]:
+        raise HTTPException(409, {"code": "context_changed"})
+    return repair, bundle
+
+
+def _run_diagnosis(db: Session, job: models.BackgroundJob, token: UUID) -> None:
+    status, outcome = "failed", {"status_code": 409, "detail": {"code": "diagnosis_interrupted"}}
+    try:
+        if job.attempt_count == 1:
+            _, bundle = _diagnosis_context(db, job)
+            db.commit()
+            result = diagnose(bundle)
+            db.expire_all()
+            repair, current_bundle = _diagnosis_context(db, job)
+            base = db.get(models.WorkflowVersion, repair.base_version_id)
+            graph = deepcopy(base.graph_json)
+            node = next(node for node in graph["nodes"] if node["id"] == result.node_id)
+            node["data"][result.field] = result.value
+            proposal = add_proposal(db, repair, graph=graph, origin="assist", diagnosis={
+                "hypothesis": result.hypothesis, "evidence": [
+                    entry for entry in current_bundle["evidence"] if entry["id"] in result.evidence_ids
+                ],
+                "knowledge_access_generation": current_bundle["knowledge_access_generation"],
+            })
+            status, outcome = "completed", {"proposal_id": str(proposal.id)}
+    except HTTPException as exc:
+        db.rollback()
+        outcome = {"status_code": exc.status_code, "detail": exc.detail}
+    now = datetime.now(timezone.utc)
+    model = models.BackgroundJob
+    fenced = db.execute(update(model).where(
+        model.id == job.id, model.status == "running", model.lease_token == token,
+        model.lease_expires_at > now,
+    ).values(
+        status=status, result_json=outcome, completed_at=now, lease_token=None, lease_expires_at=None,
+    ).execution_options(synchronize_session=False)).rowcount
+    if fenced:
+        db.commit()
+    else:
+        db.rollback()
+
+
 def _claimable(now):
     job = models.BackgroundJob
-    return and_(job.job_type == JOB_TYPE, or_(
+    return and_(job.job_type.in_(JOB_TYPES), or_(
         job.status == "queued",
         and_(job.status == "running", job.lease_expires_at <= now),
     ))
@@ -64,13 +139,18 @@ def dispatch(job_id: UUID, *, runner: ArmRunner = execute_graph_text) -> None:
     job = models.BackgroundJob
     now = datetime.now(timezone.utc)
     try:
+        job_type = db.query(job.job_type).filter(job.id == job_id).scalar()
+        lease = DIAGNOSIS_LEASE if job_type == DIAGNOSIS_JOB_TYPE else LEASE
         claimed = db.execute(update(job).where(job.id == job_id, _claimable(now)).values(
             status="running", lease_token=token, started_at=now,
-            lease_expires_at=now + LEASE, attempt_count=job.attempt_count + 1,
+            lease_expires_at=now + lease, attempt_count=job.attempt_count + 1,
         )).rowcount
         if not claimed:
             return
         db.commit()
+        if job_type == DIAGNOSIS_JOB_TYPE:
+            _run_diagnosis(db, db.get(job, job_id), token)
+            return
         validation = db.get(models.RunRepairValidation, job_id)
         last_summary = validation.summary_json
 

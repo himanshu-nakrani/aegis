@@ -393,6 +393,7 @@ def prepare_validation(
         evaluation_snapshot_id=snapshot.id,
         status="queued",
         summary_json={"publishable": False, "comparison_policy": POLICY, "cases": []},
+        created_at=datetime.now(timezone.utc),
     )
     db.add(validation)
     repair.state = "validated"
