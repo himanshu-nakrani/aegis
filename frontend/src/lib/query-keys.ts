@@ -40,7 +40,8 @@ export const queryKeys = {
   runTrace: (runId: string) => ["run-trace", runId] as const,
   runSessions: ["run-sessions"] as const,
   sessionRuns: (sessionId: string) => ["session-runs", sessionId] as const,
-  traceSearch: (queryHash: string) => ["trace-search", queryHash] as const,
+  traceSearch: (queryHash: string, offset: number) =>
+    ["trace-search", queryHash, offset] as const,
   guardrailPolicies: ["guardrail-policies"] as const,
   guardrailPolicyTemplates: ["guardrail-policy-templates"] as const,
   guardrailViolations: (filtersHash: string) =>
