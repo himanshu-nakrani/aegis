@@ -70,7 +70,8 @@ function PlaygroundInner() {
   });
 
   const prompts = promptsQuery.data ?? [];
-  const detail = promptDetailQuery.data;
+  // A failed refetch keeps the last loaded data, which must not stay usable.
+  const detail = promptDetailQuery.isError ? undefined : promptDetailQuery.data;
 
   const selectedVersion = detail?.versions.find(
     (v) => v.version === (version === "current" ? detail.current_version : Number(version))
