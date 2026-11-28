@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import time
@@ -22,6 +23,72 @@ from app.services.crypto import DecryptionError, decrypt_value, encrypt_value, e
 CredentialKind = Literal["invoke_key", "webhook_secret", "chat_token"]
 
 WEBHOOK_WINDOW_SECONDS = 300
+# Slack retries a delivery (same event_id, fresh timestamp/signature) for
+# several minutes after the original; keep event_id receipts past that.
+SLACK_EVENT_RECEIPT_SECONDS = 3600
+_SLACK_EVENT_ID_RE = re.compile(r"[A-Za-z0-9]{1,100}")
+
+
+class DuplicateEventDelivery(Exception):
+    """A verified event delivery that was already accepted (replay or Slack retry)."""
+
+
+def _slack_receipt_key(signature: str, timestamp: str, raw_body: bytes) -> tuple[str, bool]:
+    """Receipt nonce for a verified Slack delivery: ``(nonce, is_event_id)``.
+
+    Keyed on Slack's globally unique ``event_id`` when the body carries one,
+    so Slack's own retries dedupe too; otherwise on the signed
+    timestamp+signature pair. The ``:`` keeps both disjoint from Aegis HMAC
+    nonces (``[A-Za-z0-9_-]``).
+    """
+    try:
+        parsed = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError):
+        parsed = None
+    event_id = parsed.get("event_id") if isinstance(parsed, dict) else None
+    if isinstance(event_id, str) and _SLACK_EVENT_ID_RE.fullmatch(event_id):
+        return f"slack:{event_id}", True
+    digest = hashlib.sha256(f"{timestamp}:{signature}".encode()).hexdigest()
+    return f"slack-sig:{digest}", False
+
+
+def _record_slack_receipt(
+    db: Session,
+    deployment: models.WorkflowDeployment,
+    signature: str,
+    timestamp: str,
+    raw_body: bytes,
+) -> None:
+    nonce, is_event_id = _slack_receipt_key(signature, timestamp, raw_body)
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    db.query(models.DeploymentWebhookReceipt).filter(
+        models.DeploymentWebhookReceipt.deployment_id == deployment.id,
+        models.DeploymentWebhookReceipt.expires_at < now,
+    ).delete(synchronize_session=False)
+    if is_event_id:
+        # Slack's signature does not cover the URL, so a captured delivery
+        # verifies at every workflow bound to the same signing secret. Slack
+        # sends each event to one Request URL: a live receipt for this
+        # event_id at any deployment means this copy is a replay.
+        seen = db.query(models.DeploymentWebhookReceipt.deployment_id).filter(
+            models.DeploymentWebhookReceipt.nonce == nonce,
+            models.DeploymentWebhookReceipt.expires_at >= now,
+        ).first()
+        if seen is not None:
+            raise DuplicateEventDelivery(nonce)
+        ttl = SLACK_EVENT_RECEIPT_SECONDS
+    else:
+        ttl = WEBHOOK_WINDOW_SECONDS + 1
+    try:
+        with db.begin_nested():
+            db.add(models.DeploymentWebhookReceipt(
+                deployment_id=deployment.id,
+                nonce=nonce,
+                expires_at=datetime.fromtimestamp(int(timestamp) + ttl, timezone.utc),
+            ))
+            db.flush()
+    except IntegrityError:
+        raise DuplicateEventDelivery(nonce) from None
 
 
 def owner_published_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.Workflow:
@@ -231,6 +298,10 @@ def authenticate_event_webhook(
       ``POST\\n{path}\\n{deployment_id}\\n{timestamp}\\n{nonce}\\n`` with the
       webhook signing secret, plus timestamp window + nonce replay receipt
       (same scheme as invoke; version pinning is implied by the deployment).
+
+    Genuine Slack deliveries (``X-Slack-Signature``) verify against the bound
+    Slack signing secret and record an ``event_id`` receipt; a repeat raises
+    ``DuplicateEventDelivery`` so the caller can ack it without a new run.
     """
     workflow = db.query(models.Workflow).filter(models.Workflow.id == workflow_id).first()
     if not workflow:
@@ -268,6 +339,7 @@ def authenticate_event_webhook(
         from app.services.event_secrets import verify_slack_signature
 
         verify_slack_signature(db, deployment, slack_sig, slack_ts, raw_body)
+        _record_slack_receipt(db, deployment, slack_sig, slack_ts, raw_body)
         return workflow, deployment, version
     timestamp = headers.get("x-aegis-timestamp", "")
     nonce = headers.get("x-aegis-nonce", "")

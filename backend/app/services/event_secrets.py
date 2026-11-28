@@ -102,7 +102,8 @@ def verify_slack_signature(
     declared anywhere, deliveries fail closed (every Slack-events setup is
     new — pre-fix all Slack deliveries 401d). The url_verification
     handshake (no team in body) verifies signature-only; the echo creates
-    no run. The timestamp window is the replay protection.
+    no run. Replay receipts are recorded by the caller
+    (``deployments.authenticate_event_webhook``) after this verifies.
     """
     if not _SLACK_SIG_RE.fullmatch(signature or ""):
         raise HTTPException(status_code=401, detail="Invalid Slack signature")
