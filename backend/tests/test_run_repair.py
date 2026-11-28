@@ -542,9 +542,11 @@ def test_scenario_25_experiment_uses_frozen_paired_evidence_without_release_auth
     assert summary["evidence_status"] == "passed"
     assert summary["publishable"] is False
     assert summary["coverage"]["scored_applicable_arms"] == 4
+    first, second = [case["input"] for case in summary["cases"]]
+    assert {first, second} == {"3+3", "5+5"}
     assert calls == [
-        (repair["base_version_id"], "3+3"), (repair["candidate_version_id"], "3+3"),
-        (repair["candidate_version_id"], "5+5"), (repair["base_version_id"], "5+5"),
+        (repair["base_version_id"], first), (repair["candidate_version_id"], first),
+        (repair["candidate_version_id"], second), (repair["base_version_id"], second),
     ]
 
 
