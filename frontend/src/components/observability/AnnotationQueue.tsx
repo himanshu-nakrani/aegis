@@ -390,8 +390,9 @@ export function AnnotationQueue() {
       <SectionCard
         title="Review queue"
         flush
+        headerClassName="max-sm:flex-col max-sm:items-stretch"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-sm:flex-wrap">
             {/* O10: bulk-stage recent failed / low-eval runs for review */}
             {(["failed", "low_eval"] as const).map((filter) => (
               <Button
