@@ -370,6 +370,31 @@ def test_scenario_20_cancel_mid_run_and_reuse_keyed_validation(queued_repair):
     assert result["summary"]["cases"] == []
 
 
+def test_scenario_20_repair_mutation_keys_return_original_ids_and_reject_changed_payload():
+    _, run_id = _failed_run()
+    _, other_run_id = _failed_run()
+    headers = {"Idempotency-Key": str(uuid4())}
+    created = client.post("/api/run-repairs", json={"source_run_id": run_id}, headers=headers)
+    assert created.status_code == 201, created.text
+    root = "/api/run-repairs/" + created.json()["id"]
+    assert client.post("/api/run-repairs", json={"source_run_id": other_run_id}, headers=headers).status_code == 409
+    assert client.post(f"{root}/proposals", json={"graph_json": _graph("Fixed")}).status_code == 200
+    proposal = client.get(root).json()["proposal"]["id"]
+    candidate_request = {"proposal_id": proposal}
+    candidate = client.post(f"{root}/candidate", json=candidate_request, headers=headers)
+    assert candidate.status_code == 200, candidate.text
+    changed = client.post(f"{root}/candidate", json={"proposal_id": str(uuid4())}, headers=headers)
+    assert changed.json()["detail"]["code"] == "idempotency_conflict"
+    adoption_request = {"expected_draft_revision": 1, "adoption_mode": "unvalidated"}
+    adopted = client.post(f"{root}/adopt", json=adoption_request, headers=headers)
+    assert adopted.status_code == 200, adopted.text
+    assert client.post(f"{root}/adopt", json=adoption_request, headers=headers).json() == adopted.json()
+    assert client.post(f"{root}/candidate", json=candidate_request, headers=headers).json() == candidate.json()
+    assert client.post("/api/run-repairs", json={"source_run_id": run_id}, headers=headers).json() == created.json()
+    assert client.post(f"{root}/adopt", json={**adoption_request, "adoption_mode": "validated"},
+                       headers=headers).json()["detail"]["code"] == "idempotency_conflict"
+
+
 def test_scenario_23_owner_isolation_for_source_repair_and_validation_rows(monkeypatch, queued_repair):
     root, payload = queued_repair
     validation = client.post(f"{root}/validations", json=payload).json()["validation"]

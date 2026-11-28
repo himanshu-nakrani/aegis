@@ -14,7 +14,7 @@ from app.auth.deps import get_current_user_id
 from app.config import settings
 from app.db.database import get_db
 from app.db import models
-from app.services import repair_jobs
+from app.services import repair_jobs, repair_mutations
 from app.services.draft_graph import graph_hash
 from app.services.evaluation_fixtures import FixtureRecord, create_set
 from app.services.paired_evidence import ExactBudget
@@ -35,6 +35,7 @@ from app.services.run_repair import (
 
 router = APIRouter(prefix="/api/run-repairs", tags=["run-repairs"])
 fixture_router = APIRouter(prefix="/api/workflows", tags=["evaluation-fixtures"])
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
 
 
 class RepairCreate(BaseModel):
@@ -91,11 +92,20 @@ def post_repair(
     payload: RepairCreate,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
+    idempotency_key: IdempotencyKey = None,
 ):
+    receipt = repair_mutations.reserve(
+        db, owner_id=user_id, operation="create", key=idempotency_key, payload=payload.model_dump(mode="json"),
+    )
+    if receipt and receipt.result_json is not None:
+        _repair(db, user_id, UUID(receipt.result_json["id"]))
+        return receipt.result_json
     repair = open_repair(db, user_id=user_id, source_run_id=payload.source_run_id)
+    body = public_repair(repair)
+    if receipt:
+        receipt.result_json = body
     db.commit()
-    db.refresh(repair)
-    return public_repair(repair)
+    return body
 
 
 @router.get("/{repair_id}")
@@ -239,12 +249,21 @@ def post_candidate(
     payload: CandidateBody | None = None,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
+    idempotency_key: IdempotencyKey = None,
 ):
     repair = _repair(db, user_id, repair_id)
+    receipt = repair_mutations.reserve(
+        db, owner_id=user_id, operation="candidate", key=idempotency_key, repair_id=repair_id,
+        payload=payload.model_dump(mode="json") if payload else {},
+    )
+    if receipt and receipt.result_json is not None:
+        return receipt.result_json
     create_candidate(db, repair, proposal_id=payload.proposal_id if payload else None)
+    body = public_repair(repair)
+    if receipt:
+        receipt.result_json = body
     db.commit()
-    db.refresh(repair)
-    return public_repair(repair)
+    return body
 
 
 @router.post("/{repair_id}/validations")
@@ -253,7 +272,7 @@ def post_validation(
     payload: RepairValidationBody,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
-    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=128)] = None,
+    idempotency_key: IdempotencyKey = None,
 ):
     repair = _repair(db, user_id, repair_id)
     payload_hash = graph_hash(payload.model_dump(mode="json")) if idempotency_key else None
@@ -350,14 +369,23 @@ def post_adopt(
     payload: RepairAdoptBody,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
+    idempotency_key: IdempotencyKey = None,
 ):
     repair = _repair(db, user_id, repair_id)
+    receipt = repair_mutations.reserve(
+        db, owner_id=user_id, operation="adopt", key=idempotency_key,
+        payload=payload.model_dump(mode="json"), repair_id=repair_id,
+    )
+    if receipt and receipt.result_json is not None:
+        return receipt.result_json
     adopt(
         db,
         repair,
         expected_revision=payload.expected_draft_revision,
         mode=payload.adoption_mode,
     )
+    body = public_repair(repair)
+    if receipt:
+        receipt.result_json = body
     db.commit()
-    db.refresh(repair)
-    return public_repair(repair)
+    return body

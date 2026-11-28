@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from asyncio import to_thread
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
@@ -215,9 +216,9 @@ def _next_id() -> UUID | None:
 async def worker_loop() -> None:
     while True:
         try:
-            job_id = await asyncio.to_thread(_next_id)
+            job_id = await to_thread(_next_id)
             if job_id:
-                await asyncio.to_thread(dispatch, job_id)
+                await to_thread(dispatch, job_id)
                 continue
         except Exception:
             logger.exception("Repair worker tick failed")

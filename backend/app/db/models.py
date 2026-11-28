@@ -1142,6 +1142,14 @@ class RunRepair(Base):
     )
 
 
+class RunRepairMutationReceipt(Base):
+    __tablename__ = "run_repair_mutation_receipts"
+
+    scope_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+
+
 class RunRepairContext(Base):
     __tablename__ = "run_repair_contexts"
     __table_args__ = (
