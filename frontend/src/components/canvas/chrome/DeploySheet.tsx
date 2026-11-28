@@ -91,6 +91,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
   });
 
   const [tab, setTab] = React.useState<DeployTab>("curl");
+  const tabViewportRef = React.useRef<HTMLDivElement>(null);
   const [credential, setCredential] = React.useState<DeploymentCredential | null>(null);
   const [credentialError, setCredentialError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -98,6 +99,20 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
   React.useEffect(() => {
     setCredential(null);
   }, [publishedQuery.data?.published_version_id]);
+
+  React.useEffect(() => {
+    const viewport = tabViewportRef.current;
+    const activeTab = viewport?.querySelector('[role="tab"][aria-selected="true"]');
+    if (!viewport || !activeTab) return;
+
+    const { left, right } = viewport.getBoundingClientRect();
+    const active = activeTab.getBoundingClientRect();
+    if (active.left < left) {
+      viewport.scrollBy({ left: active.left - left });
+    } else if (active.right > right) {
+      viewport.scrollBy({ left: active.right - right });
+    }
+  }, [tab]);
 
   async function manageCredential(kind: DeploymentCredentialKind, revoke = false) {
     setBusy(true);
@@ -254,13 +269,15 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
         className="flex flex-1 flex-col gap-0 overflow-hidden"
       >
         <div className="px-5 pt-3">
-          <TabsList variant="line" className="w-full justify-start">
-            <TabsTrigger value="curl">cURL</TabsTrigger>
-            <TabsTrigger value="endpoint">Endpoint</TabsTrigger>
-            <TabsTrigger value="webhook">Webhook</TabsTrigger>
-            <TabsTrigger value="mcp">MCP tool</TabsTrigger>
-            <TabsTrigger value="widget">Widget</TabsTrigger>
-          </TabsList>
+          <div ref={tabViewportRef} className="scroll-thin overflow-x-auto">
+            <TabsList variant="line" className="w-full min-w-min justify-start [&>[role=tab]]:shrink-0">
+              <TabsTrigger value="curl">cURL</TabsTrigger>
+              <TabsTrigger value="endpoint">Endpoint</TabsTrigger>
+              <TabsTrigger value="webhook">Webhook</TabsTrigger>
+              <TabsTrigger value="mcp">MCP tool</TabsTrigger>
+              <TabsTrigger value="widget">Widget</TabsTrigger>
+            </TabsList>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 pb-6 pt-4">
@@ -358,7 +375,7 @@ export function DeploySheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full gap-0 p-0 sm:max-w-md"
+        className="w-full gap-0 p-0 max-sm:data-[side=right]:w-full sm:max-w-md"
         aria-describedby={undefined}
       >
         <SheetHeader className="px-5">
