@@ -270,6 +270,7 @@ def recover_stale_jobs() -> int:
     on their own after a restart.
     """
     from app.config import settings
+    from app.services.repair_jobs import JOB_TYPE
 
     window = max(60, int(getattr(settings, "run_stale_after_seconds", 900) or 900))
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=window)
@@ -277,7 +278,7 @@ def recover_stale_jobs() -> int:
     try:
         stale = (
             db.query(models.BackgroundJob)
-            .filter(models.BackgroundJob.status == "running")
+            .filter(models.BackgroundJob.status == "running", models.BackgroundJob.job_type != JOB_TYPE)
             .all()
         )
         # Compare in a naive frame on SQLite (stored datetimes are naive).
@@ -310,12 +311,14 @@ def recover_stale_jobs() -> int:
 
 def pending_job_ids() -> list:
     """Ids of ``queued`` background jobs to re-dispatch after boot."""
+    from app.services.repair_jobs import JOB_TYPE
+
     db = SessionLocal()
     try:
         return [
             row[0]
             for row in db.query(models.BackgroundJob.id)
-            .filter(models.BackgroundJob.status == "queued")
+            .filter(models.BackgroundJob.status == "queued", models.BackgroundJob.job_type != JOB_TYPE)
             .all()
         ]
     finally:

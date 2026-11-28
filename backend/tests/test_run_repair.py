@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 from app.db import models
 from app.db.database import SessionLocal
 from app.main import app
-from app.services import run_repair
+from app.services import repair_jobs, run_repair
+from app.services.draft_graph import graph_hash
 from app.services.run_repair import adopt, validate_repair
 from tests.conftest import valid_graph
 
@@ -73,6 +74,14 @@ def _candidate(workflow_id: str, run_id: str) -> str:
     ]
     assert "Fixed" not in labels
     return repair_id
+
+
+def _dataset(workflow_id: str, text: str = "3+3", expected: str = "6.0") -> dict:
+    dataset = client.post("/api/datasets", json={"workflow_id": workflow_id, "name": "Regression"}).json()
+    assert client.post(f"/api/datasets/{dataset['id']}/items", json={
+        "input_text": text, "expected_output": expected,
+    }).status_code == 201
+    return {"dataset_id": dataset["id"], "dataset_revision": 1}
 
 
 def test_validation_blocks_workflow_knowledge_until_it_can_pin_the_revision(monkeypatch):
@@ -180,14 +189,20 @@ def test_api_validation_already_satisfied_and_unvalidated_adopt_does_not_publish
 def test_injected_runner_can_pass_and_validated_adopt_stays_unpublished():
     workflow_id, run_id = _failed_run()
     repair_id = _candidate(workflow_id, run_id)
+    dataset = _dataset(workflow_id)
     db = SessionLocal()
     repair = db.get(models.RunRepair, UUID(repair_id))
 
     def runner(version, text):
+        if text == "3+3":
+            return "6.0"
         assert text == "2+2"
         return "4" if version.id == repair.candidate_version_id else "incorrect"
 
-    validation = validate_repair(db, repair, expected_output="4", runner=runner)
+    validation = validate_repair(
+        db, repair, expected_output="4", runner=runner,
+        dataset_id=UUID(dataset["dataset_id"]), dataset_revision=dataset["dataset_revision"],
+    )
     assert validation.status == "passed"
     assert validation.summary_json["base_score"] == 1.0
     assert validation.summary_json["candidate_score"] == 5.0
@@ -208,6 +223,79 @@ def test_injected_runner_can_pass_and_validated_adopt_stays_unpublished():
     workflow = db.get(models.Workflow, UUID(workflow_id))
     assert workflow.published_version_id is None
     db.close()
+
+
+def test_durable_validation_replays_frozen_dataset_and_reports_regression(monkeypatch):
+    workflow_id, run_id = _failed_run()
+    repair_id = _candidate(workflow_id, run_id)
+    dataset = _dataset(workflow_id)
+    monkeypatch.setattr(repair_jobs, "_next_id", lambda: None)
+    monkeypatch.setattr("app.api.run_repairs.settings.run_execution_mode", "worker")
+    payload = {"expected_output": "", **dataset}
+    original = client.post(f"/api/run-repairs/{repair_id}/validations", json=payload)
+    assert original.status_code == 200, original.text
+    validation = original.json()["validation"]
+    assert validation["status"] == "queued"
+    assert client.post(f"/api/datasets/{dataset['dataset_id']}/items", json={
+        "input_text": "not frozen", "expected_output": "not frozen",
+    }).status_code == 201
+    conflict = client.post(f"/api/run-repairs/{repair_id}/validations", json=payload)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "dataset_changed"
+    candidate_id = UUID(original.json()["candidate_version_id"])
+    calls = []
+
+    def runner(version, text):
+        candidate = version.id == candidate_id
+        calls.append((candidate, text))
+        if text == "2+2":
+            return "" if candidate else "mismatch"
+        assert text == "3+3"
+        return "mismatch" if candidate else "6.0"
+
+    repair_jobs.dispatch(UUID(validation["id"]), runner=runner)
+    repair_jobs.dispatch(UUID(validation["id"]), runner=lambda *_: pytest.fail("completed job dispatched again"))
+    assert calls == [(False, "2+2"), (True, "2+2"), (True, "3+3"), (False, "3+3")]
+    result = client.get(f"/api/run-repairs/{repair_id}").json()["validations"][0]
+    assert result["status"] == "regressed"
+    assert result["summary"]["regressed_cases"] == [2]
+    assert result["summary"]["delta"] == 4.0
+
+
+@pytest.mark.parametrize("message, status", [("2+2", "already_satisfied"), ("wrong", "incomplete")])
+def test_chat_fixture_matches_arguments_without_touching_credentials(monkeypatch, message, status):
+    graph = _graph("Chat")
+    node = next(node for node in graph["nodes"] if node["id"] == "n1")
+    node["data"] = {"label": "Slack", "nodeType": "integration", "integrationType": "slack"}
+    created = client.post("/api/workflows", json={"name": "Fixture repair", "graph_json": graph})
+    assert created.status_code == 200, created.text
+    workflow_id = created.json()["id"]
+    with SessionLocal() as db:
+        run = models.WorkflowRun(
+            workflow_version_id=UUID(created.json()["draft_version"]["id"]), status="failed", input_text="2+2",
+        )
+        db.add(run)
+        db.commit()
+        run_id = str(run.id)
+    repair_id = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()["id"]
+    assert client.post(f"/api/run-repairs/{repair_id}/context", json={"consent": ["input", "output"]}).status_code == 200
+    assert client.post(f"/api/run-repairs/{repair_id}/proposals", json={"graph_json": graph}).status_code == 200
+    assert client.post(f"/api/run-repairs/{repair_id}/candidate").status_code == 200
+    fixture = client.post(f"/api/workflows/{workflow_id}/evaluation-fixture-sets", json={"records": [{
+        "input_hash": graph_hash({"input": "2+2"}), "case_ordinal": 1, "ordinal": 1,
+        "node_id": "n1", "tool": "slack", "schema_version": "chat_message_v1",
+        "message": message, "response_status": 200,
+    }]})
+    assert fixture.status_code == 201, fixture.text
+    monkeypatch.setattr("app.services.node_handlers._load_credential", lambda *_: pytest.fail("live credential accessed"))
+    response = client.post(f"/api/run-repairs/{repair_id}/validations", json={
+        "expected_output": "Slack 200", "fixture_set_id": fixture.json()["id"],
+    })
+    assert response.status_code == 200, response.text
+    val = response.json()["validation"]
+    assert val["status"] == status, val
+    if status == "incomplete":
+        assert val["summary"]["reason"] == "fixture_mismatch"
 
 
 @pytest.mark.parametrize("node_data", [

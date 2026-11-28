@@ -616,6 +616,15 @@ def _make_integration_fn(
 
     async def integration(node_input: str) -> str:
         ctx = context_ref or {"input": {"text": node_input}, "steps": {}, "last_output": node_input, "memory": {}}
+        replay = ctx.get("_evaluation_fixture_replay")
+        if replay is not None:
+            from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, CHAT_SCHEMA, FixtureMismatch
+            from app.services.integrations import MAX_MESSAGE_CHARS
+
+            if kind not in CHAT_INTEGRATIONS:
+                raise FixtureMismatch()
+            message = render_template(message_template or "{{last_output}}", ctx, node_input)
+            return replay(node_id, kind, CHAT_SCHEMA, message[:MAX_MESSAGE_CHARS])
         config = await asyncio.to_thread(
             _load_credential,
             str(context_ref.get("_user_id")) if context_ref else None,

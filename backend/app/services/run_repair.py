@@ -21,23 +21,23 @@ from app.services.draft_graph import (
     authoring_version,
     graph_hash,
 )
-from app.services.eval_deterministic import evaluate_exact
+from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, FixtureMismatch, FixtureReplay, get_set
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
+from app.services.paired_evidence import POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair
 
-ArmRunner = Callable[[models.WorkflowVersion, str], str]
+ArmRunner = Callable[..., str]
 
 READ_ONLY_NODE_TYPES = frozenset({
     "trigger", "end", "note", "join", "transform", "json_parse",
     "input_schema", "set_fields", "filter", "if", "switch",
 })
-COMPARISON_POLICY = "paired_exact_v1"
 
 
 class ExecutionDeferred(Exception):
     """The default runner does not invent outputs."""
 
 
-def _blocked_nodes(graph: dict) -> list[str]:
+def _blocked_nodes(graph: dict, *, fixtures: bool = False) -> list[str]:
     blocked = []
     for node in graph.get("nodes", []):
         data = node.get("data") or {}
@@ -45,6 +45,8 @@ def _blocked_nodes(graph: dict) -> list[str]:
         if kind in READ_ONLY_NODE_TYPES:
             continue
         if kind == "tool" and data.get("toolType", "calculator") == "calculator":
+            continue
+        if fixtures and kind == "integration" and str(data.get("integrationType", "slack")).lower() in CHAT_INTEGRATIONS:
             continue
         if (
             kind == "kb_retrieve"
@@ -220,13 +222,13 @@ def _default_runner(_version: models.WorkflowVersion, _text: str) -> str:
     raise ExecutionDeferred()
 
 
-def execute_graph_text(version: models.WorkflowVersion, text: str) -> str:
+def execute_graph_text(version: models.WorkflowVersion, text: str, *, fixture: FixtureReplay | None = None) -> str:
     """Run one workflow version and return its final output.
 
     Repair validation uses this for both the base graph and the candidate.
     It does not publish, and it does not write a workflow run.
     """
-    if _blocked_nodes(version.graph_json):
+    if _blocked_nodes(version.graph_json, fixtures=fixture is not None):
         raise ExecutionDeferred()
 
     import asyncio
@@ -250,6 +252,8 @@ def execute_graph_text(version: models.WorkflowVersion, text: str) -> str:
 
     async def _run() -> str:
         context_ref = WorkflowContext.from_input(text).to_dict()
+        if fixture is not None:
+            context_ref["_evaluation_fixture_replay"] = fixture
         # Same bindings execute_run stamps before the first node. Without
         # them a workflow knowledge node reads an empty corpus.
         context_ref["_workflow_id"] = str(version.workflow_id)
@@ -290,15 +294,20 @@ def execute_graph_text(version: models.WorkflowVersion, text: str) -> str:
             return final_output
         raise ExecutionDeferred()
 
-    return asyncio.run(_run())
+    result = asyncio.run(asyncio.wait_for(_run(), timeout=20))
+    if fixture is not None:
+        fixture.require_complete()
+    return result
 
 
-def validate_repair(
+def prepare_validation(
     db: Session,
     repair: models.RunRepair,
     *,
     expected_output: str | None,
-    runner: ArmRunner | None = None,
+    dataset_id: UUID | None = None,
+    dataset_revision: int | None = None,
+    fixture_set_id: UUID | None = None,
 ) -> models.RunRepairValidation:
     if repair.candidate_version_id is None:
         raise HTTPException(status_code=409, detail="Repair has no candidate")
@@ -310,77 +319,119 @@ def validate_repair(
     candidate = db.get(models.WorkflowVersion, repair.candidate_version_id)
     if workflow is None or base is None or candidate is None or run is None:
         raise HTTPException(status_code=409, detail="Repair evidence is incomplete")
-    item_hash = graph_hash({"input": run.input_text, "expected": expected_output})
-    snapshot = models.EvaluationSnapshot(
-        user_id=repair.user_id,
-        workflow_id=workflow.id,
-        content_hash=item_hash,
-        item_count=1,
+    fixture_set = get_set(
+        db, fixture_set_id=fixture_set_id, workflow_id=workflow.id, user_id=repair.user_id,
+    ) if fixture_set_id else None
+    snapshot, _ = freeze_exact_cases(
+        db, run=run, workflow=workflow, expected_output=expected_output,
+        dataset_id=dataset_id, dataset_revision=dataset_revision, fixture_set=fixture_set,
     )
-    db.add(snapshot)
-    db.flush()
-    item = models.EvaluationSnapshotItem(
-        snapshot_id=snapshot.id,
-        ordinal=1,
-        source_run_id=run.id,
-        origin="repair_focal",
-        input_text=run.input_text,
-        expected_output=expected_output,
-        content_hash=item_hash,
-    )
-    db.add(item)
     base_manifest = _manifest(db, workflow, base)
     candidate_manifest = _manifest(db, workflow, candidate)
-    execute = runner or _default_runner
-    blocked = {
-        "base": _blocked_nodes(base_manifest.resolved_graph_json),
-        "candidate": _blocked_nodes(candidate_manifest.resolved_graph_json),
-    }
-    summary: dict = {"publishable": False, "comparison_policy": COMPARISON_POLICY}
-    status = "incomplete"
-    if any(blocked.values()):
-        summary.update(reason="unsafe_graph", blocked_nodes=blocked)
-    elif item.expected_output is None:
-        summary["reason"] = "expected_output_missing"
-    else:
-        try:
-            base_output = execute(base, item.input_text)
-            candidate_output = execute(candidate, item.input_text)
-        except ExecutionDeferred:
-            summary["reason"] = "execution_deferred"
-        except Exception:
-            summary["reason"] = "execution_failed"
-        else:
-            base_score = evaluate_exact(base_output, item.expected_output)
-            candidate_score = evaluate_exact(candidate_output, item.expected_output)
-            summary.update(
-                base_output=base_output,
-                candidate_output=candidate_output,
-                base_score=base_score["aggregate_score"],
-                candidate_score=candidate_score["aggregate_score"],
-                delta=candidate_score["aggregate_score"] - base_score["aggregate_score"],
-            )
-            if not candidate_score["passed"]:
-                status = "failed"
-                summary["reason"] = "target_not_met"
-            elif base_score["passed"]:
-                status = "already_satisfied"
-                summary["reason"] = "original_issue_not_reproduced"
-            else:
-                status = "passed"
     validation = models.RunRepairValidation(
         repair_id=repair.id,
         candidate_version_id=candidate.id,
         base_manifest_id=base_manifest.id,
         candidate_manifest_id=candidate_manifest.id,
         evaluation_snapshot_id=snapshot.id,
-        status=status,
-        summary_json=summary,
+        status="queued",
+        summary_json={"publishable": False, "comparison_policy": POLICY, "cases": []},
     )
     db.add(validation)
     repair.state = "validated"
     db.flush()
     return validation
+
+
+def execute_validation(
+    db: Session, validation: models.RunRepairValidation, *,
+    runner: ArmRunner | None = None,
+    checkpoint: Callable[[str, dict], None] | None = None,
+) -> models.RunRepairValidation:
+    snapshot = db.get(models.EvaluationSnapshot, validation.evaluation_snapshot_id)
+    items = db.query(models.EvaluationSnapshotItem).filter_by(snapshot_id=snapshot.id).order_by(
+        models.EvaluationSnapshotItem.ordinal,
+    ).all()
+    manifests = {
+        "base": db.get(models.ExecutionManifest, validation.base_manifest_id),
+        "candidate": db.get(models.ExecutionManifest, validation.candidate_manifest_id),
+    }
+    # Rehydrate only the frozen graph and execution identity for each arm.
+    versions = {
+        arm: models.WorkflowVersion(
+            id=manifest.workflow_version_id, workflow_id=manifest.workflow_id,
+            graph_json=manifest.resolved_graph_json,
+        ) for arm, manifest in manifests.items()
+    }
+    execute = runner or _default_runner
+    cases = list(validation.summary_json.get("cases", []))
+    plan = snapshot.plan_json
+    fixture_set = get_set(
+        db, fixture_set_id=UUID(plan["fixture_set_id"]), workflow_id=snapshot.workflow_id, user_id=snapshot.user_id,
+    ) if plan["fixture_set_id"] else None
+    blocked = {
+        arm: _blocked_nodes(version.graph_json, fixtures=fixture_set is not None)
+        for arm, version in versions.items()
+    }
+    _, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
+    status = "incomplete"
+    if any(blocked.values()):
+        summary.update(reason="unsafe_graph", blocked_nodes=blocked)
+    elif fixture_set and fixture_set.content_hash != plan["fixture_hash"]:
+        summary["reason"] = "fixture_changed"
+    elif any(item.expected_output is None for item in items):
+        summary["reason"] = "expected_output_missing"
+    elif validation.summary_json.get("in_flight_case") is not None:
+        summary["reason"] = "uncertain_execution"
+    else:
+        status = "running"
+        for item in items[len(cases):]:
+            if checkpoint:
+                checkpoint("running", dict(summary, in_flight_case=item.ordinal))
+            order = ["base", "candidate"] if item.ordinal % 2 else ["candidate", "base"]
+            outputs = {}
+            try:
+                for arm in order:
+                    if checkpoint:
+                        checkpoint("running", dict(summary, in_flight_case=item.ordinal, in_flight_arm=arm))
+                    if fixture_set:
+                        fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text)
+                        outputs[arm] = execute(versions[arm], item.input_text, fixture=fixture)
+                        fixture.require_complete()
+                    else:
+                        outputs[arm] = execute(versions[arm], item.input_text)
+            except FixtureMismatch:
+                status, summary["reason"] = "incomplete", "fixture_mismatch"
+                break
+            except ExecutionDeferred:
+                status, summary["reason"] = "incomplete", "execution_deferred"
+                break
+            except Exception:
+                status, summary["reason"] = "incomplete", "execution_failed"
+                break
+            cases.append(score_pair(item, outputs, order))
+            status, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
+            if checkpoint:
+                checkpoint("running", summary)
+    if checkpoint:
+        checkpoint(status, summary)
+    else:
+        validation.status = status
+        validation.summary_json = summary
+        db.flush()
+    return validation
+
+
+def validate_repair(
+    db: Session, repair: models.RunRepair, *, expected_output: str | None,
+    runner: ArmRunner | None = None, dataset_id: UUID | None = None,
+    dataset_revision: int | None = None,
+) -> models.RunRepairValidation:
+    validation = prepare_validation(
+        db, repair, expected_output=expected_output, dataset_id=dataset_id,
+        dataset_revision=dataset_revision,
+    )
+    return execute_validation(db, validation, runner=runner)
 
 
 def adopt(
@@ -404,7 +455,7 @@ def adopt(
             )
             .all()
         )
-        if not any(row.summary_json.get("comparison_policy") == COMPARISON_POLICY for row in passed):
+        if not any(row.summary_json.get("comparison_policy") == POLICY for row in passed):
             raise HTTPException(status_code=409, detail="Validated adoption requires a passing comparison")
     workflow = (
         db.query(models.Workflow)
