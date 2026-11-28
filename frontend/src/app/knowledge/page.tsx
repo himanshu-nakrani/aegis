@@ -374,7 +374,7 @@ export default function KnowledgePage() {
                   {" "}· shared across workflows
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">
                   <Button
                     type="button"
                     variant="outline"
