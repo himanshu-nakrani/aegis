@@ -134,31 +134,37 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
     },
   });
 
-  if (detail.isPending && !detail.isFetched) return <p className="p-6 text-muted">Loading repair…</p>;
+  const loading = detail.isPending && !detail.isFetched;
   if (!repair || repair.workflow_id !== id) {
     const notFound = (repair && repair.workflow_id !== id) ||
       (detail.error instanceof ApiRequestError && detail.error.status === 404);
-    const backToCanvas = (
-      <Button asChild variant="outline">
-        <Link href={`/workflows/${id}`}>← Back to canvas</Link>
-      </Button>
-    );
 
     return (
-      <div className="page-container">
-        {notFound ? (
-          <EmptyState
-            icon={Wrench}
-            title="Repair not found"
-            description="This repair may have been deleted, belong to another workflow, or be unavailable to you."
-            action={backToCanvas}
-          />
-        ) : (
-          <EmptyState
-            variant="error"
-            title="Couldn't load repair"
-            description="The repair details couldn't be loaded. Try again, or return to the workflow canvas."
-            action={
+      <div className={loading ? undefined : "page-container"}>
+        {loading && <p className="p-6 text-muted">Loading repair…</p>}
+        <div role="status">
+          {!loading && notFound && (
+            <EmptyState
+              className="pb-4 sm:pb-4"
+              icon={Wrench}
+              title="Repair not found"
+              description="This repair may have been deleted, belong to another workflow, or be unavailable to you."
+            />
+          )}
+        </div>
+        <div role="alert">
+          {!loading && !notFound && (
+            <EmptyState
+              className="pb-4 sm:pb-4"
+              variant="error"
+              title="Couldn't load repair"
+              description="The repair details couldn't be loaded. Try again, or return to the workflow canvas."
+            />
+          )}
+        </div>
+        {!loading && (
+          <div className="flex flex-col items-center justify-center gap-2 px-8 pb-8 sm:flex-row sm:flex-wrap sm:px-10 sm:pb-10">
+            {!notFound && (
               <Button
                 type="button"
                 disabled={detail.isFetching}
@@ -166,9 +172,11 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
               >
                 {detail.isFetching ? "Retrying…" : "Retry"}
               </Button>
-            }
-            secondaryAction={backToCanvas}
-          />
+            )}
+            <Button asChild variant="outline">
+              <Link href={`/workflows/${id}`}>← Back to canvas</Link>
+            </Button>
+          </div>
         )}
       </div>
     );
