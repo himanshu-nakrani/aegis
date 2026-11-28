@@ -190,7 +190,7 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main>
+      <div>
         {/* ───────────── Hero ───────────── */}
         <section className="relative border-b border-border">
           <div className="mx-auto grid max-w-[1240px] gap-12 px-5 pb-16 pt-16 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-0 lg:pb-24 lg:pt-24">
@@ -526,7 +526,7 @@ export function LandingPage() {
             </div>
           </div>
         </section>
-      </main>
+      </div>
 
       <footer className="border-t border-border">
         <div className="mx-auto flex max-w-[1240px] flex-col gap-4 px-5 py-8 text-[12.5px] text-subtle sm:flex-row sm:items-center sm:justify-between sm:px-8">
