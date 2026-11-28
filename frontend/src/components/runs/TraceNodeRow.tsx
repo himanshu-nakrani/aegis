@@ -106,11 +106,19 @@ export function TraceNodeRow({
   const running = runLive && status === "running";
 
   return (
-    /* One lane per node: rail | identity | shared-axis track | meta. Column
-       widths mirror the axis insets in TraceTimeline (--tl-left / --tl-meta). */
-    <li className="group/lane relative grid grid-cols-[1.75rem_11rem_minmax(0,1fr)_7.5rem] gap-x-3 pb-3 last:pb-0">
+    /* Compact (<lg): rail | identity | meta on row 1, full-width shared-axis
+       track on row 2, expanded payload on row 3.
+       Desktop (lg+): rail | identity | shared-axis track | meta on row 1,
+       expanded payload on row 2. Column widths mirror --tl-left / --tl-meta
+       in TraceTimeline. */
+    <li className="group/lane relative grid grid-cols-[1.75rem_minmax(0,1fr)_auto] gap-x-3 pb-3 last:pb-0 lg:grid-cols-[1.75rem_11rem_minmax(0,1fr)_7.5rem]">
       {/* Rail: status glyph + continuous connector into the next lane */}
-      <div className="relative row-span-2 flex flex-col items-center">
+      <div
+        className={cn(
+          "relative col-start-1 row-start-1 flex flex-col items-center",
+          open ? "row-span-3 lg:row-span-2" : "row-span-2"
+        )}
+      >
         {!isLast && (
           <span
             aria-hidden
@@ -133,9 +141,12 @@ export function TraceNodeRow({
       </div>
 
       {/* Identity column: label, type, status, quality/safety/cost chips */}
-      <div className="min-w-0 py-0.5">
+      <div className="col-start-2 row-start-1 min-w-0 py-0.5">
         <div className="flex items-center gap-1.5">
-          <h3 className="truncate text-sm font-medium text-foreground">
+          <h3
+            title={node.node_label}
+            className="min-w-0 truncate text-sm font-medium text-foreground"
+          >
             {node.node_label}
           </h3>
           <Badge variant={runStatusVariant(node.status)} className="shrink-0">
@@ -178,10 +189,11 @@ export function TraceNodeRow({
         </div>
       </div>
 
-      {/* Track column: the span on the shared axis, vertically centered on the
-          lane's first line so bars align across rows like a waterfall. */}
+      {/* Track column: the span on the shared axis. Below lg it sits beneath
+          identity+meta across the full track width; at lg+ it sits inline
+          between identity and meta so bars align across rows like a waterfall. */}
       <div
-        className="relative mt-[9px] h-1.5 self-start overflow-hidden rounded-full bg-surface-input"
+        className="relative col-start-2 col-end-[-1] row-start-2 mt-1.5 h-1.5 self-start overflow-hidden rounded-full bg-surface-input lg:col-start-3 lg:col-end-4 lg:row-start-1 lg:mt-[9px]"
         title={
           geometry.startOffsetMs != null
             ? `starts +${formatDurationMs(geometry.startOffsetMs)} · runs ${formatDurationMs(durationMs)}`
@@ -222,9 +234,9 @@ export function TraceNodeRow({
         </div>
       </div>
 
-      {/* Meta column: duration + expand + jump, fixed width so every lane's
-          track ends on the same right rule as the axis. */}
-      <div className="flex items-center justify-end gap-1 py-0.5">
+      {/* Meta column: duration + expand + jump. At lg+ its fixed 7.5rem width
+          keeps every lane's track ending on the same right rule as the axis. */}
+      <div className="col-start-3 row-start-1 flex items-center justify-end gap-1 self-start py-0.5 lg:col-start-4 lg:self-auto">
         <span
           className={cn(
             "shrink-0 text-right font-mono text-2xs tabular-nums",
@@ -260,7 +272,7 @@ export function TraceNodeRow({
 
       {/* Expanded payload spans the lane below the row. */}
       {open && (
-        <div className="col-start-2 col-end-[-1] mt-2 space-y-3 pb-1 text-sm text-muted">
+        <div className="col-start-2 col-end-[-1] row-start-3 mt-2 min-w-0 space-y-3 pb-1 text-sm text-muted lg:row-start-2">
           {geometry.startOffsetMs != null && geometry.startOffsetMs > 0 && (
             <p className="font-mono text-2xs tabular-nums text-subtle">
               idle {formatDurationMs(geometry.startOffsetMs)} before start
@@ -384,7 +396,7 @@ export function TraceNodeRow({
               key={call.id}
               className="group/call rounded-lg border border-border bg-surface"
             >
-              <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-mono text-xs text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <summary className="focus-ring flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 font-mono text-xs text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronRight
                   className="h-3 w-3 shrink-0 transition-transform group-open/call:rotate-90"
                   aria-hidden
