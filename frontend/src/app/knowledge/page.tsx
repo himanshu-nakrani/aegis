@@ -79,6 +79,8 @@ export default function KnowledgePage() {
     queryFn: () => api.listKnowledgeBases(),
   });
   const bases = useMemo(() => basesQuery.data ?? [], [basesQuery.data]);
+  // A failed read is not an empty list: only a successful empty response means "no libraries yet".
+  const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
 
   const documentsQuery = useQuery({
@@ -256,7 +258,7 @@ export default function KnowledgePage() {
         <div className="border-y border-border py-6">
           <LoadingState variant="inline" label="Loading libraries…" />
         </div>
-      ) : bases.length === 0 ? (
+      ) : showFirstLibrary ? (
         <section
           aria-labelledby="knowledge-empty-title"
           className="grid max-w-4xl gap-8 border-y border-border py-8 sm:grid-cols-[minmax(0,1fr)_minmax(260px,0.85fr)] sm:items-start"
@@ -295,7 +297,7 @@ export default function KnowledgePage() {
             </div>
           </form>
         </section>
-      ) : (
+      ) : bases.length > 0 ? (
         <div className="grid gap-6 lg:grid-cols-[248px_minmax(0,1fr)]">
           <aside className="min-w-0 border-b border-border pb-4 lg:border-b-0 lg:border-r lg:pr-5">
             <div className="mb-1 text-sm font-semibold text-foreground">Libraries</div>
@@ -853,7 +855,7 @@ export default function KnowledgePage() {
           </div>
           )}
         </div>
-      )}
+      ) : null}
 
       <ConfirmDialog
         open={!!deleteTarget}
