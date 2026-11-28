@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { Search } from "lucide-react";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { Input } from "@/components/ui/input";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { TableSkeleton } from "@/components/ui/loading-state";
 import { cn } from "@/lib/utils";
 import { RunColumnHeader, StreamRunRow, type RecentRun } from "./run-row";
@@ -24,11 +25,12 @@ interface RunsTableProps {
   totalRunCount: number;
   recentCount: number;
   loading?: boolean;
+  searchError?: { detail: string; onRetry: () => void };
   filter: RunFilter;
   onFilterChange: (value: RunFilter) => void;
 }
 
-export function RunsTable({ runs, search, onSearchChange, isSearchResults, totalRunCount, recentCount, loading = false, filter, onFilterChange }: RunsTableProps) {
+export function RunsTable({ runs, search, onSearchChange, isSearchResults, totalRunCount, recentCount, loading = false, searchError, filter, onFilterChange }: RunsTableProps) {
   const items = useMemo(() => {
     if (filter === "all") return runs;
     if (filter === "running") return runs.filter((run) => ["running", "pending", "queued", "awaiting_approval"].includes(run.status));
@@ -55,18 +57,24 @@ export function RunsTable({ runs, search, onSearchChange, isSearchResults, total
           <Input size="sm" value={search} onChange={(e) => onSearchChange(e.target.value)} placeholder="Search run inputs…" aria-label="Search all runs" className="pl-9" />
         </div>
       </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-surface">
-        <RunColumnHeader runs={loading ? undefined : items} />
-        {loading ? <TableSkeleton rows={6} rowHeight={ROW_HEIGHT} label="Loading runs…" /> : (
-          <VirtualList items={items} itemHeight={ROW_HEIGHT} maxHeight={480} getItemKey={(run) => run.run_id} renderItem={(run) => <StreamRunRow run={run} />} emptyState={
-            <div className="px-6 py-14 text-center">
-              <p className="text-sm font-medium text-foreground">{isSearchResults ? "No matching runs" : filter === "failed" ? "No issues in recent runs" : filter === "running" ? "No active runs" : "No runs recorded"}</p>
-              <p className="mt-2 text-xs text-muted">{isSearchResults ? "Try another search or switch the status filter." : filter === "failed" ? "Failed, blocked, and unsuccessful evaluations appear here." : filter === "running" ? "In-progress runs and pending approvals appear here." : "Run a workflow to start recording activity."}</p>
-            </div>
-          } />
-        )}
-      </div>
-      <p className="mt-3 text-xs text-subtle" aria-live="polite">{countLabel}</p>
+      {searchError ? (
+        <div role="status">
+          <InlineQueryError message="Search failed." {...searchError} />
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-border bg-surface">
+          <RunColumnHeader runs={loading ? undefined : items} />
+          {loading ? <TableSkeleton rows={6} rowHeight={ROW_HEIGHT} label="Loading runs…" /> : (
+            <VirtualList items={items} itemHeight={ROW_HEIGHT} maxHeight={480} getItemKey={(run) => run.run_id} renderItem={(run) => <StreamRunRow run={run} />} emptyState={
+              <div className="px-6 py-14 text-center">
+                <p className="text-sm font-medium text-foreground">{isSearchResults ? "No matching runs" : filter === "failed" ? "No issues in recent runs" : filter === "running" ? "No active runs" : "No runs recorded"}</p>
+                <p className="mt-2 text-xs text-muted">{isSearchResults ? "Try another search or switch the status filter." : filter === "failed" ? "Failed, blocked, and unsuccessful evaluations appear here." : filter === "running" ? "In-progress runs and pending approvals appear here." : "Run a workflow to start recording activity."}</p>
+              </div>
+            } />
+          )}
+        </div>
+      )}
+      {!loading && !searchError && <p className="mt-3 text-xs text-subtle" aria-live="polite">{countLabel}</p>}
     </section>
   );
 }

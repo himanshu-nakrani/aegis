@@ -15,7 +15,6 @@ import { Alert } from "@/components/ui/alert";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { LoadingState } from "@/components/ui/loading-state";
-import { InlineQueryError } from "@/components/ui/inline-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatusDot } from "@/components/ui/status-dot";
@@ -55,6 +54,15 @@ const AnnotationQueue = dynamic(
 );
 
 type ObservabilitySummary = Awaited<ReturnType<typeof api.getObservabilitySummary>>;
+
+type RunSearchResult =
+  | { status: "success"; runs: RecentRun[] }
+  | { status: "error"; detail: string };
+
+type RunSearchState = {
+  request: { term: string };
+  result?: RunSearchResult;
+};
 
 type RegressionAlert = {
   id: string;
@@ -342,10 +350,17 @@ export default function ObservabilityPage() {
   const [view, setView] = useState<ObservabilityView>("triage");
   const [streamFilter, setStreamFilter] = useState<RunFilter>("all");
   const [runSearch, setRunSearch] = useState("");
-  const [searchResults, setSearchResults] = useState<RecentRun[] | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const searchToken = useRef(0);
-  const [searchNonce, setSearchNonce] = useState(0);
+  const [searchState, setSearchState] = useState<RunSearchState | null>(null);
+  const searchRequest = searchState?.request;
+  const searchResult = searchState?.result;
+
+  function changeRunSearch(value: string) {
+    setRunSearch(value);
+    const term = value.trim();
+    setSearchState((current) =>
+      !term ? null : current?.request.term === term ? current : { request: { term } }
+    );
+  }
 
   // Honour an inbound ?view= so reloads, back/forward and shared links land on
   // the view the user was looking at. Read from window after mount (not
@@ -369,31 +384,24 @@ export default function ObservabilityPage() {
   }, []);
 
   useEffect(() => {
-    const q = runSearch.trim();
-    if (!q) {
-      // A cleared search invalidates any in-flight response.
-      searchToken.current += 1;
-      setSearchResults(null);
-      setSearchError(null);
-      return;
-    }
-    const token = ++searchToken.current;
+    if (!searchRequest) return;
+    const finishSearch = (result: RunSearchResult) => {
+      setSearchState((current) =>
+        current?.request === searchRequest ? { request: searchRequest, result } : current
+      );
+    };
     const timer = window.setTimeout(() => {
       api
-        .searchObservabilityRuns(q)
+        .searchObservabilityRuns(searchRequest.term)
         .then((data) => {
-          if (token !== searchToken.current) return;
-          setSearchResults(data.recent_runs as unknown as RecentRun[]);
-          setSearchError(null);
+          finishSearch({ status: "success", runs: data.recent_runs as unknown as RecentRun[] });
         })
         .catch((err: unknown) => {
-          if (token !== searchToken.current) return;
-          // Don't render a failed request as "no matches" — surface the error.
-          setSearchError(err instanceof Error ? err.message : "Search failed");
+          finishSearch({ status: "error", detail: err instanceof Error ? err.message : "Search failed" });
         });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [runSearch, searchNonce]);
+  }, [searchRequest]);
 
   const {
     data: summary,
@@ -491,11 +499,6 @@ export default function ObservabilityPage() {
     [regressionAlerts, summary?.recent_runs]
   );
 
-  const allRuns = useMemo(
-    () => searchResults ?? summary?.recent_runs ?? [],
-    [searchResults, summary?.recent_runs]
-  );
-
   if (loading) {
     return <LoadingState label="Loading observability…" />;
   }
@@ -533,6 +536,9 @@ export default function ObservabilityPage() {
 
   const hasCollectedTelemetry =
     summary.run_count > 0 || summary.recent_runs.length > 0 || summary.active_runs > 0;
+  const runs = searchResult?.status === "success"
+    ? searchResult.runs
+    : searchRequest ? [] : summary.recent_runs;
 
   const liveBadge = (
     <span role="status" title={STREAM_BADGE[streamStatus].title} className="inline-flex items-center gap-2 text-xs text-muted">
@@ -647,21 +653,21 @@ export default function ObservabilityPage() {
           </ul>
             </SectionCard>
           )}
-      {searchError && (
-        <div role="status">
-          <InlineQueryError
-            message="Search failed."
-            detail={searchError}
-            onRetry={() => {
-              setSearchError(null);
-              setSearchNonce((n) => n + 1);
-            }}
+          <RunsTable
+            runs={runs}
+            search={runSearch}
+            onSearchChange={changeRunSearch}
+            isSearchResults={searchResult?.status === "success"}
+            totalRunCount={summary.run_count}
+            recentCount={summary.recent_runs.length}
+            loading={Boolean(searchRequest && !searchResult)}
+            searchError={searchRequest && searchResult?.status === "error" ? {
+              detail: searchResult.detail,
+              onRetry: () => setSearchState({ request: { term: searchRequest.term } }),
+            } : undefined}
+            filter={streamFilter}
+            onFilterChange={setStreamFilter}
           />
-        </div>
-      )}
-
-
-          <RunsTable runs={allRuns} search={runSearch} onSearchChange={setRunSearch} isSearchResults={searchResults !== null} totalRunCount={summary.run_count} recentCount={summary.recent_runs.length} filter={streamFilter} onFilterChange={setStreamFilter} />
           <details className="group border-t border-border pt-4">
             <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
               Failure analysis<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden />
