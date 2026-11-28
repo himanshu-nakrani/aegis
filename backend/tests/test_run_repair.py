@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.db import models
 from app.db.database import SessionLocal
 from app.main import app
+from app.services import run_repair
 from app.services.run_repair import adopt, validate_repair
 from tests.conftest import valid_graph
 
@@ -74,7 +75,7 @@ def _candidate(workflow_id: str, run_id: str) -> str:
     return repair_id
 
 
-def test_validation_retrieves_workflow_knowledge_like_a_normal_run():
+def test_validation_blocks_workflow_knowledge_until_it_can_pin_the_revision(monkeypatch):
     token = "stored reference token"
     graph = valid_graph(
         [
@@ -123,24 +124,24 @@ def test_validation_retrieves_workflow_knowledge_like_a_normal_run():
         json={"graph_json": graph, "origin": "manual"},
     ).status_code == 200
     assert client.post(f"/api/run-repairs/{repair_id}/candidate").status_code == 200
+    monkeypatch.setattr("app.api.run_repairs.execute_graph_text", lambda *_: pytest.fail("unsafe graph executed"))
     validation = client.post(
         f"/api/run-repairs/{repair_id}/validations",
         json={"expected_output": token},
     )
     assert validation.status_code == 200, validation.text
     summary = validation.json()["validation"]["summary"]
-    assert summary.get("reason") != "execution_deferred"
-    assert token in summary["base_output"]
-    assert '"results": []' not in summary["base_output"]
-    assert token in summary["candidate_output"]
+    assert summary["reason"] == "unsafe_graph"
+    assert summary["blocked_nodes"] == {"base": ["kb"], "candidate": ["kb"]}
+    assert validation.json()["validation"]["status"] == "incomplete"
 
 
-def test_api_validation_is_incomplete_and_unvalidated_adopt_does_not_publish():
+def test_api_validation_already_satisfied_and_unvalidated_adopt_does_not_publish():
     workflow_id, run_id = _failed_run()
     repair_id = _candidate(workflow_id, run_id)
     validation = client.post(
         f"/api/run-repairs/{repair_id}/validations",
-        json={"expected_output": "4"},
+        json={"expected_output": "4.0"},
     )
     assert validation.status_code == 200, validation.text
     body = validation.json()["validation"]
@@ -150,25 +151,22 @@ def test_api_validation_is_incomplete_and_unvalidated_adopt_does_not_publish():
     assert summary.get("base_output")
     assert summary["base_output"] == summary["candidate_output"]
     assert summary["base_output"] != "5"
-    if body["status"] == "passed":
-        adopted = client.post(
-            f"/api/run-repairs/{repair_id}/adopt",
-            json={"expected_draft_revision": 1, "adoption_mode": "validated"},
-        )
-    else:
-        blocked = client.post(
-            f"/api/run-repairs/{repair_id}/adopt",
-            json={"expected_draft_revision": 1, "adoption_mode": "validated"},
-        )
-        assert blocked.status_code == 409
-        current = client.get(f"/api/workflows/{workflow_id}")
-        adopted = client.post(
-            f"/api/run-repairs/{repair_id}/adopt",
-            json={
-                "expected_draft_revision": current.json()["draft_revision"],
-                "adoption_mode": "unvalidated",
-            },
-        )
+    assert body["status"] == "already_satisfied"
+    assert summary["base_score"] == summary["candidate_score"] == 5.0
+    assert summary["delta"] == 0.0
+    blocked = client.post(
+        f"/api/run-repairs/{repair_id}/adopt",
+        json={"expected_draft_revision": 1, "adoption_mode": "validated"},
+    )
+    assert blocked.status_code == 409
+    current = client.get(f"/api/workflows/{workflow_id}")
+    adopted = client.post(
+        f"/api/run-repairs/{repair_id}/adopt",
+        json={
+            "expected_draft_revision": current.json()["draft_revision"],
+            "adoption_mode": "unvalidated",
+        },
+    )
     assert adopted.status_code == 200, adopted.text
     assert adopted.json()["state"] == "adopted"
     assert adopted.json()["publishable"] is False
@@ -185,11 +183,15 @@ def test_injected_runner_can_pass_and_validated_adopt_stays_unpublished():
     db = SessionLocal()
     repair = db.get(models.RunRepair, UUID(repair_id))
 
-    def runner(_version, _text):
-        return "4"
+    def runner(version, text):
+        assert text == "2+2"
+        return "4" if version.id == repair.candidate_version_id else "incorrect"
 
     validation = validate_repair(db, repair, expected_output="4", runner=runner)
     assert validation.status == "passed"
+    assert validation.summary_json["base_score"] == 1.0
+    assert validation.summary_json["candidate_score"] == 5.0
+    assert validation.summary_json["delta"] == 4.0
     assert validation.summary_json["publishable"] is False
     db.commit()
     db.close()
@@ -206,6 +208,32 @@ def test_injected_runner_can_pass_and_validated_adopt_stays_unpublished():
     workflow = db.get(models.Workflow, UUID(workflow_id))
     assert workflow.published_version_id is None
     db.close()
+
+
+@pytest.mark.parametrize("node_data", [
+    {"nodeType": "integration", "integrationType": "email"},
+    {"nodeType": "tool", "toolType": "http", "httpMethod": "GET"},
+    {"nodeType": "agent", "tools": [{"kind": "mcp"}]},
+    {"nodeType": "memory_store"},
+    {"nodeType": "sub_workflow"},
+    {"nodeType": "human_approval"},
+    {"nodeType": "code"},
+])
+def test_read_only_policy_rejects_unclassified_execution(node_data):
+    graph = _graph("Unsafe")
+    node = next(node for node in graph["nodes"] if node["id"] == "n1")
+    node["data"] = node_data
+    assert run_repair._blocked_nodes(graph) == ["n1"]
+
+
+def test_missing_expectation_is_incomplete_before_dispatch(monkeypatch):
+    workflow_id, run_id = _failed_run()
+    repair_id = _candidate(workflow_id, run_id)
+    monkeypatch.setattr("app.api.run_repairs.execute_graph_text", lambda *_: pytest.fail("unapproved case executed"))
+    response = client.post(f"/api/run-repairs/{repair_id}/validations", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["validation"]["status"] == "incomplete"
+    assert response.json()["validation"]["summary"]["reason"] == "expected_output_missing"
 
 
 def test_stale_session_cannot_adopt_over_another_adoption():

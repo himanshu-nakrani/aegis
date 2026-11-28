@@ -21,13 +21,39 @@ from app.services.draft_graph import (
     authoring_version,
     graph_hash,
 )
+from app.services.eval_deterministic import evaluate_exact
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
 
 ArmRunner = Callable[[models.WorkflowVersion, str], str]
 
+READ_ONLY_NODE_TYPES = frozenset({
+    "trigger", "end", "note", "join", "transform", "json_parse",
+    "input_schema", "set_fields", "filter", "if", "switch",
+})
+COMPARISON_POLICY = "paired_exact_v1"
+
 
 class ExecutionDeferred(Exception):
     """The default runner does not invent outputs."""
+
+
+def _blocked_nodes(graph: dict) -> list[str]:
+    blocked = []
+    for node in graph.get("nodes", []):
+        data = node.get("data") or {}
+        kind = data.get("nodeType")
+        if kind in READ_ONLY_NODE_TYPES:
+            continue
+        if kind == "tool" and data.get("toolType", "calculator") == "calculator":
+            continue
+        if (
+            kind == "kb_retrieve"
+            and data.get("kbSource", "inline") == "inline"
+            and data.get("kbMethod", "bm25") in {"bm25", "keyword"}
+        ):
+            continue
+        blocked.append(node["id"])
+    return blocked
 
 
 def _owned_run(db: Session, user_id: UUID, run_id: UUID) -> models.WorkflowRun:
@@ -200,6 +226,9 @@ def execute_graph_text(version: models.WorkflowVersion, text: str) -> str:
     Repair validation uses this for both the base graph and the candidate.
     It does not publish, and it does not write a workflow run.
     """
+    if _blocked_nodes(version.graph_json):
+        raise ExecutionDeferred()
+
     import asyncio
 
     from google.adk.runners import Runner
@@ -242,7 +271,7 @@ def execute_graph_text(version: models.WorkflowVersion, text: str) -> str:
             new_message=types.Content(parts=[types.Part(text=text)]),
         ):
             output = getattr(event, "output", None) or getattr(event, "content", None)
-            if not output:
+            if output is None:
                 continue
             node_path = getattr(getattr(event, "node_info", None), "path", None)
             node_id = _resolve_node_id(
@@ -250,18 +279,16 @@ def execute_graph_text(version: models.WorkflowVersion, text: str) -> str:
             )
             rendered: str | None = None
             if hasattr(output, "parts"):
-                parts = [getattr(part, "text", "") for part in output.parts if getattr(part, "text", None)]
+                parts = [part.text for part in output.parts if getattr(part, "text", None) is not None]
                 if parts:
                     rendered = "\n".join(parts)
             elif isinstance(output, str):
                 rendered = output
-            if rendered and node_id:
+            if rendered is not None and node_id and metadata[node_id]["type"] == "end":
                 final_output = rendered
-            elif rendered and final_output is None:
-                final_output = rendered
-        if final_output:
+        if final_output is not None:
             return final_output
-        return context_ref.get("last_output") or text
+        raise ExecutionDeferred()
 
     return asyncio.run(_run())
 
@@ -292,38 +319,55 @@ def validate_repair(
     )
     db.add(snapshot)
     db.flush()
-    db.add(
-        models.EvaluationSnapshotItem(
-            snapshot_id=snapshot.id,
-            ordinal=1,
-            source_run_id=run.id,
-            origin="repair_focal",
-            input_text=run.input_text,
-            expected_output=expected_output,
-            content_hash=item_hash,
-        )
+    item = models.EvaluationSnapshotItem(
+        snapshot_id=snapshot.id,
+        ordinal=1,
+        source_run_id=run.id,
+        origin="repair_focal",
+        input_text=run.input_text,
+        expected_output=expected_output,
+        content_hash=item_hash,
     )
+    db.add(item)
     base_manifest = _manifest(db, workflow, base)
     candidate_manifest = _manifest(db, workflow, candidate)
     execute = runner or _default_runner
-    summary: dict = {"publishable": False}
-    try:
-        base_output = execute(base, run.input_text)
-        candidate_output = execute(candidate, run.input_text)
-    except ExecutionDeferred:
-        status = "incomplete"
-        summary["reason"] = "execution_deferred"
+    blocked = {
+        "base": _blocked_nodes(base_manifest.resolved_graph_json),
+        "candidate": _blocked_nodes(candidate_manifest.resolved_graph_json),
+    }
+    summary: dict = {"publishable": False, "comparison_policy": COMPARISON_POLICY}
+    status = "incomplete"
+    if any(blocked.values()):
+        summary.update(reason="unsafe_graph", blocked_nodes=blocked)
+    elif item.expected_output is None:
+        summary["reason"] = "expected_output_missing"
     else:
-        summary["base_output"] = base_output
-        summary["candidate_output"] = candidate_output
-        if expected_output is None:
-            status = "incomplete"
-            summary["reason"] = "expected_output_missing"
-        elif candidate_output == expected_output:
-            status = "passed"
+        try:
+            base_output = execute(base, item.input_text)
+            candidate_output = execute(candidate, item.input_text)
+        except ExecutionDeferred:
+            summary["reason"] = "execution_deferred"
+        except Exception:
+            summary["reason"] = "execution_failed"
         else:
-            status = "failed"
-    summary["publishable"] = False
+            base_score = evaluate_exact(base_output, item.expected_output)
+            candidate_score = evaluate_exact(candidate_output, item.expected_output)
+            summary.update(
+                base_output=base_output,
+                candidate_output=candidate_output,
+                base_score=base_score["aggregate_score"],
+                candidate_score=candidate_score["aggregate_score"],
+                delta=candidate_score["aggregate_score"] - base_score["aggregate_score"],
+            )
+            if not candidate_score["passed"]:
+                status = "failed"
+                summary["reason"] = "target_not_met"
+            elif base_score["passed"]:
+                status = "already_satisfied"
+                summary["reason"] = "original_issue_not_reproduced"
+            else:
+                status = "passed"
     validation = models.RunRepairValidation(
         repair_id=repair.id,
         candidate_version_id=candidate.id,
@@ -358,9 +402,9 @@ def adopt(
                 models.RunRepairValidation.candidate_version_id == repair.candidate_version_id,
                 models.RunRepairValidation.status == "passed",
             )
-            .first()
+            .all()
         )
-        if passed is None:
+        if not any(row.summary_json.get("comparison_policy") == COMPARISON_POLICY for row in passed):
             raise HTTPException(status_code=409, detail="Validated adoption requires a passing comparison")
     workflow = (
         db.query(models.Workflow)
