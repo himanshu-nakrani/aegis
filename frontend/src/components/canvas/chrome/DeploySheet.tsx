@@ -73,6 +73,70 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
   return <p className="text-micro mb-1.5 text-subtle">{children}</p>;
 }
 
+function DeployTabList({ tab }: { tab: DeployTab }) {
+  const viewportRef = React.useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = React.useState({ left: false, right: false });
+
+  const updateClippedEdges = React.useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const left = viewport.scrollLeft > 1;
+    const right = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft > 1;
+    setClipped((previous) =>
+      previous.left === left && previous.right === right ? previous : { left, right }
+    );
+  }, []);
+
+  React.useEffect(() => {
+    const viewport = viewportRef.current;
+    const list = viewport?.firstElementChild;
+    if (!viewport || !list) return;
+
+    const observer = new ResizeObserver(updateClippedEdges);
+    observer.observe(viewport);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [updateClippedEdges]);
+
+  React.useEffect(() => {
+    const viewport = viewportRef.current;
+    const activeTab = viewport?.querySelector('[role="tab"][aria-selected="true"]');
+    if (!viewport || !activeTab) return;
+
+    const { left, right } = viewport.getBoundingClientRect();
+    const active = activeTab.getBoundingClientRect();
+    if (active.left < left) {
+      viewport.scrollBy({ left: active.left - left });
+    } else if (active.right > right) {
+      viewport.scrollBy({ left: active.right - right });
+    }
+  }, [tab]);
+
+  const maskImage = clipped.left || clipped.right
+    ? `linear-gradient(to right, ${clipped.left ? "transparent" : "black"}, black 16px, black calc(100% - 16px), ${clipped.right ? "transparent" : "black"})`
+    : undefined;
+
+  return (
+    <div className="px-5 pt-3">
+      <div
+        ref={viewportRef}
+        onScroll={updateClippedEdges}
+        className="scroll-thin overflow-x-auto"
+        style={{ maskImage, WebkitMaskImage: maskImage }}
+      >
+        <TabsList variant="line" className="w-full min-w-min justify-start [&>[role=tab]]:shrink-0">
+          <TabsTrigger value="curl">cURL</TabsTrigger>
+          <TabsTrigger value="endpoint">Endpoint</TabsTrigger>
+          <TabsTrigger value="webhook">Webhook</TabsTrigger>
+          <TabsTrigger value="mcp">MCP tool</TabsTrigger>
+          <TabsTrigger value="widget">Widget</TabsTrigger>
+        </TabsList>
+      </div>
+    </div>
+  );
+}
+
 function DeploySheetBody({ workflowId }: { workflowId: string }) {
   const publishedQuery = useQuery({
     queryKey: [...queryKeys.deployDescriptor(workflowId), "published"],
@@ -222,8 +286,8 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
                 ? descriptor.webhook_secret_active
                 : descriptor.chat_token_active;
           return (
-            <div key={kind} className="flex flex-wrap items-center gap-2">
-              <span className="mr-auto text-xs text-foreground">
+            <div key={kind} className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-xs text-foreground">
                 {kind === "invoke_key"
                   ? "Scoped invoke key"
                   : kind === "webhook_secret"
@@ -253,15 +317,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
         onValueChange={(v) => setTab(v as DeployTab)}
         className="flex flex-1 flex-col gap-0 overflow-hidden"
       >
-        <div className="px-5 pt-3">
-          <TabsList variant="line" className="w-full justify-start">
-            <TabsTrigger value="curl">cURL</TabsTrigger>
-            <TabsTrigger value="endpoint">Endpoint</TabsTrigger>
-            <TabsTrigger value="webhook">Webhook</TabsTrigger>
-            <TabsTrigger value="mcp">MCP tool</TabsTrigger>
-            <TabsTrigger value="widget">Widget</TabsTrigger>
-          </TabsList>
-        </div>
+        <DeployTabList tab={tab} />
 
         <div className="flex-1 overflow-y-auto px-5 pb-6 pt-4">
           <TabsContent value="curl" className="space-y-1.5">
@@ -358,7 +414,7 @@ export function DeploySheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full gap-0 p-0 sm:max-w-md"
+        className="w-full gap-0 p-0 max-sm:data-[side=right]:w-full sm:max-w-md"
         aria-describedby={undefined}
       >
         <SheetHeader className="px-5">
