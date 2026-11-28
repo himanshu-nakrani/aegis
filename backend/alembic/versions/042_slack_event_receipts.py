@@ -3,8 +3,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "041_slack_event_receipts"
-down_revision = "040_repair_mutation_receipts"
+revision = "042_slack_event_receipts"
+down_revision = "041_run_session_origin"
 branch_labels = None
 depends_on = None
 
