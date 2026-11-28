@@ -139,7 +139,7 @@ export function TraceSearch() {
   const [applied, setApplied] = useState<DraftFilters | null>(null);
   const [offset, setOffset] = useState(0);
 
-  const { data: workflows = [] } = useQuery({
+  const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
   });
@@ -197,13 +197,20 @@ export function TraceSearch() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All workflows</SelectItem>
-            {workflows.map((wf) => (
+            {(workflowsQuery.data ?? []).map((wf) => (
               <SelectItem key={wf.id} value={wf.id}>
                 {wf.name}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {workflowsQuery.isError && (
+          <InlineQueryError
+            message="Workflows could not be loaded."
+            detail={workflowsQuery.error.message}
+            onRetry={() => void workflowsQuery.refetch()}
+          />
+        )}
 
         <Select value={draft.source} onValueChange={(v) => set({ source: v })}>
           <SelectTrigger size="sm" className="w-32" aria-label="Record type">
