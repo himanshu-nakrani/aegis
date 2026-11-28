@@ -321,7 +321,8 @@ export function RunDetailView({ runId }: { runId: string }) {
     return <RunDetailSkeleton />;
   }
 
-  if (loadError) {
+  const isNotFound = loadError instanceof ApiRequestError && loadError.status === 404;
+  if (loadError && !isNotFound) {
     return (
       <div className="page-container">
         <ApiConnectionState
