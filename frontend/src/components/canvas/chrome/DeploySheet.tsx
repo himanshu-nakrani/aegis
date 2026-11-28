@@ -123,7 +123,7 @@ function DeployTabList({ tab }: { tab: DeployTab }) {
         ref={viewportRef}
         onScroll={updateClippedEdges}
         className="scroll-thin overflow-x-auto"
-        style={{ maskImage }}
+        style={{ maskImage, WebkitMaskImage: maskImage }}
       >
         <TabsList variant="line" className="w-full min-w-min justify-start [&>[role=tab]]:shrink-0">
           <TabsTrigger value="curl">cURL</TabsTrigger>
