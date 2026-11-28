@@ -21,7 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { api, type PlaygroundModelTarget, type PlaygroundRunResponse } from "@/lib/api";
+import { api, ApiRequestError, type PlaygroundModelTarget, type PlaygroundRunResponse } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { LLM_PROVIDERS, getProvider } from "@/lib/llm-providers";
 
@@ -72,11 +72,18 @@ function PlaygroundInner() {
   const prompts = promptsQuery.data ?? [];
   const detail = promptDetailQuery.data;
 
-  const activeTemplate = promptId
-    ? (version === "current"
-        ? detail?.versions.find((v) => v.version === detail.current_version)?.template
-        : detail?.versions.find((v) => v.version === Number(version))?.template) ?? ""
-    : template;
+  const selectedVersion = detail?.versions.find(
+    (v) => v.version === (version === "current" ? detail.current_version : Number(version))
+  );
+  const activeTemplate = promptId ? selectedVersion?.template ?? "" : template;
+  const promptMissing =
+    promptDetailQuery.error instanceof ApiRequestError && promptDetailQuery.error.status === 404;
+  const templateReady = promptId ? selectedVersion !== undefined : template.trim() !== "";
+
+  const selectPromptSource = (value: string) => {
+    setPromptId(value === "inline" ? "" : value);
+    setVersion("current");
+  };
 
   // Seed variable fields when the template's variable set changes.
   const variableNames = extractVariables(activeTemplate).filter(
@@ -157,14 +164,11 @@ function PlaygroundInner() {
                 <div className="space-y-2">
                   <Label htmlFor="playground-prompt-source">Prompt source</Label>
                   <Select
-                    value={promptId || "inline"}
-                    onValueChange={(value) => {
-                      setPromptId(value === "inline" ? "" : value);
-                      setVersion("current");
-                    }}
+                    value={promptMissing ? "" : promptId || "inline"}
+                    onValueChange={selectPromptSource}
                   >
                     <SelectTrigger id="playground-prompt-source" className="w-full">
-                      <SelectValue placeholder="Inline template" />
+                      <SelectValue placeholder={promptMissing ? "Choose a prompt" : "Inline template"} />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="inline">Inline template</SelectItem>
@@ -180,7 +184,7 @@ function PlaygroundInner() {
                 {promptId && (
                   <div className="space-y-2">
                     <Label htmlFor="playground-prompt-version">Version</Label>
-                    <Select value={version} onValueChange={setVersion}>
+                    <Select value={version} onValueChange={setVersion} disabled={!detail}>
                       <SelectTrigger id="playground-prompt-version" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
@@ -197,13 +201,35 @@ function PlaygroundInner() {
                 )}
               </div>
 
-              {promptId ? (
+              {promptMissing ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-3 rounded-md border border-destructive/25 bg-destructive/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">Prompt not found</p>
+                    <p className="text-xs leading-5 text-muted">
+                      It may have been deleted. Choose another saved prompt, or write an inline
+                      template.
+                    </p>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => selectPromptSource("inline")}>
+                    Use inline template
+                  </Button>
+                </div>
+              ) : promptDetailQuery.isError ? (
+                <InlineQueryError
+                  message="Couldn't load the selected prompt"
+                  detail={promptDetailQuery.error.message}
+                  onRetry={() => void promptDetailQuery.refetch()}
+                />
+              ) : promptId ? (
                 <details className="border-t border-border pt-3">
                   <summary className="focus-ring cursor-pointer py-2 text-sm font-medium text-foreground">
                     Selected template
                   </summary>
                   <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words border-l-2 border-border pl-4 text-sm leading-6 text-muted">
-                    {activeTemplate || "Loading template…"}
+                    {promptDetailQuery.isPending ? "Loading template…" : activeTemplate}
                   </pre>
                 </details>
               ) : (
@@ -384,7 +410,7 @@ function PlaygroundInner() {
                 // blank rows must not reach a 400.
                 disabled={
                   running ||
-                  (!promptId && !template.trim()) ||
+                  !templateReady ||
                   models.filter((model) => model.model.trim()).length === 0
                 }
               >
