@@ -6,7 +6,7 @@ comparison still leaves publication to the quality-gated release path.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 from uuid import UUID, uuid4
 
@@ -24,7 +24,8 @@ from app.services.draft_graph import (
 )
 from app.services.evaluation_fixtures import CHAT_INTEGRATIONS, FixtureMismatch, FixtureReplay, get_set
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
-from app.services.paired_evidence import POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair
+from app.services.knowledge_revisions import KnowledgeAccessDenied, assert_revision_allowed
+from app.services.paired_evidence import ExactBudget, POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair
 from app.services.repair_review import context_inventory, review_graph
 
 ArmRunner = Callable[..., str]
@@ -95,6 +96,9 @@ def require_current_base(db: Session, repair: models.RunRepair) -> None:
     ).values(draft_revision=workflow.draft_revision)).rowcount
     if matched != 1:
         raise HTTPException(409, {"code": "base_changed", "message": "The saved draft changed. Open a new repair."})
+    db.refresh(repair)
+    if repair.state == "evidence_erased":
+        raise HTTPException(409, {"code": "evidence_erased"})
 
 
 def open_repair(db: Session, *, user_id: UUID, source_run_id: UUID) -> models.RunRepair:
@@ -128,6 +132,7 @@ def record_context(
     require_current_base(db, repair)
     if not bundle_hash and not {"input", "output"}.issubset(consent):
         raise HTTPException(status_code=422, detail="Consent must include input and output")
+    db.expire_all()
     bundle = context_inventory(db, repair, consent) if bundle_hash else {}
     if bundle_hash and bundle_hash != bundle["bundle_hash"]:
         raise HTTPException(409, {"code": "context_changed"})
@@ -243,7 +248,27 @@ def _default_runner(_version: models.WorkflowVersion, _text: str) -> str:
     raise ExecutionDeferred()
 
 
-def execute_graph_text(version: models.WorkflowVersion, text: str, *, fixture: FixtureReplay | None = None) -> str:
+def assert_manifest_sources_allowed(db: Session, *manifests: models.ExecutionManifest) -> None:
+    for workflow_id, revision_id in {(m.workflow_id, m.knowledge_revision_id) for m in manifests if m is not None}:
+        if revision_id is not None:
+            assert_revision_allowed(db, revision_id=revision_id, workflow_id=workflow_id)
+
+
+def validation_sources_allowed(db: Session, validation: models.RunRepairValidation) -> bool:
+    try:
+        assert_manifest_sources_allowed(
+            db, db.get(models.ExecutionManifest, validation.base_manifest_id),
+            db.get(models.ExecutionManifest, validation.candidate_manifest_id),
+        )
+    except KnowledgeAccessDenied:
+        return False
+    return True
+
+
+def execute_graph_text(
+    version: models.WorkflowVersion, text: str, *,
+    fixture: FixtureReplay | None = None, timeout_seconds: float = 20,
+) -> str:
     """Run one workflow version and return its final output.
 
     Repair validation uses this for both the base graph and the candidate.
@@ -315,7 +340,7 @@ def execute_graph_text(version: models.WorkflowVersion, text: str, *, fixture: F
             return final_output
         raise ExecutionDeferred()
 
-    result = asyncio.run(asyncio.wait_for(_run(), timeout=20))
+    result = asyncio.run(asyncio.wait_for(_run(), timeout=min(timeout_seconds, 20)))
     if fixture is not None:
         fixture.require_complete()
     return result
@@ -329,6 +354,7 @@ def prepare_validation(
     dataset_id: UUID | None = None,
     dataset_revision: int | None = None,
     fixture_set_id: UUID | None = None,
+    budget: ExactBudget | None = None,
 ) -> models.RunRepairValidation:
     require_current_base(db, repair)
     if repair.candidate_version_id is None:
@@ -349,9 +375,13 @@ def prepare_validation(
     fixture_set = get_set(
         db, fixture_set_id=fixture_set_id, workflow_id=workflow.id, user_id=repair.user_id,
     ) if fixture_set_id else None
+    if budget is not None and budget.max_total_cost_usd is not None and any(
+        _blocked_nodes(version.graph_json, fixtures=fixture_set is not None) for version in (base, candidate)
+    ):
+        raise HTTPException(422, {"code": "cost_estimate_unavailable"})
     snapshot, _ = freeze_exact_cases(
         db, run=run, workflow=workflow, expected_output=expected_output,
-        dataset_id=dataset_id, dataset_revision=dataset_revision, fixture_set=fixture_set,
+        dataset_id=dataset_id, dataset_revision=dataset_revision, fixture_set=fixture_set, budget=budget,
     )
     base_manifest = _manifest(db, workflow, base)
     candidate_manifest = _manifest(db, workflow, candidate)
@@ -393,6 +423,18 @@ def execute_validation(
     execute = runner or _default_runner
     cases = list(validation.summary_json.get("cases", []))
     plan = snapshot.plan_json
+    budget = ExactBudget.model_validate(plan.get("budget", {}))
+    created_at = validation.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    deadline = created_at + timedelta(seconds=budget.timeout_seconds)
+
+    def remaining_seconds() -> float:
+        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if remaining <= 0:
+            raise TimeoutError()
+        return remaining
+
     fixture_set = get_set(
         db, fixture_set_id=UUID(plan["fixture_set_id"]), workflow_id=snapshot.workflow_id, user_id=snapshot.user_id,
     ) if plan["fixture_set_id"] else None
@@ -402,7 +444,9 @@ def execute_validation(
     }
     _, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
     status = "incomplete"
-    if any(blocked.values()):
+    if not validation_sources_allowed(db, validation):
+        summary = {"reason": "source_revoked", "content_unavailable": True}
+    elif any(blocked.values()):
         summary.update(reason="unsafe_graph", blocked_nodes=blocked)
     elif fixture_set and fixture_set.content_hash != plan["fixture_hash"]:
         summary["reason"] = "fixture_changed"
@@ -421,12 +465,23 @@ def execute_validation(
                 for arm in order:
                     if checkpoint:
                         checkpoint("running", dict(summary, in_flight_case=item.ordinal, in_flight_arm=arm))
+                    assert_manifest_sources_allowed(db, *manifests.values())
+                    remaining = remaining_seconds()
+                    options = {"timeout_seconds": remaining} if execute is execute_graph_text else {}
                     if fixture_set:
                         fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text)
-                        outputs[arm] = execute(versions[arm], item.input_text, fixture=fixture)
+                        outputs[arm] = execute(versions[arm], item.input_text, fixture=fixture, **options)
                         fixture.require_complete()
                     else:
-                        outputs[arm] = execute(versions[arm], item.input_text)
+                        outputs[arm] = execute(versions[arm], item.input_text, **options)
+                    remaining_seconds()
+                    assert_manifest_sources_allowed(db, *manifests.values())
+            except KnowledgeAccessDenied:
+                status, summary = "incomplete", {"reason": "source_revoked", "content_unavailable": True}
+                break
+            except TimeoutError:
+                status, summary["reason"] = "incomplete", "timeout"
+                break
             except FixtureMismatch:
                 status, summary["reason"] = "incomplete", "fixture_mismatch"
                 break
@@ -440,6 +495,8 @@ def execute_validation(
             status, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
             if checkpoint:
                 checkpoint("running", summary)
+    if not any(blocked.values()):
+        summary["budget"] = {**budget.model_dump(), "consumed_tokens": 0, "consumed_cost_usd": 0}
     if checkpoint:
         checkpoint(status, summary)
     else:
@@ -490,7 +547,10 @@ def adopt(
             )
             .all()
         )
-        if not any(row.summary_json.get("comparison_policy") == POLICY for row in passed):
+        if not any(
+            row.summary_json.get("comparison_policy") == POLICY and validation_sources_allowed(db, row)
+            for row in passed
+        ):
             raise HTTPException(status_code=409, detail="Validated adoption requires a passing comparison")
     workflow = (
         db.query(models.Workflow)

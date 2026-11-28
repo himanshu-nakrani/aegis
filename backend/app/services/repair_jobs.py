@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from sqlalchemy import and_, or_, update
 from sqlalchemy.orm import Session
 
@@ -13,7 +14,7 @@ from app.db.database import SessionLocal
 from app.services.run_repair import ArmRunner, execute_graph_text, execute_validation
 
 JOB_TYPE = "repair_comparison"
-LEASE = timedelta(seconds=90)
+LEASE = timedelta(seconds=60)
 logger = logging.getLogger("aegis.repair_jobs")
 
 
@@ -21,10 +22,31 @@ class LeaseLost(Exception):
     pass
 
 
-def enqueue(db: Session, repair: models.RunRepair, validation: models.RunRepairValidation) -> None:
+def find_retry(
+    db: Session, repair: models.RunRepair, key: str, payload_hash: str,
+) -> models.RunRepairValidation | None:
+    model = models.Workflow
+    db.execute(update(model).where(
+        model.id == repair.workflow_id, model.user_id == repair.user_id,
+    ).values(draft_revision=model.draft_revision))
+    validation, job = models.RunRepairValidation, models.BackgroundJob
+    row = db.query(validation, job.payload_hash).join(job, job.id == validation.id).filter(
+        validation.repair_id == repair.id, job.job_type == JOB_TYPE, job.idempotency_key == key,
+    ).one_or_none()
+    if row is None:
+        return None
+    if row.payload_hash != payload_hash:
+        raise HTTPException(409, {"code": "idempotency_conflict"})
+    return row[0]
+
+
+def enqueue(
+    db: Session, repair: models.RunRepair, validation: models.RunRepairValidation,
+    *, key: str | None = None, payload_hash: str | None = None,
+) -> None:
     db.add(models.BackgroundJob(
         id=validation.id, job_type=JOB_TYPE, user_id=repair.user_id, workflow_id=repair.workflow_id,
-        status="queued",
+        status="queued", idempotency_key=key, payload_hash=payload_hash,
     ))
 
 
@@ -50,8 +72,10 @@ def dispatch(job_id: UUID, *, runner: ArmRunner = execute_graph_text) -> None:
             return
         db.commit()
         validation = db.get(models.RunRepairValidation, job_id)
+        last_summary = validation.summary_json
 
         def checkpoint(status: str, summary: dict) -> None:
+            nonlocal last_summary
             now = datetime.now(timezone.utc)
             values = (
                 {"heartbeat_at": now, "lease_expires_at": now + LEASE}
@@ -69,6 +93,7 @@ def dispatch(job_id: UUID, *, runner: ArmRunner = execute_graph_text) -> None:
                 models.RunRepairValidation.id == job_id,
             ).values(status=status, summary_json=summary))
             db.commit()
+            last_summary = summary
 
         try:
             execute_validation(db, validation, runner=runner, checkpoint=checkpoint)
@@ -78,7 +103,7 @@ def dispatch(job_id: UUID, *, runner: ArmRunner = execute_graph_text) -> None:
             db.rollback()
             logger.exception("Repair comparison failed", extra={"job_id": str(job_id)})
             try:
-                checkpoint("incomplete", dict(validation.summary_json, reason="worker_failure"))
+                checkpoint("incomplete", dict(last_summary, reason="worker_failure"))
             except LeaseLost:
                 return
     finally:

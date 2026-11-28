@@ -4,6 +4,7 @@ from copy import deepcopy
 from uuid import UUID
 
 from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -16,10 +17,19 @@ MAX_CASES = 100
 MAX_CASE_CHARS = 32_000
 
 
+class ExactBudget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    timeout_seconds: int = Field(900, strict=True, ge=1, le=900)
+    max_total_tokens: int = Field(0, strict=True, ge=0, le=100_000)
+    max_total_cost_usd: float | None = Field(None, strict=True, ge=0, le=5, allow_inf_nan=False)
+
+
 def freeze_exact_cases(
     db: Session, *, run: models.WorkflowRun, workflow: models.Workflow,
     expected_output: str | None, dataset_id: UUID | None, dataset_revision: int | None,
     fixture_set: models.EvaluationFixtureSet | None = None,
+    budget: ExactBudget | None = None,
 ) -> tuple[models.EvaluationSnapshot, list[models.EvaluationSnapshotItem]]:
     focal = {"input": run.input_text, "expected": expected_output}
     cases = [(run.id, "repair_focal", focal, {"expectation_origin": "human" if expected_output is not None else None})]
@@ -63,6 +73,7 @@ def freeze_exact_cases(
         "execution_safety": "fixtures" if fixture_set else "read_only",
         "fixture_set_id": str(fixture_set.id) if fixture_set else None,
         "fixture_hash": fixture_set.content_hash if fixture_set else None,
+        "budget": (budget or ExactBudget()).model_dump(),
     }
     snapshot = models.EvaluationSnapshot(
         user_id=workflow.user_id, workflow_id=workflow.id,

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.auth.deps import get_current_user_id
@@ -14,7 +16,9 @@ from app.config import settings
 from app.db.database import get_db
 from app.db import models
 from app.services import repair_jobs
+from app.services.draft_graph import graph_hash
 from app.services.evaluation_fixtures import FixtureRecord, create_set
+from app.services.paired_evidence import ExactBudget
 from app.services.repair_review import context_inventory, diagnose, editable_config, review_graph
 from app.services.run_repair import (
     _repair,
@@ -27,6 +31,7 @@ from app.services.run_repair import (
     public_repair,
     record_context,
     require_current_base,
+    validation_sources_allowed,
 )
 
 router = APIRouter(prefix="/api/run-repairs", tags=["run-repairs"])
@@ -52,10 +57,13 @@ class CandidateBody(BaseModel):
 
 
 class RepairValidationBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
     expected_output: str | None = None
     dataset_id: UUID | None = None
     dataset_revision: int | None = Field(default=None, ge=0)
     fixture_set_id: UUID | None = None
+    budget: ExactBudget | None = None
 
 
 class RepairAdoptBody(BaseModel):
@@ -99,7 +107,7 @@ def get_repair(
 ):
     repair = _repair(db, user_id, repair_id)
     body = public_repair(repair)
-    body["validations"] = [_validation_out(row) for row in db.query(models.RunRepairValidation).filter_by(
+    body["validations"] = [_validation_out(db, row) for row in db.query(models.RunRepairValidation).filter_by(
         repair_id=repair.id,
     ).order_by(models.RunRepairValidation.created_at.desc(), models.RunRepairValidation.id.desc()).all()]
     base = db.get(models.WorkflowVersion, repair.base_version_id)
@@ -112,24 +120,27 @@ def get_repair(
         published_version_number=published.version_number if published else None,
         base_stale=workflow.draft_revision != repair.base_draft_revision and repair.state != "adopted",
         editable_fields=editable_config(base.graph_json),
-        proposal=_proposal_out(db, repair, base.graph_json),
+        proposal=_proposal_out(db, repair, base.graph_json, workflow.knowledge_access_generation),
     )
     return body
 
 
-def _proposal_out(db, repair, base_graph):
+def _proposal_out(db, repair, base_graph, access_generation):
     proposal = db.query(models.RunRepairProposal).filter_by(repair_id=repair.id).order_by(
         models.RunRepairProposal.ordinal.desc(),
     ).first()
-    if proposal is None:
+    if proposal is None or proposal.proposed_graph_json is None:
         return None
     try:
         changes = review_graph(base_graph, proposal.proposed_graph_json)
     except HTTPException:
         changes = []
+    diagnosis = proposal.diagnosis_json
+    if diagnosis and diagnosis.get("knowledge_access_generation") != access_generation:
+        diagnosis = None
     return {
         "id": str(proposal.id), "origin": proposal.origin, "changes": changes,
-        "diagnosis": proposal.diagnosis_json,
+        "diagnosis": diagnosis,
     }
 
 
@@ -163,11 +174,13 @@ def post_diagnosis(
     user_id: UUID = Depends(get_current_user_id),
 ):
     repair = _repair(db, user_id, repair_id)
-    bundle = context_inventory(db, repair, payload.consent)
-    if not payload.bundle_hash or payload.bundle_hash != bundle["bundle_hash"]:
+    if not payload.bundle_hash:
         raise HTTPException(409, {"code": "context_changed"})
-    record_context(db, repair, consent=payload.consent, bundle_hash=payload.bundle_hash)
+    bundle = record_context(db, repair, consent=payload.consent, bundle_hash=payload.bundle_hash).redacted_bundle_json
     result = diagnose(bundle)
+    db.expire_all()
+    if context_inventory(db, repair, payload.consent)["bundle_hash"] != payload.bundle_hash:
+        raise HTTPException(409, {"code": "context_changed"})
     base = db.get(models.WorkflowVersion, repair.base_version_id)
     graph = deepcopy(base.graph_json)
     node = next(node for node in graph["nodes"] if node["id"] == result.node_id)
@@ -176,8 +189,9 @@ def post_diagnosis(
         "hypothesis": result.hypothesis, "evidence": [
             entry for entry in bundle["evidence"] if entry["id"] in result.evidence_ids
         ],
+        "knowledge_access_generation": bundle["knowledge_access_generation"],
     })
-    body = _proposal_out(db, repair, base.graph_json)
+    body = _proposal_out(db, repair, base.graph_json, bundle["knowledge_access_generation"])
     db.commit()
     return body
 
@@ -223,33 +237,41 @@ def post_validation(
     payload: RepairValidationBody,
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=128)] = None,
 ):
     repair = _repair(db, user_id, repair_id)
+    payload_hash = graph_hash(payload.model_dump(mode="json")) if idempotency_key else None
+    if idempotency_key:
+        original = repair_jobs.find_retry(db, repair, idempotency_key, payload_hash)
+        if original is not None:
+            return {**public_repair(repair), "validation": _validation_out(db, original)}
     validation = prepare_validation(
         db, repair,
         expected_output=payload.expected_output,
         dataset_id=payload.dataset_id,
         dataset_revision=payload.dataset_revision,
         fixture_set_id=payload.fixture_set_id,
+        budget=payload.budget,
     )
     validation_id = validation.id
-    repair_jobs.enqueue(db, repair, validation)
+    repair_jobs.enqueue(db, repair, validation, key=idempotency_key, payload_hash=payload_hash)
     db.commit()
     if settings.run_execution_mode == "inline":
         repair_jobs.dispatch(validation_id, runner=execute_graph_text)
     db.refresh(validation)
     db.refresh(repair)
     body = public_repair(repair)
-    body["validation"] = _validation_out(validation)
+    body["validation"] = _validation_out(db, validation)
     return body
 
 
-def _validation_out(validation: models.RunRepairValidation) -> dict:
+def _validation_out(db: Session, validation: models.RunRepairValidation) -> dict:
+    allowed = validation_sources_allowed(db, validation)
     return {
         "id": str(validation.id),
-        "status": validation.status,
+        "status": validation.status if allowed else "incomplete",
         "publishable": False,
-        "summary": validation.summary_json,
+        "summary": validation.summary_json if allowed else {"reason": "source_revoked", "content_unavailable": True},
         "snapshot_id": str(validation.evaluation_snapshot_id),
         "base_manifest_id": str(validation.base_manifest_id),
         "candidate_manifest_id": str(validation.candidate_manifest_id),
@@ -268,7 +290,39 @@ def cancel_validation(
         raise HTTPException(404, "Validation not found")
     repair_jobs.cancel(db, validation)
     db.commit()
-    return _validation_out(validation)
+    return _validation_out(db, validation)
+
+
+@router.delete("/{repair_id}/evidence")
+def erase_repair_evidence(
+    repair_id: UUID,
+    db: Session = Depends(get_db),
+    user_id: UUID = Depends(get_current_user_id),
+):
+    repair = _repair(db, user_id, repair_id)
+    workflow = models.Workflow
+    db.execute(update(workflow).where(
+        workflow.id == repair.workflow_id, workflow.user_id == user_id,
+    ).values(draft_revision=workflow.draft_revision))
+    for validation in db.query(models.RunRepairValidation).filter_by(repair_id=repair.id):
+        repair_jobs.cancel(db, validation)
+        db.refresh(validation)
+        db.query(models.EvaluationSnapshotItem).filter_by(
+            snapshot_id=validation.evaluation_snapshot_id,
+        ).update({"input_text": "", "expected_output": None, "case_metadata_json": None})
+        snapshot = db.get(models.EvaluationSnapshot, validation.evaluation_snapshot_id)
+        snapshot.plan_json = dict(snapshot.plan_json or {}, content_unavailable=True)
+        validation.status = "incomplete"
+        validation.summary_json = {"reason": "evidence_erased", "content_unavailable": True}
+    db.query(models.RunRepairContext).filter_by(repair_id=repair.id).update({
+        "redacted_bundle_json": {"content_unavailable": True},
+    })
+    db.query(models.RunRepairProposal).filter_by(repair_id=repair.id).update({
+        "diagnosis_json": None, "proposed_graph_json": None,
+    })
+    repair.state = "evidence_erased"
+    db.commit()
+    return public_repair(repair)
 
 
 @router.post("/{repair_id}/adopt")

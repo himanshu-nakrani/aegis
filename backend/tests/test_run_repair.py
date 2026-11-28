@@ -1,18 +1,23 @@
 """Repair validates evidence and adopts a draft without publishing."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from app.auth.deps import get_current_user_id
+from app.config import settings
 from app.db import models
 from app.db.database import SessionLocal
 from app.main import app
 from app.services import repair_jobs, run_repair
 from app.services.draft_graph import graph_hash
+from app.services.knowledge_revisions import deny_document
 from app.services.run_repair import adopt, validate_repair
 from tests.conftest import valid_graph
 
@@ -265,6 +270,209 @@ def test_durable_validation_replays_frozen_dataset_and_reports_regression(monkey
     assert conflict.json()["detail"]["code"] == "dataset_changed"
 
 
+@pytest.fixture
+def queued_repair(monkeypatch):
+    monkeypatch.setattr(repair_jobs, "_next_id", lambda: None)
+    monkeypatch.setattr("app.api.run_repairs.settings.run_execution_mode", "worker")
+    workflow_id, run_id = _failed_run()
+    root = "/api/run-repairs/" + _candidate(workflow_id, run_id)
+    return root, {"expected_output": "4.0", **_dataset(workflow_id)}
+
+
+def test_scenario_19_worker_crash_resumes_from_committed_pairs(queued_repair):
+    root, payload = queued_repair
+    result = client.post(f"{root}/validations", json=payload).json()
+    job_id = UUID(result["validation"]["id"])
+    candidate_id = UUID(result["candidate_version_id"])
+
+    class WorkerDied(BaseException):
+        pass
+
+    def interrupted(version, text):
+        assert text == "2+2"
+        return "4.0" if version.id == candidate_id else "5"
+
+    commit = Session.commit
+
+    def crash_on_checkpoint(session):
+        commit(session)
+        validation = session.get(models.RunRepairValidation, job_id)
+        if validation.status == "running" and len(validation.summary_json["cases"]) == 1:
+            raise WorkerDied()
+
+    with patch.object(Session, "commit", crash_on_checkpoint):
+        with pytest.raises(WorkerDied):
+            repair_jobs.dispatch(job_id, runner=interrupted)
+
+    with SessionLocal() as db:
+        job = db.get(models.BackgroundJob, job_id)
+        job.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+    calls = []
+
+    def resumed(version, text):
+        calls.append((version.id, text))
+        return "6.0"
+
+    repair_jobs.dispatch(job_id, runner=resumed)
+    assert [text for _, text in calls] == ["3+3", "3+3"]
+    current = client.get(root).json()["validations"][0]
+    assert current["status"] == "passed"
+    assert current["snapshot_id"] == result["validation"]["snapshot_id"]
+
+
+def test_scenario_19_expired_lease_never_replays_an_uncertain_arm(queued_repair):
+    root, payload = queued_repair
+    result = client.post(f"{root}/validations", json=payload).json()
+    job_id = UUID(result["validation"]["id"])
+    calls = []
+
+    def interrupted(version, text):
+        calls.append((version.id, text))
+        with SessionLocal() as db:
+            job = db.get(models.BackgroundJob, job_id)
+            job.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+        repair_jobs.dispatch(job_id, runner=lambda *_: pytest.fail("uncertain arm was replayed"))
+        return "4.0"
+
+    repair_jobs.dispatch(job_id, runner=interrupted)
+    assert len(calls) == 1
+    current = client.get(root).json()["validations"][0]
+    assert current["status"] == "incomplete"
+    assert current["summary"]["reason"] == "uncertain_execution"
+
+
+def test_scenario_20_cancel_mid_run_and_reuse_keyed_validation(queued_repair):
+    root, payload = queued_repair
+    headers = {"Idempotency-Key": str(uuid4())}
+    first = client.post(f"{root}/validations", json=payload, headers=headers)
+    assert first.status_code == 200, first.text
+    original = first.json()["validation"]
+    assert client.post(f"{root}/validations", json=payload, headers=headers).json()["validation"] == original
+    changed = client.post(f"{root}/validations", json={**payload, "expected_output": "5"}, headers=headers)
+    assert changed.status_code == 409
+    assert changed.json()["detail"]["code"] == "idempotency_conflict"
+    cancel_url = f"{root}/validations/{original['id']}/cancel"
+    calls = []
+
+    def runner(version, text):
+        calls.append((version.id, text))
+        stopped = client.post(cancel_url).json()
+        assert stopped["status"] == "cancelled"
+        assert client.post(cancel_url).json() == stopped
+        return "4.0"
+
+    repair_jobs.dispatch(UUID(original["id"]), runner=runner)
+    assert len(calls) == 1
+    result = client.post(f"{root}/validations", json=payload, headers=headers).json()["validation"]
+    assert result["status"] == "cancelled"
+    assert result["summary"]["cases"] == []
+
+
+def test_scenario_23_owner_isolation_for_source_repair_and_validation_rows(monkeypatch, queued_repair):
+    root, payload = queued_repair
+    validation = client.post(f"{root}/validations", json=payload).json()["validation"]
+    source_id = client.get(root).json()["source_run_id"]
+    other_owner = uuid4()
+    monkeypatch.setitem(app.dependency_overrides, get_current_user_id, lambda: other_owner)
+    assert client.post("/api/run-repairs", json={"source_run_id": source_id}).status_code == 404
+    assert client.get(root).status_code == 404
+    assert client.get(f"{root}/context").status_code == 404
+    assert client.post(f"{root}/validations/{validation['id']}/cancel").status_code == 404
+
+
+def test_scenario_23_viewer_cannot_create_or_erase_repairs(monkeypatch, queued_repair):
+    root, _ = queued_repair
+    repair = client.get(root).json()
+    with SessionLocal() as db:
+        owner_id = db.get(models.RunRepair, UUID(repair["id"])).user_id
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    monkeypatch.setattr(settings, "aegis_api_key", "repair-editor-test")
+    monkeypatch.setattr(settings, "aegis_api_key_user_map", json.dumps({
+        "repair-viewer-test": {"user_id": str(owner_id), "role": "viewer"},
+    }))
+    headers = {"X-Aegis-API-Key": "repair-viewer-test"}
+    assert client.get(root, headers=headers).status_code == 200
+    assert client.post("/api/run-repairs", json={"source_run_id": repair["source_run_id"]}, headers=headers).status_code == 403
+    assert client.delete(f"{root}/evidence", headers=headers).status_code == 403
+
+
+def test_scenario_21_budget_timeout_stops_dispatch_and_cannot_pass(queued_repair):
+    root, payload = queued_repair
+    invalid = client.post(f"{root}/validations", json={**payload, "budget": {"timeout_seconds": True}})
+    assert invalid.status_code == 422
+    response = client.post(f"{root}/validations", json={**payload, "budget": {"timeout_seconds": 1}})
+    assert response.status_code == 200, response.text
+    job_id = UUID(response.json()["validation"]["id"])
+    with SessionLocal() as db:
+        db.get(models.RunRepairValidation, job_id).created_at = datetime.now(timezone.utc) - timedelta(seconds=2)
+        db.commit()
+    repair_jobs.dispatch(job_id, runner=lambda *_: pytest.fail("expired budget dispatched an arm"))
+    result = client.get(root).json()["validations"][0]
+    assert result["status"] == "incomplete"
+    assert result["summary"]["reason"] == "timeout"
+    assert result["summary"]["budget"]["consumed_cost_usd"] == 0
+
+
+def test_scenario_18_revoked_pinned_evidence_cannot_render_or_authorize_adoption(queued_repair):
+    root, payload = queued_repair
+    workflow_id = UUID(client.get(root).json()["workflow_id"])
+    revision_id, source_id = uuid4(), uuid4()
+    with SessionLocal() as db:
+        workflow = db.get(models.Workflow, workflow_id)
+        db.add(models.KnowledgeRevision(
+            id=revision_id, user_id=workflow.user_id, workflow_id=workflow_id,
+            sequence=1, content_hash="0" * 64,
+        ))
+        db.add(models.KnowledgeRevisionMember(
+            revision_id=revision_id, source_document_id=source_id, document_version_id=uuid4(), ordinal=1,
+        ))
+        workflow.active_knowledge_revision_id = revision_id
+        db.commit()
+    result = client.post(f"{root}/validations", json=payload).json()
+    candidate = UUID(result["candidate_version_id"])
+    repair_jobs.dispatch(UUID(result["validation"]["id"]), runner=lambda version, text: (
+        "6.0" if text == "3+3" else "4.0" if version.id == candidate else "5"
+    ))
+    assert client.get(root).json()["validations"][0]["status"] == "passed"
+    preview = client.get(f"{root}/context").json()
+    with SessionLocal() as db:
+        workflow = db.get(models.Workflow, workflow_id)
+        deny_document(db, user_id=workflow.user_id, source_document_id=source_id,
+                      workflow_id=workflow_id, reason="test_revocation")
+        workflow.active_knowledge_revision_id = None
+        db.commit()
+    assert client.get(root).json()["validations"][0]["summary"] == {
+        "reason": "source_revoked", "content_unavailable": True,
+    }
+    assert client.post(f"{root}/diagnosis", json={
+        "consent": preview["selections"], "bundle_hash": preview["bundle_hash"],
+    }).status_code == 409
+    assert client.post(f"{root}/adopt", json={
+        "expected_draft_revision": 1, "adoption_mode": "validated",
+    }).status_code == 409
+
+
+def test_scenario_24_owner_erasure_scrubs_queued_evidence_and_preserves_candidate(queued_repair):
+    root, payload = queued_repair
+    result = client.post(f"{root}/validations", json=payload).json()
+    job_id = UUID(result["validation"]["id"])
+    assert client.delete(f"{root}/evidence").status_code == 200
+    repair_jobs.dispatch(job_id, runner=lambda *_: pytest.fail("erased evidence dispatched an arm"))
+    repair = client.get(root).json()
+    assert repair["proposal"] is None
+    assert repair["candidate_version_id"] == result["candidate_version_id"]
+    assert repair["validations"][0]["summary"] == {"reason": "evidence_erased", "content_unavailable": True}
+    assert client.get(f"{root}/context").status_code == 409
+    assert client.post(f"{root}/validations", json=payload).status_code == 409
+    with SessionLocal() as db:
+        rows = db.query(models.EvaluationSnapshotItem).filter_by(
+            snapshot_id=UUID(result["validation"]["snapshot_id"]),
+        ).all()
+        assert rows and all(not row.input_text and row.expected_output is None for row in rows)
+
+
 @pytest.mark.parametrize("message, status", [("2+2", "already_satisfied"), ("wrong", "incomplete")])
 def test_chat_fixture_matches_arguments_without_touching_credentials(monkeypatch, message, status):
     graph = _graph("Chat")
@@ -390,10 +598,65 @@ def test_diagnosis_sends_only_approved_context_and_rejects_unverified_citations(
     response.text = response.text.replace("invented-event", "run.output")
     proposed = client.post(f"{root}/diagnosis", json=request)
     assert proposed.status_code == 200, proposed.text
+    config = genai.return_value.models.generate_content.call_args.kwargs["config"]
+    assert config["max_output_tokens"] <= 4096
+    assert config["thinking_config"] == {"thinking_budget": 0}
+    assert config["http_options"]["retry_options"] == {"attempts": 1}
     assert proposed.json()["changes"] == [
         {"node_id": "normalize", "field": "template", "before": "urgent", "after": "standard"},
     ]
     assert client.get(root).json()["candidate_version_id"] is None
+
+
+@patch("google.genai.Client")
+def test_scenario_21_diagnosis_blocks_budget_before_provider_dispatch(genai, monkeypatch):
+    monkeypatch.setattr("app.services.repair_review.DIAGNOSIS_MAX_TOKENS", 256)
+    _, run_id = _failed_run()
+    repair = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()
+    root = f"/api/run-repairs/{repair['id']}"
+    context = client.get(f"{root}/context").json()
+    result = client.post(f"{root}/diagnosis", json={
+        "consent": context["selections"], "bundle_hash": context["bundle_hash"],
+    })
+    assert result.status_code == 422
+    assert result.json()["detail"]["code"] == "diagnosis_budget_exceeded"
+    genai.assert_not_called()
+
+
+def test_scenario_02_historical_drift_uses_saved_base_and_labels_versions():
+    workflow_id, run_id = _failed_run()
+    with SessionLocal() as db:
+        workflow = db.get(models.Workflow, UUID(workflow_id))
+        workflow.published_version_id = workflow.draft_version_id
+        db.commit()
+    saved = client.post(f"/api/workflows/{workflow_id}/versions", json={
+        "graph_json": _graph("Current draft"), "expected_draft_revision": 1,
+    })
+    assert saved.status_code == 200, saved.text
+    repair = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()
+    context = client.get(f"/api/run-repairs/{repair['id']}/context").json()
+    assert context["versions"]["observed"] == 1
+    assert context["versions"]["saved_base"] == 2
+    assert context["versions"]["published"] == 1
+    with SessionLocal() as db:
+        assert repair["base_version_id"] == str(db.get(models.Workflow, UUID(workflow_id)).draft_version_id)
+
+
+@pytest.mark.parametrize("tamper", ["model", "selections", "hash"])
+def test_scenario_03_consent_integrity_blocks_changed_bundle(monkeypatch, tamper):
+    _, run_id = _failed_run()
+    repair_id = client.post("/api/run-repairs", json={"source_run_id": run_id}).json()["id"]
+    root = f"/api/run-repairs/{repair_id}"
+    context = client.get(f"{root}/context?selections=input").json()
+    payload = {"consent": context["selections"], "bundle_hash": context["bundle_hash"]}
+    if tamper == "model":
+        monkeypatch.setattr("app.services.repair_review.settings.gemini_model", "different-model")
+    elif tamper == "selections":
+        payload["consent"].append("output")
+    else:
+        payload["bundle_hash"] = "0" * 64
+    monkeypatch.setattr("app.api.run_repairs.diagnose", lambda _: pytest.fail("stale consent dispatched"))
+    assert client.post(f"{root}/diagnosis", json=payload).status_code == 409
 
 
 def test_manual_repair_rejects_hidden_runtime_changes_and_adopt_never_syncs_schedules(monkeypatch):
