@@ -28,6 +28,7 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { isEditableTarget } from "@/lib/shortcuts";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
@@ -166,12 +167,13 @@ export function CommandPalette() {
   const onCanvas = isCanvasRoute(pathname);
   const onRun = pathname.startsWith("/runs/");
 
-  const { data: workflows = NO_WORKFLOWS } = useQuery({
+  const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
     enabled: open,
     staleTime: 30_000,
   });
+  const workflows = workflowsQuery.data ?? NO_WORKFLOWS;
 
   const { data: templates = [] } = useQuery({
     queryKey: queryKeys.templates,
@@ -604,6 +606,16 @@ export function CommandPalette() {
                   ))}
                 </CommandGroup>
               ))}
+
+              {hasQuery && workflowsQuery.isError && (
+                <div className="py-1.5">
+                  <InlineQueryError
+                    message="Workflows could not be loaded."
+                    detail={workflowsQuery.error.message}
+                    onRetry={() => void workflowsQuery.refetch()}
+                  />
+                </div>
+              )}
 
               {hasQuery && visibleWorkflows.length > 0 && (
                 <CommandGroup heading="Workflows">
