@@ -299,8 +299,8 @@ export function GuardrailPlayground() {
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="font-mono text-2xs tabular-nums text-subtle">{sample.length} chars</span>
-              <Button onClick={handleTest} disabled={testing} size="sm" className="w-full gap-1.5 sm:w-auto">
+              <span className="whitespace-nowrap font-mono text-2xs tabular-nums text-subtle">{sample.length} chars</span>
+              <Button onClick={handleTest} disabled={testing} size="sm" className="gap-1.5">
                 <Play className="h-3.5 w-3.5" aria-hidden />
                 {testing ? "Testing…" : "Test"}
               </Button>
