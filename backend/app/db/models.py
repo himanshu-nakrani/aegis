@@ -120,6 +120,14 @@ class DeploymentWebhookReceipt(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
+class SlackEventReceipt(Base):
+    __tablename__ = "slack_event_receipts"
+
+    signing_secret_fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
 class WorkflowVersion(Base):
     __tablename__ = "workflow_versions"
     # Mirrors migration 003 so create_all() and the Alembic chain describe the

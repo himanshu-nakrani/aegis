@@ -33,62 +33,57 @@ class DuplicateEventDelivery(Exception):
     """A verified event delivery that was already accepted (replay or Slack retry)."""
 
 
-def _slack_receipt_key(signature: str, timestamp: str, raw_body: bytes) -> tuple[str, bool]:
-    """Receipt nonce for a verified Slack delivery: ``(nonce, is_event_id)``.
-
-    Keyed on Slack's globally unique ``event_id`` when the body carries one,
-    so Slack's own retries dedupe too; otherwise on the signed
-    timestamp+signature pair. The ``:`` keeps both disjoint from Aegis HMAC
-    nonces (``[A-Za-z0-9_-]``).
-    """
+def _slack_event_id(raw_body: bytes) -> str | None:
     try:
         parsed = json.loads(raw_body)
     except (ValueError, UnicodeDecodeError):
         parsed = None
     event_id = parsed.get("event_id") if isinstance(parsed, dict) else None
     if isinstance(event_id, str) and _SLACK_EVENT_ID_RE.fullmatch(event_id):
-        return f"slack:{event_id}", True
-    digest = hashlib.sha256(f"{timestamp}:{signature}".encode()).hexdigest()
-    return f"slack-sig:{digest}", False
+        return event_id
+    return None
 
 
 def _record_slack_receipt(
     db: Session,
     deployment: models.WorkflowDeployment,
+    signing_secret_fingerprint: str,
     signature: str,
     timestamp: str,
     raw_body: bytes,
 ) -> None:
-    nonce, is_event_id = _slack_receipt_key(signature, timestamp, raw_body)
+    event_id = _slack_event_id(raw_body)
     now = datetime.fromtimestamp(time.time(), timezone.utc)
-    db.query(models.DeploymentWebhookReceipt).filter(
-        models.DeploymentWebhookReceipt.deployment_id == deployment.id,
-        models.DeploymentWebhookReceipt.expires_at < now,
-    ).delete(synchronize_session=False)
-    if is_event_id:
-        # Slack's signature does not cover the URL, so a captured delivery
-        # verifies at every workflow bound to the same signing secret. Slack
-        # sends each event to one Request URL: a live receipt for this
-        # event_id at any deployment means this copy is a replay.
-        seen = db.query(models.DeploymentWebhookReceipt.deployment_id).filter(
-            models.DeploymentWebhookReceipt.nonce == nonce,
-            models.DeploymentWebhookReceipt.expires_at >= now,
-        ).first()
-        if seen is not None:
-            raise DuplicateEventDelivery(nonce)
-        ttl = SLACK_EVENT_RECEIPT_SECONDS
+    # Delete before the savepoint so SQLite has an outer write transaction:
+    # releasing the savepoint alone must not commit the receipt.
+    if event_id is not None:
+        db.query(models.SlackEventReceipt).filter(
+            models.SlackEventReceipt.expires_at < now,
+        ).delete(synchronize_session=False)
+        receipt = models.SlackEventReceipt(
+            signing_secret_fingerprint=signing_secret_fingerprint,
+            event_id=event_id,
+            expires_at=datetime.fromtimestamp(int(timestamp) + SLACK_EVENT_RECEIPT_SECONDS, timezone.utc),
+        )
+        receipt_key = event_id
     else:
-        ttl = WEBHOOK_WINDOW_SECONDS + 1
+        db.query(models.DeploymentWebhookReceipt).filter(
+            models.DeploymentWebhookReceipt.deployment_id == deployment.id,
+            models.DeploymentWebhookReceipt.expires_at < now,
+        ).delete(synchronize_session=False)
+        digest = hashlib.sha256(f"{timestamp}:{signature}".encode()).hexdigest()
+        receipt_key = f"slack-sig:{digest}"
+        receipt = models.DeploymentWebhookReceipt(
+            deployment_id=deployment.id,
+            nonce=receipt_key,
+            expires_at=datetime.fromtimestamp(int(timestamp) + WEBHOOK_WINDOW_SECONDS + 1, timezone.utc),
+        )
     try:
         with db.begin_nested():
-            db.add(models.DeploymentWebhookReceipt(
-                deployment_id=deployment.id,
-                nonce=nonce,
-                expires_at=datetime.fromtimestamp(int(timestamp) + ttl, timezone.utc),
-            ))
+            db.add(receipt)
             db.flush()
     except IntegrityError:
-        raise DuplicateEventDelivery(nonce) from None
+        raise DuplicateEventDelivery(receipt_key) from None
 
 
 def owner_published_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.Workflow:
@@ -338,8 +333,8 @@ def authenticate_event_webhook(
     if slack_sig or slack_ts:
         from app.services.event_secrets import verify_slack_signature
 
-        verify_slack_signature(db, deployment, slack_sig, slack_ts, raw_body)
-        _record_slack_receipt(db, deployment, slack_sig, slack_ts, raw_body)
+        fingerprint = verify_slack_signature(db, deployment, slack_sig, slack_ts, raw_body)
+        _record_slack_receipt(db, deployment, fingerprint, slack_sig, slack_ts, raw_body)
         return workflow, deployment, version
     timestamp = headers.get("x-aegis-timestamp", "")
     nonce = headers.get("x-aegis-nonce", "")
