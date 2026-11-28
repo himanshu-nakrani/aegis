@@ -397,7 +397,29 @@ def erase_repair_evidence(
     repair_jobs.diagnosis_jobs(db, repair).filter(models.BackgroundJob.status.in_(("queued", "running"))).update({
         "status": "cancelled", "lease_token": None, "lease_expires_at": None,
     }, synchronize_session=False)
-    for validation in db.query(models.RunRepairValidation).filter_by(repair_id=repair.id):
+    validations = db.query(models.RunRepairValidation).filter_by(repair_id=repair.id).all()
+    fixture_ids = {
+        fixture_id for validation in validations
+        if (snapshot := db.get(models.EvaluationSnapshot, validation.evaluation_snapshot_id)) is not None
+        and (fixture_id := (snapshot.plan_json or {}).get("fixture_set_id"))
+    }
+    if fixture_ids:
+        db.query(models.EvaluationFixtureSet).filter(
+            models.EvaluationFixtureSet.id.in_([UUID(value) for value in fixture_ids]),
+            models.EvaluationFixtureSet.user_id == user_id,
+            models.EvaluationFixtureSet.workflow_id == repair.workflow_id,
+        ).update({"records_json": []})
+        dependent = db.query(models.RunRepairValidation).join(
+            models.EvaluationSnapshot,
+            models.EvaluationSnapshot.id == models.RunRepairValidation.evaluation_snapshot_id,
+        ).filter(
+            models.EvaluationSnapshot.plan_json["fixture_set_id"].as_string().in_(fixture_ids),
+            models.EvaluationSnapshot.user_id == user_id,
+            models.EvaluationSnapshot.workflow_id == repair.workflow_id,
+            models.RunRepairValidation.repair_id != repair.id,
+        ).all()
+        validations.extend(dependent)
+    for validation in validations:
         repair_jobs.cancel(db, validation)
         db.refresh(validation)
         db.query(models.EvaluationSnapshotItem).filter_by(

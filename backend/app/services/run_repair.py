@@ -6,9 +6,13 @@ comparison still leaves publication to the quality-gated release path.
 
 from __future__ import annotations
 
+import json
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from threading import Lock
+from time import monotonic
 from typing import Callable
 from uuid import UUID, uuid4
 
@@ -16,6 +20,7 @@ from fastapi import HTTPException
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.db import models
 from app.services.credentials import get_user_credential
 from app.services.draft_graph import (
@@ -41,19 +46,43 @@ READ_ONLY_NODE_TYPES = frozenset({
     "trigger", "end", "note", "join", "transform", "json_parse",
     "input_schema", "set_fields", "filter", "if", "switch", "memory_retrieve",
 })
+MODEL_NODE_TYPES = frozenset({"agent", "router", "classifier"})
 
 
 class ExecutionDeferred(Exception):
     """The default runner does not invent outputs."""
 
 
-def _blocked_nodes(graph: dict, *, fixtures: bool = False) -> list[str]:
+def _has_model_nodes(graph: dict) -> bool:
+    return any((node.get("data") or {}).get("nodeType") in MODEL_NODE_TYPES for node in graph.get("nodes", []))
+
+
+def _blocked_nodes(graph: dict, *, fixtures: bool = False, allow_models: bool = True) -> list[str]:
     blocked = []
+    nodes = {node["id"]: node.get("data") or {} for node in graph.get("nodes", [])}
+
+    def safe_agent_tool(ref: dict) -> bool:
+        if not isinstance(ref, dict) or ref.get("kind") != "node" or ref.get("requireApproval"):
+            return False
+        tool = nodes.get(ref.get("nodeId"), {})
+        return tool.get("nodeType") == "tool" and (
+            tool.get("toolType", "calculator") == "calculator" or (fixtures and tool.get("toolType") == "http")
+        )
+
     for node in graph.get("nodes", []):
         data = node.get("data") or {}
         kind = data.get("nodeType")
         if kind in READ_ONLY_NODE_TYPES:
             continue
+        if allow_models and kind in MODEL_NODE_TYPES:
+            provider = str(data.get("provider") or data.get("modelProvider") or "google").strip().lower()
+            model = str(data.get("model") or settings.gemini_model).strip()
+            if (
+                provider in {"google", "gemini"} and re.fullmatch(r"gemini-(?:2\.0|2\.5)-flash(?:-[a-z0-9-]+)?", model)
+                and not (data.get("apiBase") or data.get("api_base"))
+                and (not data.get("tools") or (kind == "agent" and all(safe_agent_tool(ref) for ref in data["tools"])))
+            ):
+                continue
         if kind == "tool" and data.get("toolType", "calculator") == "calculator":
             continue
         if kind == "memory_store" and data.get("memoryPersistent") is False:
@@ -71,6 +100,45 @@ def _blocked_nodes(graph: dict, *, fixtures: bool = False) -> list[str]:
             continue
         blocked.append(node["id"])
     return blocked
+
+
+class ModelBudgetExceeded(Exception):
+    pass
+
+
+class ModelValidationBudget:
+    def __init__(self, limit: int, reserved: int = 0):
+        self.limit = limit
+        self.reserved = reserved
+        self.exhausted = False
+        self.lock = Lock()
+
+    def arm_config(self, timeout: float):
+        from google.genai import types
+
+        deadline = monotonic() + timeout
+
+        def configure(*payload) -> dict:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            # Reserve serialized prompt bytes conservatively, not estimated billed usage.
+            prompt = len(json.dumps(payload, ensure_ascii=False, default=str).encode()) + 1024
+            with self.lock:
+                output = min(2048, self.limit - self.reserved - prompt)
+                if output < 1:
+                    self.exhausted = True
+                    raise ModelBudgetExceeded()
+                self.reserved += prompt + output
+            return {
+                "max_output_tokens": output,
+                "thinking_config": types.ThinkingConfig(thinking_budget=0),
+                "http_options": types.HttpOptions(
+                    timeout=max(1, int(remaining * 1000)), retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            }
+
+        return configure
 
 
 def _owned_run(db: Session, user_id: UUID, run_id: UUID) -> models.WorkflowRun:
@@ -340,13 +408,14 @@ def execute_graph_text(
     version: models.WorkflowVersion, text: str, *,
     fixture: FixtureReplay | None = None, timeout_seconds: float = 20,
     session_history: list[dict] | None = None,
+    model_budget: ModelValidationBudget | None = None,
 ) -> str:
     """Run one workflow version and return its final output.
 
     Repair validation uses this for both the base graph and the candidate.
     It does not publish, and it does not write a workflow run.
     """
-    if _blocked_nodes(version.graph_json, fixtures=fixture is not None):
+    if _blocked_nodes(version.graph_json, fixtures=fixture is not None, allow_models=model_budget is not None):
         raise ExecutionDeferred()
 
     import asyncio
@@ -372,6 +441,8 @@ def execute_graph_text(
         context = WorkflowContext.from_input(text)
         context.set_session_history(session_history)
         context_ref = context.to_dict()
+        if model_budget is not None:
+            context_ref["_evaluation_model_config"] = model_budget.arm_config(min(timeout_seconds, 20))
         if fixture is not None:
             context_ref["_evaluation_fixture_replay"] = fixture
         # Same bindings execute_run stamps before the first node. Without
@@ -421,7 +492,11 @@ def execute_graph_text(
             raise WorkflowInputError()
         raise ExecutionDeferred()
 
-    result = asyncio.run(asyncio.wait_for(_run(), timeout=min(timeout_seconds, 20)))
+    try:
+        result = asyncio.run(asyncio.wait_for(_run(), timeout=min(timeout_seconds, 20)))
+    finally:
+        if model_budget is not None and model_budget.exhausted:
+            raise ModelBudgetExceeded() from None
     if fixture is not None:
         fixture.require_complete()
     return result
@@ -459,10 +534,13 @@ def prepare_validation(
     fixture_set = get_set(
         db, fixture_set_id=fixture_set_id, workflow_id=workflow.id, user_id=repair.user_id,
     ) if fixture_set_id else None
-    if budget is not None and budget.max_total_cost_usd is not None and any(
-        _blocked_nodes(version.graph_json, fixtures=fixture_set is not None) for version in (base, candidate)
+    uses_models = any(_has_model_nodes(version.graph_json) for version in (base, candidate))
+    if budget is not None and budget.max_total_cost_usd is not None and (
+        uses_models or any(_blocked_nodes(version.graph_json, fixtures=fixture_set is not None) for version in (base, candidate))
     ):
         raise HTTPException(422, {"code": "cost_estimate_unavailable"})
+    if uses_models and budget is None:
+        budget = ExactBudget(max_total_tokens=100_000)
     snapshot, _ = freeze_exact_cases(
         db, run=run, workflow=workflow, expected_output=expected_output,
         dataset_id=dataset_id, dataset_revision=dataset_revision, fixture_set=fixture_set, budget=budget,
@@ -591,16 +669,36 @@ def execute_validation(
             raise TimeoutError()
         return remaining
 
-    fixture_set = get_set(
-        db, fixture_set_id=UUID(plan["fixture_set_id"]), workflow_id=snapshot.workflow_id, user_id=snapshot.user_id,
-    ) if plan["fixture_set_id"] else None
+    fixture_set = None
+    if plan["fixture_set_id"] and not plan.get("content_unavailable"):
+        try:
+            fixture_set = get_set(
+                db, fixture_set_id=UUID(plan["fixture_set_id"]), workflow_id=snapshot.workflow_id, user_id=snapshot.user_id,
+            )
+        except HTTPException:
+            pass
+    uses_models = any(_has_model_nodes(version.graph_json) for version in versions.values())
+    model_budget = ModelValidationBudget(
+        budget.max_total_tokens, validation.summary_json.get("budget", {}).get("reserved_tokens", 0),
+    ) if uses_models and plan.get("purpose") == "repair_validation" else None
+
+    def budget_report() -> dict:
+        return {
+            **budget.model_dump(),
+            "reserved_tokens": model_budget.reserved if model_budget else 0,
+            "consumed_tokens": None if model_budget else 0,
+            "consumed_cost_usd": None if model_budget else 0,
+        }
+
     blocked = {
-        arm: _blocked_nodes(version.graph_json, fixtures=fixture_set is not None)
+        arm: _blocked_nodes(version.graph_json, fixtures=fixture_set is not None, allow_models=model_budget is not None)
         for arm, version in versions.items()
     }
     _, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
     status = "incomplete"
-    if not validation_sources_allowed(db, validation):
+    if plan.get("content_unavailable") or (plan["fixture_set_id"] and fixture_set is None):
+        summary = {"reason": "evidence_erased", "content_unavailable": True}
+    elif not validation_sources_allowed(db, validation):
         summary = {"reason": "source_revoked", "content_unavailable": True}
     elif any(blocked.values()):
         summary.update(reason="unsafe_graph", blocked_nodes=blocked)
@@ -614,17 +712,19 @@ def execute_validation(
         status = "running"
         for item in items[len(cases):]:
             if checkpoint:
-                checkpoint("running", dict(summary, in_flight_case=item.ordinal))
+                checkpoint("running", dict(summary, in_flight_case=item.ordinal, budget=budget_report()))
             first_release = plan.get("release_binding", {}).get("first_release", False)
             order = ["candidate"] if first_release else ["base", "candidate"] if item.ordinal % 2 else ["candidate", "base"]
             outputs = {"base": None} if first_release else {}
             try:
                 for arm in order:
                     if checkpoint:
-                        checkpoint("running", dict(summary, in_flight_case=item.ordinal, in_flight_arm=arm))
+                        checkpoint("running", dict(summary, in_flight_case=item.ordinal, in_flight_arm=arm, budget=budget_report()))
                     assert_manifest_sources_allowed(db, *manifests.values())
                     remaining = remaining_seconds()
                     options = {"timeout_seconds": remaining} if execute is execute_graph_text else {}
+                    if execute is execute_graph_text and model_budget is not None:
+                        options["model_budget"] = model_budget
                     if history := (item.case_metadata_json or {}).get("session_history"):
                         options["session_history"] = deepcopy(history)
                     fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text) if fixture_set else None
@@ -647,6 +747,9 @@ def execute_validation(
             except TimeoutError:
                 status, summary["reason"] = "incomplete", "timeout"
                 break
+            except ModelBudgetExceeded:
+                status, summary["reason"] = "incomplete", "token_budget_exceeded"
+                break
             except FixtureMismatch:
                 status, summary["reason"] = "incomplete", "fixture_mismatch"
                 break
@@ -659,9 +762,9 @@ def execute_validation(
             cases.append(pair)
             status, summary = reduce_exact_pairs(plan, cases, planned=snapshot.item_count)
             if checkpoint:
-                checkpoint("running", summary)
-    if not any(blocked.values()):
-        summary["budget"] = {**budget.model_dump(), "consumed_tokens": 0, "consumed_cost_usd": 0}
+                checkpoint("running", dict(summary, budget=budget_report()))
+    if not summary.get("content_unavailable") and not any(blocked.values()):
+        summary["budget"] = budget_report()
     if checkpoint:
         checkpoint(status, summary)
     else:
@@ -730,20 +833,24 @@ def adopt(
         except KnowledgeAccessDenied:
             raise HTTPException(409, {"code": "source_revoked"}) from None
     if mode == "validated":
-        passed = (
+        attempts = (
             db.query(models.RunRepairValidation)
             .filter(
                 models.RunRepairValidation.repair_id == repair.id,
                 models.RunRepairValidation.candidate_version_id == repair.candidate_version_id,
-                models.RunRepairValidation.status == "passed",
             )
-            .all()
+            .order_by(models.RunRepairValidation.created_at.desc(), models.RunRepairValidation.id.desc())
         )
-        if not any(
-            row.summary_json.get("comparison_policy") == POLICY
-            and row.summary_json.get("purpose", "repair_validation") == "repair_validation"
+        latest = next((
+            row for row in attempts
+            if (snapshot := db.get(models.EvaluationSnapshot, row.evaluation_snapshot_id)) is not None
+            and (snapshot.plan_json or {}).get("purpose") == "repair_validation"
             and workflow is not None and dependencies_current(db, row, workflow)
-            for row in passed
+        ), None)
+        if latest is None or (
+            latest.status != "passed" or latest.summary_json.get("comparison_policy") != POLICY
+            or latest.summary_json.get("content_unavailable")
+            or db.get(models.EvaluationSnapshot, latest.evaluation_snapshot_id).plan_json.get("content_unavailable")
         ):
             raise HTTPException(status_code=409, detail="Validated adoption requires a passing comparison")
     version = db.get(models.WorkflowVersion, repair.candidate_version_id)

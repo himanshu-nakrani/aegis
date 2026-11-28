@@ -778,6 +778,157 @@ def test_scenario_24_owner_erasure_scrubs_queued_evidence_and_preserves_candidat
         assert rows and all(not row.input_text and row.expected_output is None for row in rows)
 
 
+def test_owner_erasure_scrubs_shared_fixture_and_prevents_replay(queued_repair):
+    root, payload = queued_repair
+    workflow_id = client.get(root).json()["workflow_id"]
+    fixture = client.post(f"/api/workflows/{workflow_id}/evaluation-fixture-sets", json={"records": [{
+        "input_hash": graph_hash({"input": "2+2"}), "case_ordinal": 1, "ordinal": 1,
+        "node_id": "n1", "tool": "http", "schema_version": "http_response_v1",
+        "method": "GET", "url": "https://example.invalid", "response_status": 200,
+        "response_body": "private fixture response",
+    }]})
+    assert fixture.status_code == 201, fixture.text
+    fixture_id = fixture.json()["id"]
+    payload = dict(payload, fixture_set_id=fixture_id)
+    with SessionLocal() as db:
+        workflow = db.get(models.Workflow, UUID(workflow_id))
+        run = models.WorkflowRun(workflow_version_id=workflow.draft_version_id, status="failed", input_text="2+2")
+        db.add(run)
+        db.commit()
+        other_root = "/api/run-repairs/" + _candidate(workflow_id, str(run.id))
+    for repair_root in (root, other_root):
+        started = client.post(f"{repair_root}/validations", json=payload)
+        assert started.status_code == 200, started.text
+    other_job_id = client.get(other_root).json()["validations"][0]["id"]
+    assert client.delete(f"{root}/evidence").status_code == 200
+    with SessionLocal() as db:
+        row = db.get(models.EvaluationFixtureSet, UUID(fixture_id))
+        assert row is not None and row.records_json == []
+    repair_jobs.dispatch(UUID(other_job_id), runner=lambda *_: pytest.fail("erased fixture dispatched"))
+    assert client.get(other_root).json()["validations"][0]["summary"] == {
+        "reason": "evidence_erased", "content_unavailable": True,
+    }
+    rejected = client.post(f"{other_root}/validations", json=payload)
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"]["code"] == "fixture_content_erased"
+
+
+@pytest.mark.parametrize("kind", ["agent", "router", "classifier"])
+def test_model_instruction_edits_reach_both_validation_arms(monkeypatch, kind):
+    agent = kind == "agent"
+    labels = {} if agent else {{"router": "routes", "classifier": "categories"}[kind]: ["before", "after"]}
+    graph = valid_graph(
+        [_node("model", kind, **({"instruction": "original prompt"} if agent else {}), **labels)]
+        + ([] if agent else [_node("wrong", "transform", template="wrong"), _node("fixed", "transform", template="fixed")]),
+        [] if agent else [
+            _edge("before", "model", "wrong", "before"), _edge("after", "model", "fixed", "after"),
+            _edge("wrong-end", "wrong", "end"),
+        ],
+    )
+    workflow_id, run_id = _failed_run(graph)
+    changed = deepcopy(graph)
+    changed["nodes"][1]["data"]["instruction"] = "edited prompt"
+    root = f"/api/run-repairs/{_candidate(workflow_id, run_id, changed)}"
+    genai = MagicMock()
+    monkeypatch.setattr("google.genai.Client", genai)
+    generate = genai.return_value.models.generate_content
+
+    def reply(*, config, **_):
+        assert 0 < config.max_output_tokens <= 2048
+        assert config.http_options.retry_options.attempts == 1
+        edited = "edited prompt" in config.system_instruction
+        if agent:
+            answer = "fixed" if edited else "wrong"
+        else:
+            answer = json.dumps({"route": "after" if edited else "before", "reasoning": "mocked"})
+        return MagicMock(text=answer, usage_metadata=None)
+
+    generate.side_effect = reply
+    response = client.post(f"{root}/validations", json={
+        "expected_output": "fixed", **_dataset(workflow_id, text="another input", expected="fixed"),
+    })
+    assert response.status_code == 200, response.text
+    validation = response.json()["validation"]
+    assert validation["status"] == "passed", validation
+    prompts = [call.kwargs["config"].system_instruction for call in generate.call_args_list]
+    assert len(prompts) == 4
+    assert sum("edited prompt" in prompt for prompt in prompts) == 2
+    if not agent:
+        suffix = {
+            "router": 'Analyze the input and choose exactly one route from: "before", "after". Return the route key and brief reasoning.',
+            "classifier": 'Classify the input into exactly one category from: "before", "after". Return the category key and brief reasoning.',
+        }[kind]
+        assert set(prompts) == {suffix, f"edited prompt\n\n{suffix}"}
+    generate.reset_mock()
+    exhausted = client.post(f"{root}/validations", json={
+        "expected_output": "fixed", "budget": {"max_total_tokens": 1},
+    }).json()["validation"]
+    assert exhausted["status"] == "incomplete", exhausted
+    assert exhausted["summary"]["reason"] == "token_budget_exceeded"
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize("tool_type,fixtures,allowed", [
+    ("calculator", False, True), ("http", True, True), ("http", False, False), ("search", True, False),
+])
+def test_repair_agent_tools_only_allow_local_or_fixture_replay(tool_type, fixtures, allowed):
+    graph = valid_graph([
+        _node("agent", "agent", tools=[{"kind": "node", "nodeId": "tool"}]),
+        _node("tool", "tool", toolType=tool_type),
+    ])
+    assert ("agent" not in run_repair._blocked_nodes(graph, fixtures=fixtures)) is allowed
+
+
+def test_later_regression_revokes_validated_adoption(queued_repair):
+    root, payload = queued_repair
+    repair = client.get(root).json()
+    candidate_id = UUID(repair["candidate_version_id"])
+    for regress in (False, True):
+        started = client.post(f"{root}/validations", json=payload)
+        assert started.status_code == 200, started.text
+
+        def execute(version, text):
+            if text == "2+2":
+                return "4.0" if version.id == candidate_id else "wrong"
+            return "wrong" if regress and version.id == candidate_id else "6.0"
+
+        repair_jobs.dispatch(UUID(started.json()["validation"]["id"]), runner=execute)
+        latest = client.get(root).json()["validations"][0]
+        assert latest["status"] == ("regressed" if regress else "passed"), latest
+    result = client.post(f"{root}/adopt", json={"expected_draft_revision": 1, "adoption_mode": "validated"})
+    assert result.status_code == 409, result.text
+    with SessionLocal() as db:
+        workflow = db.get(models.Workflow, UUID(repair["workflow_id"]))
+        assert workflow.draft_version_id == UUID(repair["base_version_id"])
+        assert workflow.published_version_id is None
+
+
+@pytest.mark.parametrize("regression_count", [99, 100])
+def test_case_cap_applies_after_focal_deduplication(queued_repair, regression_count):
+    root, payload = queued_repair
+    repair = client.get(root).json()
+    dataset_id = UUID(payload["dataset_id"])
+    with SessionLocal() as db:
+        db.add_all([
+            models.DatasetItem(dataset_id=dataset_id, input_text="2+2", expected_output="4.0",
+                               tags={"source_run": repair["source_run_id"]})
+            for _ in range(2)
+        ] + [
+            models.DatasetItem(dataset_id=dataset_id, input_text=str(i), expected_output=str(i))
+            for i in range(regression_count - 1)
+        ])
+        db.commit()
+    response = client.post(f"{root}/validations", json=payload)
+    if regression_count == 100:
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == {"code": "case_limit", "max_cases": 100}
+    else:
+        assert response.status_code == 200, response.text
+        with SessionLocal() as db:
+            snapshot = db.get(models.EvaluationSnapshot, UUID(response.json()["validation"]["snapshot_id"]))
+            assert snapshot.item_count == 100
+
+
 @pytest.mark.parametrize("message, status", [("2+2", "already_satisfied"), ("wrong", "incomplete")])
 def test_chat_fixture_matches_arguments_without_touching_credentials(monkeypatch, message, status):
     graph = _graph("Chat")

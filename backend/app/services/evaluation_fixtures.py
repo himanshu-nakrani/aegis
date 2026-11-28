@@ -149,9 +149,11 @@ def create_set(
 def get_set(db: Session, *, fixture_set_id: UUID, workflow_id: UUID, user_id: UUID):
     row = db.query(models.EvaluationFixtureSet).filter_by(
         id=fixture_set_id, workflow_id=workflow_id, user_id=user_id,
-    ).first()
+    ).populate_existing().first()
     if row is None:
         raise HTTPException(404, "Fixture set not found")
+    if not row.records_json:
+        raise HTTPException(409, {"code": "fixture_content_erased"})
     return row
 
 

@@ -521,6 +521,7 @@ def generate_structured(
     contents: str,
     schema: type[_TModel],
     on_usage: Any | None = None,
+    extra_config: dict[str, Any] | None = None,
 ) -> _TModel:
     """One-shot structured (JSON) generation validated into ``schema``."""
     from app.services.tracing import model_call_span
@@ -538,6 +539,7 @@ def generate_structured(
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
                     response_schema=schema,
+                    **(extra_config or {}),
                 ),
             )
             call.set_usage_from(response)

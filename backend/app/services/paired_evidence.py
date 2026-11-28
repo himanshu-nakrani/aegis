@@ -99,9 +99,7 @@ def freeze_exact_cases(
             raise HTTPException(409, {"code": "dataset_changed"})
         rows = db.query(models.DatasetItem).filter_by(dataset_id=dataset_id).order_by(
             models.DatasetItem.created_at, models.DatasetItem.id,
-        ).limit(MAX_CASES + 1).all()
-        if len(rows) >= MAX_CASES:
-            raise HTTPException(422, {"code": "case_limit", "max_cases": MAX_CASES})
+        ).yield_per(MAX_CASES + 1)
         for row in rows:
             tags = deepcopy(row.tags or {})
             source_id = tags.get("source_run")
@@ -123,6 +121,8 @@ def freeze_exact_cases(
                 None, "regression", case,
                 {"dataset_item_id": str(row.id), "tags": tags},
             ))
+            if len(cases) > MAX_CASES:
+                raise HTTPException(422, {"code": "case_limit", "max_cases": MAX_CASES})
     for _, _, case, _ in cases:
         if len(case["input"]) > MAX_CASE_CHARS or len(case["expected"] or "") > MAX_CASE_CHARS:
             raise HTTPException(422, {"code": "case_content_limit"})
