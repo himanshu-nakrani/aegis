@@ -61,25 +61,28 @@ def preview_session_history(run: models.WorkflowRun) -> dict:
 
 
 def freeze_exact_cases(
-    db: Session, *, run: models.WorkflowRun, workflow: models.Workflow,
+    db: Session, *, run: models.WorkflowRun | None, workflow: models.Workflow,
     expected_output: str | None, dataset_id: UUID | None, dataset_revision: int | None,
     fixture_set: models.EvaluationFixtureSet | None = None,
     budget: ExactBudget | None = None,
     history_hash: str | None = None,
     evaluator: Evaluator = "exact",
     mode: ComparisonMode = "paired",
+    purpose: str = "repair_validation",
+    release_binding: dict | None = None,
 ) -> tuple[models.EvaluationSnapshot, list[models.EvaluationSnapshotItem]]:
-    assert_no_authoring_preview(run)
-    history = preview_session_history(run)
+    history = preview_session_history(run) if run is not None else {"history_hash": None, "session_scoped": False}
+    if run is not None:
+        assert_no_authoring_preview(run)
     if history_hash is not None and history_hash != history["history_hash"]:
         raise HTTPException(409, {"code": "session_context_changed"})
-    focal = {"input": run.input_text, "expected": expected_output if evaluator == "exact" else None}
+    focal = {"input": run.input_text, "expected": expected_output if evaluator == "exact" else None} if run else None
     cases = [(run.id, "repair_focal", focal, {
         "expectation_origin": "human" if focal["expected"] is not None else None,
         "session_history": history["history"] if history_hash else [],
         "session_context": "frozen" if history_hash else "context_free",
         "historically_session_scoped": history["session_scoped"],
-    })]
+    })] if run else []
     if dataset_id is not None:
         dataset = db.query(models.Dataset).filter_by(
             id=dataset_id, user_id=workflow.user_id, workflow_id=workflow.id,
@@ -114,7 +117,7 @@ def freeze_exact_cases(
                     if provenance:
                         assert_no_authoring_preview(provenance)
             case = {"input": row.input_text, "expected": row.expected_output if evaluator == "exact" else None}
-            if source_id == str(run.id) and case == focal and not history_hash:
+            if run and source_id == str(run.id) and case == focal and not history_hash:
                 continue
             cases.append((
                 None, "regression", case,
@@ -123,6 +126,13 @@ def freeze_exact_cases(
     for _, _, case, _ in cases:
         if len(case["input"]) > MAX_CASE_CHARS or len(case["expected"] or "") > MAX_CASE_CHARS:
             raise HTTPException(422, {"code": "case_content_limit"})
+    if not cases:
+        raise HTTPException(422, {"code": "evaluation_cases_missing"})
+    reuse_count = 0
+    if dataset_id is not None:
+        reuse_count = db.query(models.EvaluationSnapshot).filter_by(
+            workflow_id=workflow.id, dataset_id=dataset_id,
+        ).count()
     plan = {
         "policy": POLICY,
         "evaluator": evaluator,
@@ -136,7 +146,14 @@ def freeze_exact_cases(
         "budget": (budget or ExactBudget()).model_dump(),
         "session_context": "frozen" if history_hash else "context_free",
         "historically_session_scoped": history["session_scoped"],
+        "purpose": purpose,
+        "selection": {
+            "focal_used_during_repair": run is not None,
+            "prior_dataset_snapshots": reuse_count,
+        },
     }
+    if release_binding is not None:
+        plan["release_binding"] = release_binding
     snapshot = models.EvaluationSnapshot(
         user_id=workflow.user_id, workflow_id=workflow.id,
         dataset_id=dataset_id, dataset_revision=dataset_revision,
@@ -181,7 +198,9 @@ def score_pair(plan: dict, item: models.EvaluationSnapshotItem, outputs: dict[st
         "base_execution_success": outputs["base"] is not None,
         "candidate_execution_success": outputs["candidate"] is not None,
         "base_content_status": "NOT_APPLICABLE" if base_score is None else "SCORED",
-        "base_content_reason": "baseline_workflow_failed" if base_score is None else None,
+        "base_content_reason": (
+            "no_published_baseline" if plan.get("release_binding", {}).get("first_release") else "baseline_workflow_failed"
+        ) if base_score is None else None,
         "candidate_content_status": "NOT_APPLICABLE" if candidate_score is None else "SCORED",
         "session_context": metadata.get("session_context", "context_free"),
         "historically_session_scoped": metadata.get("historically_session_scoped", False),
@@ -190,11 +209,25 @@ def score_pair(plan: dict, item: models.EvaluationSnapshotItem, outputs: dict[st
 
 def reduce_exact_pairs(plan: dict, cases: list[dict], *, planned: int) -> tuple[str, dict]:
     comparable = [case for case in cases if case["delta"] is not None]
+    release_check = plan.get("purpose") == "release_check"
+    first_release = release_check and plan["release_binding"]["first_release"]
+    planned_arms = planned if first_release else 2 * planned
+    scored_arms = sum(sum(case[f"{arm}_score"] is not None for arm in ("base", "candidate")) for case in cases)
+    baseline_na = 0 if first_release else sum(case["base_score"] is None for case in cases)
     summary = {
         "publishable": False, "comparison_policy": plan["policy"],
         "planned_cases": planned, "comparable_cases": len(comparable),
-        "regression_cases": planned - 1, "cases": cases,
+        "regression_cases": planned if release_check else planned - 1, "cases": cases,
         "evaluator": plan["evaluator"], "comparison_mode": plan.get("mode", "paired"),
+        "purpose": plan.get("purpose", "repair_validation"),
+        "coverage": {
+            "planned_arms": planned_arms, "finished_arms": len(cases) * (1 if first_release else 2),
+            "required_applicable_arms": planned_arms - baseline_na,
+            "scored_applicable_arms": scored_arms, "baseline_not_applicable": baseline_na,
+            "comparable_regression_cases": sum(case["origin"] == "regression" for case in comparable),
+        },
+        "execution_safety": plan.get("execution_safety"),
+        "selection": plan.get("selection"),
     }
     if plan["evaluator"] == "valid_json":
         summary["reference_notice"] = "No reference answer; limited correctness evidence"
@@ -205,13 +238,17 @@ def reduce_exact_pairs(plan: dict, cases: list[dict], *, planned: int) -> tuple[
     if len(cases) != planned:
         return "incomplete", dict(summary, reason="incomplete_coverage")
     regressions = [
-        case["ordinal"] for case in cases[1:]
+        case["ordinal"] for case in (cases if release_check else cases[1:])
         if case["base_score"] is not None and (case["delta"] is None or case["delta"] < 0)
     ]
     if regressions:
         return "regressed", dict(summary, reason="regression_detected", regressed_cases=regressions)
     if any(case["candidate_score"] is None or case["candidate_score"] < plan.get("candidate_threshold", 5) for case in cases):
         return "failed", dict(summary, reason="target_not_met")
+    if release_check:
+        if planned < plan["min_cases"] or (not first_release and len(comparable) != planned):
+            return "incomplete", dict(summary, reason="release_coverage_missing")
+        return "passed", dict(summary, classification="release_check_passed")
     if cases[0]["base_score"] is None:
         if len(comparable) < plan["min_comparable_cases"] or planned < plan["min_cases"]:
             return "incomplete", dict(summary, reason="regression_coverage_missing")

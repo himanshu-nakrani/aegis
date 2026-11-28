@@ -357,6 +357,7 @@ def test_api_validation_already_satisfied_and_unvalidated_adopt_does_not_publish
         json={
             "expected_draft_revision": current.json()["draft_revision"],
             "adoption_mode": "unvalidated",
+            "acknowledge_unvalidated": True,
         },
     )
     assert adopted.status_code == 200, adopted.text
@@ -443,6 +444,49 @@ def test_durable_validation_replays_frozen_dataset_and_reports_regression(monkey
     conflict = client.post(f"/api/run-repairs/{repair_id}/validations", json=payload)
     assert conflict.status_code == 409
     assert conflict.json()["detail"]["code"] == "dataset_changed"
+
+
+def test_scenario_22_adoption_cannot_authorize_release_without_a_separate_frozen_check(queued_repair):
+    root, payload = queued_repair
+    details = client.get(root).json()
+    workflow_id, candidate = details["workflow_id"], details["candidate_version_id"]
+    validation = client.post(f"{root}/validations", json=payload).json()["validation"]
+    repair_jobs.dispatch(UUID(validation["id"]), runner=lambda version, text: (
+        "6.0" if text == "3+3" else "4.0" if str(version.id) == candidate else "5"
+    ))
+    adopted = client.post(f"{root}/adopt", json={"expected_draft_revision": 1, "adoption_mode": "validated"})
+    assert adopted.status_code == 200, adopted.text
+    publish = f"/api/workflows/{workflow_id}/publish"
+    for proof in ({}, {"release_check_id": validation["id"]}):
+        denied = client.post(publish, json={"version_id": candidate, **proof})
+        assert denied.json()["detail"]["code"] == "release_check_required"
+    assert client.post(f"/api/datasets/{payload['dataset_id']}/items", json={
+        "input_text": "5+5", "expected_output": "10.0",
+    }).status_code == 201
+    check = client.post(f"{root}/release-checks", json={"dataset_id": payload["dataset_id"], "dataset_revision": 2})
+    assert check.status_code == 201, check.text
+    check_id = check.json()["id"]
+    repair_jobs.dispatch(UUID(check_id), runner=lambda version, text: "6.0" if text == "3+3" else "10.0")
+    result = client.post(publish, json={"version_id": candidate, "release_check_id": check_id})
+    assert result.status_code == 200, result.text
+
+
+def test_scenario_25_reused_dataset_and_new_rubric_keep_distinct_attempts(queued_repair):
+    root, payload = queued_repair
+    def run_attempt(options, output):
+        job = client.post(f"{root}/validations", json=options).json()["validation"]
+        repair_jobs.dispatch(UUID(job["id"]), runner=lambda *_: output)
+        return job
+
+    first = run_attempt(payload, "4.0")
+    second = run_attempt({**payload, "evaluator": "valid_json"}, "{}")
+    attempts = {row["id"]: row for row in client.get(root).json()["validations"]}
+    assert first["snapshot_id"] != second["snapshot_id"]
+    assert attempts[first["id"]]["summary"]["evaluator"] == "exact"
+    summary = attempts[second["id"]]["summary"]
+    assert summary["evaluator"] == "valid_json"
+    assert summary["selection"] == {"prior_dataset_snapshots": 1, "focal_used_during_repair": True}
+    assert summary["coverage"]["planned_arms"] == summary["coverage"]["scored_applicable_arms"] == 4
 
 
 @pytest.fixture
@@ -560,7 +604,7 @@ def test_scenario_20_repair_mutation_keys_return_original_ids_and_reject_changed
     assert candidate.status_code == 200, candidate.text
     changed = client.post(f"{root}/candidate", json={"proposal_id": str(uuid4())}, headers=headers)
     assert changed.json()["detail"]["code"] == "idempotency_conflict"
-    adoption_request = {"expected_draft_revision": 1, "adoption_mode": "unvalidated"}
+    adoption_request = {"expected_draft_revision": 1, "adoption_mode": "unvalidated", "acknowledge_unvalidated": True}
     adopted = client.post(f"{root}/adopt", json=adoption_request, headers=headers)
     assert adopted.status_code == 200, adopted.text
     assert client.post(f"{root}/adopt", json=adoption_request, headers=headers).json() == adopted.json()
@@ -996,7 +1040,7 @@ def test_manual_repair_rejects_hidden_runtime_changes_and_adopt_never_syncs_sche
     assert client.post(f"/api/run-repairs/{repair_id}/candidate").status_code == 200
     monkeypatch.setattr("app.services.draft_graph.sync_workflow_schedule", lambda *_, **__: pytest.fail("schedule synced"))
     adopted = client.post(f"/api/run-repairs/{repair_id}/adopt", json={
-        "expected_draft_revision": 1, "adoption_mode": "unvalidated",
+        "expected_draft_revision": 1, "adoption_mode": "unvalidated", "acknowledge_unvalidated": True,
     })
     assert adopted.status_code == 200, adopted.text
     assert adopted.json()["state"] == "adopted"

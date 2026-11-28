@@ -27,13 +27,18 @@ function Result({ validation }: { validation: RepairValidation }) {
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
       <div>
-        <h3 className="font-semibold">{summary.recovery_notice ?? titles[status] ?? status}</h3>
+        <h3 className="font-semibold">{summary.purpose === "release_check" ? `Release check: ${status}` : summary.recovery_notice ?? titles[status] ?? status}</h3>
         {summary.comparison_notice && <p className="text-xs text-muted">{summary.comparison_notice}</p>}
         {summary.reference_notice && <p className="text-xs text-muted">{summary.reference_notice}</p>}
         <p className="text-xs text-muted">{summary.reason?.replaceAll("_", " ")}</p>
         <p className="mt-1 text-xs text-muted">
           {summary.comparable_cases ?? 0}/{summary.planned_cases ?? 0} comparable cases · {summary.regression_cases ?? 0} planned regressions
         </p>
+        {summary.coverage && <p className="text-xs text-muted">
+          {summary.coverage.scored_applicable_arms}/{summary.coverage.required_applicable_arms} applicable arms scored · {summary.coverage.finished_arms}/{summary.coverage.planned_arms} arms finished · {summary.coverage.baseline_not_applicable} baseline arms not applicable
+        </p>}
+        {summary.selection?.focal_used_during_repair && <p className="text-xs text-muted">Focal case used during repair; not held out.</p>}
+        {!!summary.selection?.prior_dataset_snapshots && <p className="text-xs text-muted">Regression dataset reused; not independent validation.</p>}
       </div>
       {summary.cases?.map((item) => (
         <div key={item.ordinal} className="space-y-2 rounded border border-border p-3">

@@ -16,6 +16,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.db import models
+from app.services.credentials import get_user_credential
 from app.services.draft_graph import (
     DraftConflict,
     adopt_draft,
@@ -237,27 +238,70 @@ def create_candidate(db: Session, repair: models.RunRepair, *, proposal_id: UUID
     return version
 
 
-def _manifest(db: Session, workflow: models.Workflow, version: models.WorkflowVersion) -> models.ExecutionManifest:
+def _manifest_values(db: Session, workflow: models.Workflow, version: models.WorkflowVersion) -> tuple[dict, str]:
     resolved_graph = resolve_evidence_prompts(db, workflow.user_id, version.graph_json)
+    dependencies = []
+    for node in version.graph_json.get("nodes", []):
+        data = node.get("data") or {}
+        bindings = [data, *(ref for ref in data.get("tools", []) or [] if isinstance(ref, dict) and ref.get("kind") == "mcp")]
+        for binding in bindings:
+            identity, name = binding.get("credentialId"), binding.get("credentialName")
+            if identity or name:
+                try:
+                    credential = get_user_credential(db, workflow.user_id, UUID(str(identity)) if identity else None, name)
+                except ValueError:
+                    credential = None
+                if credential is None:
+                    raise HTTPException(404, {"code": "credential_not_found"})
+                dependencies.append((str(credential.id), credential.execution_generation, graph_hash(credential.mcp_tool_cache or {})))
+        if data.get("kbSource") == "library":
+            try:
+                library = db.get(models.KnowledgeBase, UUID(str(data.get("knowledgeBaseId"))))
+            except ValueError:
+                library = None
+            if library is None or library.user_id != workflow.user_id:
+                raise HTTPException(404, {"code": "knowledge_base_not_found"})
+            if library.active_revision_id:
+                assert_revision_allowed(db, revision_id=library.active_revision_id, knowledge_base_id=library.id)
+            dependencies.append((str(library.id), str(library.active_revision_id), library.access_generation))
+    return resolved_graph, graph_hash({
+        "version": str(version.id), "graph": graph_hash(version.graph_json),
+        "resolved_graph": graph_hash(resolved_graph), "dependencies": dependencies,
+        "knowledge": str(workflow.active_knowledge_revision_id),
+        "knowledge_access": workflow.knowledge_access_generation,
+    })
+
+
+def _manifest(db: Session, workflow: models.Workflow, version: models.WorkflowVersion) -> models.ExecutionManifest:
+    resolved_graph, content_hash = _manifest_values(db, workflow, version)
     manifest = models.ExecutionManifest(
         user_id=workflow.user_id,
         workflow_id=workflow.id,
         workflow_version_id=version.id,
         graph_hash=version.graph_hash or graph_hash(version.graph_json),
-        content_hash=graph_hash(
-            {
-                "version": str(version.id),
-                "graph": version.graph_hash or graph_hash(version.graph_json),
-                "resolved_graph": graph_hash(resolved_graph),
-                "knowledge": str(workflow.active_knowledge_revision_id) if workflow.active_knowledge_revision_id else None,
-            }
-        ),
+        content_hash=content_hash,
         knowledge_revision_id=workflow.active_knowledge_revision_id,
         resolved_graph_json=resolved_graph,
     )
     db.add(manifest)
     db.flush()
     return manifest
+
+
+def dependencies_current(db: Session, validation: models.RunRepairValidation, workflow: models.Workflow) -> bool:
+    try:
+        for manifest_id in (validation.base_manifest_id, validation.candidate_manifest_id):
+            manifest = db.get(models.ExecutionManifest, manifest_id)
+            if manifest is None or manifest.workflow_id != workflow.id or manifest.user_id != workflow.user_id:
+                return False
+            version = db.get(models.WorkflowVersion, manifest.workflow_version_id)
+            if version is None or version.workflow_id != workflow.id:
+                return False
+            if _manifest_values(db, workflow, version)[1] != manifest.content_hash:
+                return False
+    except (HTTPException, KnowledgeAccessDenied):
+        return False
+    return validation_sources_allowed(db, validation)
 
 
 def _default_runner(_version: models.WorkflowVersion, _text: str) -> str:
@@ -431,6 +475,76 @@ def prepare_validation(
     return validation
 
 
+def prepare_release_check(
+    db: Session, repair: models.RunRepair, *, dataset_id: UUID, dataset_revision: int,
+) -> models.RunRepairValidation:
+    workflow = db.query(models.Workflow).filter_by(id=repair.workflow_id, user_id=repair.user_id).with_for_update().first()
+    if (
+        workflow is None or repair.state != "adopted" or not repair.candidate_version_id
+    ):
+        raise HTTPException(409, {"code": "adopted_draft_required"})
+    adopted = db.get(models.WorkflowVersion, repair.candidate_version_id)
+    candidate = authoring_version(db, workflow)
+    base = db.get(models.WorkflowVersion, workflow.published_version_id) if workflow.published_version_id else candidate
+    if candidate is None or base is None or adopted is None or candidate.version_number < adopted.version_number:
+        raise HTTPException(409, {"code": "release_version_unavailable"})
+    binding = {
+        "policy": "repair_release_exact_v1",
+        "draft_revision": workflow.draft_revision,
+        "published_version_id": str(workflow.published_version_id) if workflow.published_version_id else None,
+        "first_release": workflow.published_version_id is None,
+    }
+    snapshot, _ = freeze_exact_cases(
+        db, run=None, workflow=workflow, expected_output=None, dataset_id=dataset_id,
+        dataset_revision=dataset_revision, purpose="release_check", release_binding=binding,
+    )
+    validation = models.RunRepairValidation(
+        repair_id=repair.id, candidate_version_id=candidate.id,
+        base_manifest_id=_manifest(db, workflow, base).id, candidate_manifest_id=_manifest(db, workflow, candidate).id,
+        evaluation_snapshot_id=snapshot.id, status="queued",
+        summary_json={"purpose": "release_check", "publishable": False, "cases": []},
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(validation)
+    db.flush()
+    return validation
+
+
+def require_release_check(
+    db: Session, workflow: models.Workflow, version: models.WorkflowVersion, check_id: UUID | None,
+) -> None:
+    adopted = db.query(models.RunRepair.id).join(
+        models.WorkflowVersion, models.WorkflowVersion.id == models.RunRepair.candidate_version_id,
+    ).filter(
+        models.RunRepair.workflow_id == workflow.id, models.RunRepair.adopted_at.is_not(None),
+        models.WorkflowVersion.version_number <= version.version_number,
+    ).first()
+    if version.version_kind != "repair_candidate" and adopted is None:
+        return
+    check = db.get(models.RunRepairValidation, check_id) if check_id else None
+    repair = db.get(models.RunRepair, check.repair_id) if check else None
+    if not check or not repair or repair.workflow_id != workflow.id or repair.user_id != workflow.user_id:
+        raise HTTPException(409, {"code": "release_check_required"})
+    snapshot = db.get(models.EvaluationSnapshot, check.evaluation_snapshot_id)
+    plan = snapshot.plan_json or {} if snapshot else {}
+    binding = plan.get("release_binding", {})
+    now = datetime.now(timezone.utc)
+    created = check.created_at.replace(tzinfo=timezone.utc) if check.created_at.tzinfo is None else check.created_at
+    if (
+        repair.state != "adopted" or check.status != "passed" or check.candidate_version_id != version.id
+        or workflow.draft_version_id != version.id or not snapshot or snapshot.user_id != workflow.user_id
+        or plan.get("content_unavailable") or plan.get("purpose") != "release_check"
+        or binding.get("policy") != "repair_release_exact_v1"
+        or binding.get("draft_revision") != workflow.draft_revision or now - created > timedelta(days=1)
+        or binding.get("published_version_id") != (str(workflow.published_version_id) if workflow.published_version_id else None)
+        or not dependencies_current(db, check, workflow)
+    ):
+        raise HTTPException(409, {"code": "release_check_required"})
+    dataset = db.get(models.Dataset, snapshot.dataset_id)
+    if dataset is None or dataset.user_id != workflow.user_id or dataset.revision != snapshot.dataset_revision:
+        raise HTTPException(409, {"code": "release_check_required"})
+
+
 def execute_validation(
     db: Session, validation: models.RunRepairValidation, *,
     runner: ArmRunner | None = None,
@@ -490,8 +604,9 @@ def execute_validation(
         for item in items[len(cases):]:
             if checkpoint:
                 checkpoint("running", dict(summary, in_flight_case=item.ordinal))
-            order = ["base", "candidate"] if item.ordinal % 2 else ["candidate", "base"]
-            outputs = {}
+            first_release = plan.get("release_binding", {}).get("first_release", False)
+            order = ["candidate"] if first_release else ["base", "candidate"] if item.ordinal % 2 else ["candidate", "base"]
+            outputs = {"base": None} if first_release else {}
             try:
                 for arm in order:
                     if checkpoint:
@@ -576,6 +691,18 @@ def adopt(
     require_current_base(db, repair)
     if expected_revision != repair.base_draft_revision:
         raise HTTPException(409, {"code": "base_changed"})
+    workflow = db.query(models.Workflow).filter_by(id=repair.workflow_id).with_for_update().first()
+    if workflow is not None:
+        db.refresh(workflow)
+        candidate = db.get(models.WorkflowVersion, repair.candidate_version_id)
+        if candidate is None or candidate.workflow_id != workflow.id:
+            raise HTTPException(409, {"code": "candidate_unavailable"})
+        try:
+            _manifest_values(db, workflow, candidate)
+            if workflow.active_knowledge_revision_id:
+                assert_revision_allowed(db, revision_id=workflow.active_knowledge_revision_id, workflow_id=workflow.id)
+        except KnowledgeAccessDenied:
+            raise HTTPException(409, {"code": "source_revoked"}) from None
     if mode == "validated":
         passed = (
             db.query(models.RunRepairValidation)
@@ -587,18 +714,12 @@ def adopt(
             .all()
         )
         if not any(
-            row.summary_json.get("comparison_policy") == POLICY and validation_sources_allowed(db, row)
+            row.summary_json.get("comparison_policy") == POLICY
+            and row.summary_json.get("purpose", "repair_validation") == "repair_validation"
+            and workflow is not None and dependencies_current(db, row, workflow)
             for row in passed
         ):
             raise HTTPException(status_code=409, detail="Validated adoption requires a passing comparison")
-    workflow = (
-        db.query(models.Workflow)
-        .filter(models.Workflow.id == repair.workflow_id)
-        .with_for_update()
-        .first()
-    )
-    if workflow is not None:
-        db.refresh(workflow)
     version = db.get(models.WorkflowVersion, repair.candidate_version_id)
     if workflow is None or version is None:
         raise HTTPException(status_code=404, detail="Repair target not found")

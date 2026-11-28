@@ -26,6 +26,7 @@ from app.services.run_repair import (
     create_candidate,
     execute_graph_text,
     open_repair,
+    prepare_release_check,
     prepare_validation,
     public_repair,
     record_context,
@@ -72,6 +73,14 @@ class RepairValidationBody(BaseModel):
 class RepairAdoptBody(BaseModel):
     expected_draft_revision: int
     adoption_mode: str
+    acknowledge_unvalidated: bool = False
+
+
+class ReleaseCheckBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    dataset_id: UUID
+    dataset_revision: int = Field(ge=0)
 
 
 class FixtureSetBody(BaseModel):
@@ -323,6 +332,29 @@ def get_validation_context(
     return preview_session_history(run)
 
 
+@router.post("/{repair_id}/release-checks", status_code=201)
+def post_release_check(
+    repair_id: UUID, payload: ReleaseCheckBody,
+    db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id),
+    idempotency_key: IdempotencyKey = None,
+):
+    repair = _repair(db, user_id, repair_id)
+    key = f"release:{idempotency_key}" if idempotency_key else None
+    payload_hash = graph_hash(payload.model_dump(mode="json")) if key else None
+    if key:
+        existing = repair_jobs.find_retry(db, repair, key, payload_hash)
+        if existing:
+            return _validation_out(db, existing)
+    validation = prepare_release_check(db, repair, dataset_id=payload.dataset_id, dataset_revision=payload.dataset_revision)
+    repair_jobs.enqueue(db, repair, validation, key=key, payload_hash=payload_hash)
+    check_id = validation.id
+    db.commit()
+    if settings.run_execution_mode == "inline":
+        repair_jobs.dispatch(check_id, runner=execute_graph_text)
+    db.refresh(validation)
+    return _validation_out(db, validation)
+
+
 def _validation_out(db: Session, validation: models.RunRepairValidation) -> dict:
     allowed = validation_sources_allowed(db, validation)
     return {
@@ -395,6 +427,8 @@ def post_adopt(
     idempotency_key: IdempotencyKey = None,
 ):
     repair = _repair(db, user_id, repair_id)
+    if payload.adoption_mode == "unvalidated" and not payload.acknowledge_unvalidated:
+        raise HTTPException(422, {"code": "unvalidated_acknowledgment_required"})
     receipt = repair_mutations.reserve(
         db, owner_id=user_id, operation="adopt", key=idempotency_key,
         payload=payload.model_dump(mode="json"), repair_id=repair_id,

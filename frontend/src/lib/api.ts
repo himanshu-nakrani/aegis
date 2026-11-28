@@ -1158,6 +1158,7 @@ export const api = {
       body: JSON.stringify({
         expected_draft_revision: expectedDraftRevision,
         adoption_mode: adoptionMode,
+        acknowledge_unvalidated: adoptionMode === "unvalidated",
       }),
     }),
   getRunLlmCalls: (id: string) => request<LlmCall[]>(`/api/runs/${id}/llm-calls`),
@@ -1794,6 +1795,16 @@ export interface RepairValidation {
   summary: {
     reason?: string;
     evaluator?: RepairValidationOptions["evaluator"];
+    purpose?: string;
+    coverage?: {
+      planned_arms: number;
+      finished_arms: number;
+      required_applicable_arms: number;
+      scored_applicable_arms: number;
+      baseline_not_applicable: number;
+      comparable_regression_cases: number;
+    };
+    selection?: { focal_used_during_repair: boolean; prior_dataset_snapshots: number } | null;
     recovery_notice?: string;
     comparison_notice?: string;
     reference_notice?: string;
