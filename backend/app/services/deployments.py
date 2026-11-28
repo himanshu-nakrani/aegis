@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import time
@@ -22,6 +23,67 @@ from app.services.crypto import DecryptionError, decrypt_value, encrypt_value, e
 CredentialKind = Literal["invoke_key", "webhook_secret", "chat_token"]
 
 WEBHOOK_WINDOW_SECONDS = 300
+# Slack retries a delivery (same event_id, fresh timestamp/signature) for
+# several minutes after the original; keep event_id receipts past that.
+SLACK_EVENT_RECEIPT_SECONDS = 3600
+_SLACK_EVENT_ID_RE = re.compile(r"[A-Za-z0-9]{1,100}")
+
+
+class DuplicateEventDelivery(Exception):
+    """A verified event delivery that was already accepted (replay or Slack retry)."""
+
+
+def _slack_event_id(raw_body: bytes) -> str | None:
+    try:
+        parsed = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError):
+        parsed = None
+    event_id = parsed.get("event_id") if isinstance(parsed, dict) else None
+    if isinstance(event_id, str) and _SLACK_EVENT_ID_RE.fullmatch(event_id):
+        return event_id
+    return None
+
+
+def _record_slack_receipt(
+    db: Session,
+    deployment: models.WorkflowDeployment,
+    signing_secret_fingerprint: str,
+    signature: str,
+    timestamp: str,
+    raw_body: bytes,
+) -> None:
+    event_id = _slack_event_id(raw_body)
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    # Delete before the savepoint so SQLite has an outer write transaction:
+    # releasing the savepoint alone must not commit the receipt.
+    if event_id is not None:
+        db.query(models.SlackEventReceipt).filter(
+            models.SlackEventReceipt.expires_at < now,
+        ).delete(synchronize_session=False)
+        receipt = models.SlackEventReceipt(
+            signing_secret_fingerprint=signing_secret_fingerprint,
+            event_id=event_id,
+            expires_at=datetime.fromtimestamp(int(timestamp) + SLACK_EVENT_RECEIPT_SECONDS, timezone.utc),
+        )
+        receipt_key = event_id
+    else:
+        db.query(models.DeploymentWebhookReceipt).filter(
+            models.DeploymentWebhookReceipt.deployment_id == deployment.id,
+            models.DeploymentWebhookReceipt.expires_at < now,
+        ).delete(synchronize_session=False)
+        digest = hashlib.sha256(f"{timestamp}:{signature}".encode()).hexdigest()
+        receipt_key = f"slack-sig:{digest}"
+        receipt = models.DeploymentWebhookReceipt(
+            deployment_id=deployment.id,
+            nonce=receipt_key,
+            expires_at=datetime.fromtimestamp(int(timestamp) + WEBHOOK_WINDOW_SECONDS + 1, timezone.utc),
+        )
+    try:
+        with db.begin_nested():
+            db.add(receipt)
+            db.flush()
+    except IntegrityError:
+        raise DuplicateEventDelivery(receipt_key) from None
 
 
 def owner_published_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.Workflow:
@@ -231,6 +293,10 @@ def authenticate_event_webhook(
       ``POST\\n{path}\\n{deployment_id}\\n{timestamp}\\n{nonce}\\n`` with the
       webhook signing secret, plus timestamp window + nonce replay receipt
       (same scheme as invoke; version pinning is implied by the deployment).
+
+    Genuine Slack deliveries (``X-Slack-Signature``) verify against the bound
+    Slack signing secret and record an ``event_id`` receipt; a repeat raises
+    ``DuplicateEventDelivery`` so the caller can ack it without a new run.
     """
     workflow = db.query(models.Workflow).filter(models.Workflow.id == workflow_id).first()
     if not workflow:
@@ -267,7 +333,8 @@ def authenticate_event_webhook(
     if slack_sig or slack_ts:
         from app.services.event_secrets import verify_slack_signature
 
-        verify_slack_signature(db, deployment, slack_sig, slack_ts, raw_body)
+        fingerprint = verify_slack_signature(db, deployment, slack_sig, slack_ts, raw_body)
+        _record_slack_receipt(db, deployment, fingerprint, slack_sig, slack_ts, raw_body)
         return workflow, deployment, version
     timestamp = headers.get("x-aegis-timestamp", "")
     nonce = headers.get("x-aegis-nonce", "")

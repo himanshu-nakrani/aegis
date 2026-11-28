@@ -43,9 +43,9 @@ from sqlalchemy.pool import StaticPool
 from app.config import settings
 from app.db import models
 from app.db.database import Base
-from app.services import event_secrets
+from app.services import deployments, event_secrets
 from app.services.credentials import encrypt_credential_config
-from app.services.deployments import authenticate_event_webhook
+from app.services.deployments import DuplicateEventDelivery, authenticate_event_webhook
 
 # ---------------------------------------------------------------------------
 # Shared constants and helpers
@@ -177,8 +177,9 @@ def build_deployment(
 
 
 def verify(db, deployment, signature: str, timestamp: str, body: bytes) -> None:
-    """Call the subject; a passing verification returns None and raises nothing."""
-    assert event_secrets.verify_slack_signature(db, deployment, signature, timestamp, body) is None
+    """A passing verification returns a fingerprint, not the signing secret."""
+    fingerprint = event_secrets.verify_slack_signature(db, deployment, signature, timestamp, body)
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
 
 
 def assert_rejected(db, deployment, signature, timestamp, body, detail: str) -> None:
@@ -202,7 +203,7 @@ def assert_rejected(db, deployment, signature, timestamp, body, detail: str) -> 
 
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
-    """Freeze ``event_secrets.time`` for the whole module.
+    """Freeze ``event_secrets.time`` (and the receipt clock in ``deployments``).
 
     Autouse because every test that gets past the header checks lands in the
     replay window, and a wall-clock ``str(int(time.time()))`` flakes exactly at
@@ -218,6 +219,7 @@ def clock(monkeypatch):
 
     frozen = _Clock()
     monkeypatch.setattr(event_secrets, "time", frozen)
+    monkeypatch.setattr(deployments, "time", frozen)
     return frozen
 
 
@@ -1027,6 +1029,116 @@ def test_webhook_auth_takes_the_slack_branch_when_only_one_slack_header_present(
     assert excinfo.value.detail == ERR_SIGNATURE
 
 
+def test_webhook_auth_rejects_a_replayed_slack_delivery(db):
+    env = build_deployment(db, bound_team=TEAM)
+    add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
+    body = event_body(team_id=TEAM)
+    headers = slack_headers(SECRET, body)
+    path = f"/v1/webhooks/{env.workflow.id}"
+
+    authenticate_event_webhook(db, env.workflow.id, headers, body, path)
+    db.commit()
+    with pytest.raises(DuplicateEventDelivery):
+        authenticate_event_webhook(db, env.workflow.id, headers, body, path)
+    assert db.query(models.SlackEventReceipt).count() == 1
+
+
+def test_webhook_auth_dedupes_a_slack_retry_on_event_id(db, clock):
+    """Slack retries re-sign the same event_id with a fresh timestamp."""
+    env = build_deployment(db, bound_team=TEAM)
+    add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
+    body = event_body(team_id=TEAM)
+    path = f"/v1/webhooks/{env.workflow.id}"
+
+    authenticate_event_webhook(db, env.workflow.id, slack_headers(SECRET, body), body, path)
+    db.commit()
+    clock.now = float(FROZEN_NOW + 600)
+    retry = slack_headers(SECRET, body, timestamp=str(FROZEN_NOW + 600))
+    with pytest.raises(DuplicateEventDelivery):
+        authenticate_event_webhook(db, env.workflow.id, retry, body, path)
+
+
+def test_webhook_auth_rejects_a_slack_event_replayed_at_another_workflow(db):
+    """Slack's signature does not cover the URL: the same delivery must not
+    fire a second workflow that accepts the same signing secret."""
+    first = build_deployment(db, bound_team=TEAM)
+    add_credential(db, first.user_id, secret=SECRET, team_id=TEAM)
+    second = build_deployment(db, bound_team=TEAM)
+    add_credential(db, second.user_id, secret=SECRET, team_id=TEAM)
+    body = event_body(team_id=TEAM)
+    headers = slack_headers(SECRET, body)
+
+    authenticate_event_webhook(db, first.workflow.id, headers, body, f"/v1/webhooks/{first.workflow.id}")
+    db.commit()
+    with pytest.raises(DuplicateEventDelivery):
+        authenticate_event_webhook(db, second.workflow.id, headers, body, f"/v1/webhooks/{second.workflow.id}")
+
+
+def test_webhook_auth_does_not_dedupe_event_ids_across_signing_secrets(db):
+    first = build_deployment(db, bound_team=OTHER_TEAM)
+    add_credential(db, first.user_id, secret=OTHER_SECRET, team_id=OTHER_TEAM)
+    second = build_deployment(db, bound_team=TEAM)
+    add_credential(db, second.user_id, secret=OTHER_SECRET, team_id=OTHER_TEAM)
+    add_credential(db, second.user_id, name="real-slack-events", secret=SECRET, team_id=TEAM)
+
+    for env, secret, team in [(first, OTHER_SECRET, OTHER_TEAM), (second, SECRET, TEAM)]:
+        body = event_body(team_id=team)
+        authenticate_event_webhook(
+            db, env.workflow.id, slack_headers(secret, body), body, f"/v1/webhooks/{env.workflow.id}"
+        )
+        db.commit()
+
+    assert {(r.signing_secret_fingerprint, r.event_id) for r in db.query(models.SlackEventReceipt)} == {
+        (hashlib.sha256(OTHER_SECRET.encode()).hexdigest(), "Ev0001"),
+        (hashlib.sha256(SECRET.encode()).hexdigest(), "Ev0001"),
+    }
+
+
+def test_webhook_auth_replaces_an_expired_slack_event_receipt(db, clock):
+    env = build_deployment(db, bound_team=TEAM)
+    add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
+    path = f"/v1/webhooks/{env.workflow.id}"
+    body = event_body()
+    authenticate_event_webhook(db, env.workflow.id, slack_headers(SECRET, body), body, path)
+    db.commit()
+
+    timestamp = FROZEN_NOW + deployments.SLACK_EVENT_RECEIPT_SECONDS + 1
+    clock.now = float(timestamp)
+    headers = slack_headers(SECRET, body, timestamp=str(timestamp))
+    authenticate_event_webhook(db, env.workflow.id, headers, body, path)
+    db.commit()
+    with pytest.raises(DuplicateEventDelivery):
+        authenticate_event_webhook(db, env.workflow.id, headers, body, path)
+    assert db.query(models.SlackEventReceipt).count() == 1
+
+
+def test_webhook_auth_rejects_a_replayed_slack_body_without_event_id(db):
+    env = build_deployment(db, bound_team=TEAM)
+    add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
+    body = json.dumps({"type": "event_callback", "team_id": TEAM, "event": {"type": "app_mention"}}).encode()
+    headers = slack_headers(SECRET, body)
+    path = f"/v1/webhooks/{env.workflow.id}"
+
+    authenticate_event_webhook(db, env.workflow.id, headers, body, path)
+    db.commit()
+    with pytest.raises(DuplicateEventDelivery):
+        authenticate_event_webhook(db, env.workflow.id, headers, body, path)
+    receipt = db.query(models.DeploymentWebhookReceipt).one()
+    assert len(receipt.nonce) <= 128
+
+
+def test_rejected_slack_delivery_records_no_receipt(db):
+    env = build_deployment(db, bound_team=TEAM)
+    add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
+    body = event_body(team_id=TEAM)
+    with pytest.raises(HTTPException):
+        authenticate_event_webhook(
+            db, env.workflow.id, slack_headers(OTHER_SECRET, body), body, "/v1/webhooks/x"
+        )
+    assert db.query(models.DeploymentWebhookReceipt).count() == 0
+    assert db.query(models.SlackEventReceipt).count() == 0
+
+
 def test_event_token_takes_precedence_over_slack_headers(db):
     """Header precedence is part of the contract: a *bad* event token must not
     be rescued by an otherwise valid Slack signature."""
@@ -1095,11 +1207,10 @@ def test_unknown_workflow_is_a_404(db):
 
 
 def test_same_delivery_replays_inside_the_window(db, clock):
-    """DOCUMENTED BEHAVIOUR, not an endorsement: unlike the Aegis HMAC scheme
-    there is no nonce/receipt store on the Slack path, so a captured delivery
-    re-verifies until its timestamp ages out. Pinned so that adding receipt
-    storage (or removing the window) is a deliberate, test-visible change.
-    Slack mitigates this upstream by deduplicating on ``event_id``."""
+    """``verify_slack_signature`` itself is stateless: a captured delivery
+    re-verifies until its timestamp ages out. Replay protection is the
+    receipt ``authenticate_event_webhook`` records after verification (see
+    the caller-seam replay tests below)."""
     env = build_deployment(db, bound_team=TEAM)
     add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
     ts = str(FROZEN_NOW)
@@ -1114,8 +1225,8 @@ def test_same_delivery_replays_inside_the_window(db, clock):
 
 
 def test_verification_is_stateless_across_sessions(db):
-    """No counter, no receipt row: a second session sees the same verdict, which
-    is what lets the API and a separate worker process both verify deliveries."""
+    """No counter, no receipt row at the verifier: a second session sees the
+    same verdict. Receipts are written by the caller, not here."""
     env = build_deployment(db, bound_team=TEAM)
     add_credential(db, env.user_id, secret=SECRET, team_id=TEAM)
     ts = str(FROZEN_NOW)
@@ -1126,6 +1237,7 @@ def test_verification_is_stateless_across_sessions(db):
     before = db.query(models.DeploymentWebhookReceipt).count()
     verify(db, env.deployment, signature, ts, body)
     assert db.query(models.DeploymentWebhookReceipt).count() == before == 0
+    assert db.query(models.SlackEventReceipt).count() == 0
 
 
 def test_verification_does_not_mutate_the_deployment_or_credentials(db):

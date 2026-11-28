@@ -406,6 +406,61 @@ def test_slack_url_verification_and_event_mapping(webhook_client):
     assert run_input["event"]["type"] == "event_callback"
 
 
+def test_replayed_slack_delivery_starts_only_one_run(webhook_client):
+    client, sessions = webhook_client
+    wf = _published_workflow(client)
+    secret = _slack_credential(client)
+    path = f"/v1/webhooks/{wf['id']}"
+    body = json.dumps({
+        "type": "event_callback",
+        "team_id": "T123",
+        "event_id": "EvReplay1",
+        "event": {"type": "app_mention", "text": "hi", "user": "U9", "channel": "C7", "ts": "1.2"},
+    }).encode()
+    headers = _slack_headers(secret, body)
+
+    first = client.post(path, content=body, headers=headers)
+    assert first.status_code == 202, first.text
+    replay = client.post(path, content=body, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert "run_id" not in replay.json()
+    assert replay.json() == {"status": "duplicate"}
+    # A Slack retry re-signs the same event_id with a new timestamp.
+    retry = client.post(
+        path,
+        content=body,
+        headers=_slack_headers(secret, body, timestamp=str(int(time.time()) + 1)) | {"X-Slack-Retry-Num": "1"},
+    )
+    assert retry.status_code == 200, retry.text
+
+    db = sessions()
+    try:
+        assert db.query(models.WorkflowRun).count() == 1
+    finally:
+        db.close()
+
+
+def test_slack_receipt_rolls_back_when_run_admission_fails(webhook_client, monkeypatch):
+    client, sessions = webhook_client
+    wf = _published_workflow(client)
+    secret = _slack_credential(client)
+    path = f"/v1/webhooks/{wf['id']}"
+    body = b'{"type":"event_callback","team_id":"T123","event_id":"EvRollback"}'
+    headers = _slack_headers(secret, body)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.services.invoke_runner.check_workflow_budget", lambda *_: "Budget exceeded")
+        rejected = client.post(path, content=body, headers=headers)
+        assert rejected.status_code == 429, rejected.text
+
+    with sessions() as db:
+        assert db.query(models.SlackEventReceipt).count() == 0
+        assert db.query(models.WorkflowRun).count() == 0
+
+    accepted = client.post(path, content=body, headers=headers)
+    assert accepted.status_code == 202, accepted.text
+
+
 def test_schedules_follow_publish_not_drafts(webhook_client):
     """Schedule rows pin the published version: publish re-syncs from the
     published graph, and later draft saves leave the live rows alone."""
