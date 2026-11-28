@@ -167,7 +167,7 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   };
 
   return (
-    <main className="mx-auto max-w-5xl space-y-4 px-5 py-7 text-foreground">
+    <div className="mx-auto max-w-5xl space-y-4 px-5 py-7 text-foreground">
       <header className="space-y-2">
         <Link href={`/workflows/${id}`} className="text-xs text-muted hover:text-foreground">← Back to canvas</Link>
         <h1 className="text-2xl font-semibold tracking-tight">Fix this run</h1>
@@ -358,6 +358,6 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
           </>}
         </div>
       </SectionCard>}
-    </main>
+    </div>
   );
 }
