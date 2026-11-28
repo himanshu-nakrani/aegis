@@ -97,6 +97,7 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
     queryClient.invalidateQueries({ queryKey: queryKeys.guardrailPolicies });
 
   const handleSave = async () => {
+    if (saving) return;
     if (!name.trim()) {
       toast.error("Name the policy before saving");
       return;
