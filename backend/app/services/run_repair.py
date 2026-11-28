@@ -7,6 +7,7 @@ comparison still leaves publication to the quality-gated release path.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from uuid import UUID, uuid4
@@ -314,7 +315,17 @@ def assert_manifest_sources_allowed(db: Session, *manifests: models.ExecutionMan
             assert_revision_allowed(db, revision_id=revision_id, workflow_id=workflow_id)
 
 
-def validation_sources_allowed(db: Session, validation: models.RunRepairValidation) -> bool:
+@dataclass
+class EvidenceAttempt:
+    evaluation_snapshot_id: UUID
+    base_manifest_id: UUID
+    candidate_manifest_id: UUID
+    created_at: datetime
+    summary_json: dict
+    status: str = "pending"
+
+
+def validation_sources_allowed(db: Session, validation: models.RunRepairValidation | EvidenceAttempt) -> bool:
     try:
         assert_manifest_sources_allowed(
             db, db.get(models.ExecutionManifest, validation.base_manifest_id),
@@ -546,10 +557,10 @@ def require_release_check(
 
 
 def execute_validation(
-    db: Session, validation: models.RunRepairValidation, *,
+    db: Session, validation: models.RunRepairValidation | EvidenceAttempt, *,
     runner: ArmRunner | None = None,
     checkpoint: Callable[[str, dict], None] | None = None,
-) -> models.RunRepairValidation:
+) -> models.RunRepairValidation | EvidenceAttempt:
     snapshot = db.get(models.EvaluationSnapshot, validation.evaluation_snapshot_id)
     items = db.query(models.EvaluationSnapshotItem).filter_by(snapshot_id=snapshot.id).order_by(
         models.EvaluationSnapshotItem.ordinal,
@@ -658,6 +669,21 @@ def execute_validation(
         validation.summary_json = summary
         db.flush()
     return validation
+
+
+def freeze_experiment_evidence(
+    db: Session, workflow: models.Workflow, dataset: models.Dataset, *,
+    candidate_id: UUID, base_id: UUID, evaluator: Evaluator,
+) -> dict:
+    snapshot, _ = freeze_exact_cases(
+        db, run=None, workflow=workflow, expected_output=None, evaluator=evaluator,
+        dataset_id=dataset.id, dataset_revision=dataset.revision, purpose="analysis",
+    )
+    return {
+        "snapshot_id": str(snapshot.id),
+        "base_manifest_id": str(_manifest(db, workflow, db.get(models.WorkflowVersion, base_id)).id),
+        "candidate_manifest_id": str(_manifest(db, workflow, db.get(models.WorkflowVersion, candidate_id)).id),
+    }
 
 
 def validate_repair(

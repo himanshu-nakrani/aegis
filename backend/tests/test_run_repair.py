@@ -489,6 +489,44 @@ def test_scenario_25_reused_dataset_and_new_rubric_keep_distinct_attempts(queued
     assert summary["coverage"]["planned_arms"] == summary["coverage"]["scored_applicable_arms"] == 4
 
 
+def test_scenario_25_experiment_uses_frozen_paired_evidence_without_release_authority(monkeypatch):
+    import asyncio
+
+    from app.services import experiment_runner
+
+    workflow_id, run_id = _failed_run()
+    repair_id = _candidate(workflow_id, run_id)
+    repair = client.get(f"/api/run-repairs/{repair_id}").json()
+    dataset = _dataset(workflow_id)
+    items_url = f"/api/datasets/{dataset['dataset_id']}/items"
+    assert client.post(items_url, json={"input_text": "5+5", "expected_output": "10.0"}).status_code == 201
+    monkeypatch.setattr("app.api.experiments.schedule_task", lambda work: work.close())
+    response = client.post("/api/experiments", json={
+        "workflow_id": workflow_id, "dataset_id": dataset["dataset_id"], "kind": "regression",
+        "version_id": repair["candidate_version_id"], "baseline_version_id": repair["base_version_id"],
+        "evidence_evaluator": "exact",
+    })
+    assert response.status_code == 201, response.text
+    assert client.post(items_url, json={"input_text": "late input", "expected_output": "late expectation"}).status_code == 201
+    calls = []
+
+    def run(version, text):
+        calls.append((str(version.id), text))
+        return {"3+3": "6.0", "5+5": "10.0"}[text]
+
+    monkeypatch.setattr(experiment_runner, "execute_graph_text", run)
+    experiment_id = response.json()["id"]
+    asyncio.run(experiment_runner.run_experiment(UUID(experiment_id)))
+    summary = client.get(f"/api/experiments/{experiment_id}").json()["summary"]
+    assert summary["evidence_status"] == "passed"
+    assert summary["publishable"] is False
+    assert summary["coverage"]["scored_applicable_arms"] == 4
+    assert calls == [
+        (repair["base_version_id"], "3+3"), (repair["candidate_version_id"], "3+3"),
+        (repair["candidate_version_id"], "5+5"), (repair["base_version_id"], "5+5"),
+    ]
+
+
 @pytest.fixture
 def queued_repair(monkeypatch):
     monkeypatch.setattr(repair_jobs, "_next_id", lambda: None)

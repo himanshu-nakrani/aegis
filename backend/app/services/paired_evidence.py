@@ -210,6 +210,7 @@ def score_pair(plan: dict, item: models.EvaluationSnapshotItem, outputs: dict[st
 def reduce_exact_pairs(plan: dict, cases: list[dict], *, planned: int) -> tuple[str, dict]:
     comparable = [case for case in cases if case["delta"] is not None]
     release_check = plan.get("purpose") == "release_check"
+    dataset_comparison = release_check or plan.get("purpose") == "analysis"
     first_release = release_check and plan["release_binding"]["first_release"]
     planned_arms = planned if first_release else 2 * planned
     scored_arms = sum(sum(case[f"{arm}_score"] is not None for arm in ("base", "candidate")) for case in cases)
@@ -217,7 +218,7 @@ def reduce_exact_pairs(plan: dict, cases: list[dict], *, planned: int) -> tuple[
     summary = {
         "publishable": False, "comparison_policy": plan["policy"],
         "planned_cases": planned, "comparable_cases": len(comparable),
-        "regression_cases": planned if release_check else planned - 1, "cases": cases,
+        "regression_cases": planned if dataset_comparison else planned - 1, "cases": cases,
         "evaluator": plan["evaluator"], "comparison_mode": plan.get("mode", "paired"),
         "purpose": plan.get("purpose", "repair_validation"),
         "coverage": {
@@ -231,24 +232,24 @@ def reduce_exact_pairs(plan: dict, cases: list[dict], *, planned: int) -> tuple[
     }
     if plan["evaluator"] == "valid_json":
         summary["reference_notice"] = "No reference answer; limited correctness evidence"
-    if cases and cases[0]["ordinal"] == 1:
+    if not dataset_comparison and cases and cases[0]["ordinal"] == 1:
         summary.update({key: cases[0][key] for key in (
             "base_output", "candidate_output", "base_score", "candidate_score", "delta",
         )})
     if len(cases) != planned:
         return "incomplete", dict(summary, reason="incomplete_coverage")
     regressions = [
-        case["ordinal"] for case in (cases if release_check else cases[1:])
+        case["ordinal"] for case in (cases if dataset_comparison else cases[1:])
         if case["base_score"] is not None and (case["delta"] is None or case["delta"] < 0)
     ]
     if regressions:
         return "regressed", dict(summary, reason="regression_detected", regressed_cases=regressions)
     if any(case["candidate_score"] is None or case["candidate_score"] < plan.get("candidate_threshold", 5) for case in cases):
         return "failed", dict(summary, reason="target_not_met")
-    if release_check:
+    if dataset_comparison:
         if planned < plan["min_cases"] or (not first_release and len(comparable) != planned):
-            return "incomplete", dict(summary, reason="release_coverage_missing")
-        return "passed", dict(summary, classification="release_check_passed")
+            return "incomplete", dict(summary, reason="regression_coverage_missing")
+        return "passed", dict(summary, classification="release_check_passed" if release_check else "analysis_passed")
     if cases[0]["base_score"] is None:
         if len(comparable) < plan["min_comparable_cases"] or planned < plan["min_cases"]:
             return "incomplete", dict(summary, reason="regression_coverage_missing")
