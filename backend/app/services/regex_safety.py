@@ -255,9 +255,12 @@ def _has_adjacent_overlapping_quantifiers(pattern: str) -> bool:
         flags = re.compile(pattern).flags
     except re.error:
         flags = 0
-    if "(?" in pattern:
-        # Scoped inline flags (e.g. ``(?s:...)``) may widen any atom.
-        flags |= re.IGNORECASE | re.DOTALL
+    # Scoped inline flags (e.g. ``(?s:...)``) may widen any atom.
+    for scoped in re.findall(r"\(\?([aiLmsux]*)(?:-[imsx]*)?:", pattern):
+        if "i" in scoped:
+            flags |= re.IGNORECASE
+        if "s" in scoped:
+            flags |= re.DOTALL
     prev: Optional[str] = None
     i = 0
     n = len(pattern)
