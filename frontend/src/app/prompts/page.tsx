@@ -180,6 +180,7 @@ export default function PromptsPage() {
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => {
+                        if (isSelected) return;
                         setSelectedId(prompt.id);
                         setCreatingPrompt(false);
                         setNewVersionTemplate(null);
