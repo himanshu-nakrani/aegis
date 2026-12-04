@@ -335,7 +335,6 @@ export function AnnotationQueue() {
       lastPage.items.length < PAGE_SIZE
         ? undefined
         : allPages.reduce((sum, page) => sum + page.items.length, 0),
-    placeholderData: (prev) => prev,
   });
   const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
