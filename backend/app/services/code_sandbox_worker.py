@@ -6,13 +6,13 @@ Every invocation gets a new VM/store; untrusted Python executes only in that VM.
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
 import sys
 import tempfile
 import threading
-from pathlib import Path
 from typing import Any
 
 
@@ -183,48 +183,50 @@ def _run_wasi(
                 if err_thread is not None:
                     err_thread.join()
         else:
-            with tempfile.TemporaryDirectory(prefix="aegis-code-io-") as io_dir:
-                io_root = Path(io_dir)
-                in_path = io_root / "stdin"
-                out_path = io_root / "stdout"
-                err_path = io_root / "stderr"
-                in_path.write_bytes(stdin.encode("utf-8"))
-                with Store(engine) as store:
-                    store.set_fuel(fuel)
-                    store.set_limits(memory_size=memory_bytes, instances=1, memories=1)
-                    store.set_epoch_deadline(1)
-                    with WasiConfig() as wasi:
-                        wasi.env = [("PYTHONHOME", "/")]
-                        wasi.argv = ["/python.wasm", "-B", "-S", "-c", "import os\nos.environ.clear()\n" + source]
-                        wasi.stdin_file = str(in_path)
-                        wasi.stdout_file = str(out_path)
-                        wasi.stderr_file = str(err_path)
-                        wasi.preopen_dir(stdlib_dir, "/lib", fs_mutable=False)
-                        store.set_wasi(wasi)
-                    with Module.deserialize_file(engine, module_path) as module:
-                        watchdog = threading.Timer(timeout, engine.increment_epoch)
-                        watchdog.daemon = True
-                        watchdog.start()
-                        try:
-                            instance = linker.instantiate(store, module)
-                            instance.exports(store)["_start"](store)
-                        except ExitTrap as exc:
-                            exit_code = exc.code
-                        except Trap as exc:
-                            trap_code = exc.trap_code if exc.trap_code is not None else "trap"
-                        except WasmtimeError as exc:
-                            wasm_error = str(exc)
-                        finally:
-                            watchdog.cancel()
-                            watchdog.join()
-                if out_path.exists():
-                    with out_path.open("rb") as f:
-                        stdout.extend(f.read(output_limit + 1))
-                if err_path.exists():
-                    with err_path.open("rb") as f:
-                        stderr.extend(f.read(max(0, output_limit + 1 - len(stdout))))
-                if len(stdout) + len(stderr) > output_limit:
-                    exceeded_output = True
+            def capture(target: bytearray, chunk: bytes) -> int:
+                nonlocal total_output, exceeded_output
+                with output_lock:
+                    if exceeded_output or total_output + len(chunk) > output_limit:
+                        exceeded_output = True
+                        engine.increment_epoch()
+                        return -errno.EFBIG
+                    target.extend(chunk)
+                    total_output += len(chunk)
+                    return len(chunk)
+
+            # TemporaryFile uses O_TEMPORARY on Windows, so the OS deletes it even on hard kill.
+            with Store(engine) as store, tempfile.TemporaryFile(
+                prefix="aegis-code-input-", mode="w+b"
+            ) as input_file:
+                store.set_fuel(fuel)
+                store.set_limits(memory_size=memory_bytes, instances=1, memories=1)
+                store.set_epoch_deadline(1)
+                input_file.write(stdin.encode("utf-8"))
+                input_file.seek(0)
+                with WasiConfig() as wasi:
+                    wasi.env = [("PYTHONHOME", "/")]
+                    wasi.argv = ["/python.wasm", "-B", "-S", "-c", "import os\nos.environ.clear()\n" + source]
+                    wasi.stdin_file = input_file.name
+                    wasi.stdout_custom = lambda chunk: capture(stdout, chunk)
+                    wasi.stderr_custom = lambda chunk: capture(stderr, chunk)
+                    wasi.preopen_dir(stdlib_dir, "/lib", fs_mutable=False)
+                    store.set_wasi(wasi)
+                with Module.deserialize_file(engine, module_path) as module:
+                    watchdog = threading.Timer(timeout, engine.increment_epoch)
+                    watchdog.daemon = True
+                    watchdog.start()
+                    try:
+                        instance = linker.instantiate(store, module)
+                        instance.exports(store)["_start"](store)
+                    except ExitTrap as exc:
+                        exit_code = exc.code
+                    except Trap as exc:
+                        trap_code = exc.trap_code if exc.trap_code is not None else "trap"
+                    except WasmtimeError as exc:
+                        wasm_error = str(exc)
+                    finally:
+                        watchdog.cancel()
+                        watchdog.join()
 
     if exceeded_output:
         raise ValueError(f"Code output exceeds {output_limit} bytes")
