@@ -20,17 +20,26 @@ ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
 CONDUCT = REPO / "CODE_OF_CONDUCT.md"
 
+# Root-relative paths. Netlify serves 404.html at the missing URL, so a
+# relative href such as assets/site.css would resolve under /old/ when the
+# missing path is /old/page.
 NAV = (
-    ("index.html", "Overview"),
-    ("getting-started.html", "Start"),
-    ("architecture.html", "Architecture"),
-    ("operate.html", "Operate"),
-    ("contributing.html", "Contributing"),
-    ("code-of-conduct.html", "Code of Conduct"),
+    ("/", "Overview"),
+    ("/getting-started.html", "Start"),
+    ("/architecture.html", "Architecture"),
+    ("/operate.html", "Operate"),
+    ("/contributing.html", "Contributing"),
+    ("/code-of-conduct.html", "Code of Conduct"),
 )
 
 REPO_URL = "https://github.com/himanshu-nakrani/aegis"
 NETLIFY_URL = "https://www.netlify.com"
+
+
+def site_path(filename: str) -> str:
+    if filename == "index.html":
+        return "/"
+    return f"/{filename}"
 
 THEME_BOOT = """<script>
 (function () {
@@ -144,7 +153,7 @@ PAGES: list[dict[str, object]] = [
 <h1>Design agents you can operate.</h1>
 <p class="lede">Aegis is an instrument for agent workflows. Compose nodes on a canvas, run them against real inputs, measure quality, and triage what ships.</p>
 <div class="actions">
-  <a class="button" href="getting-started.html">Get started</a>
+  <a class="button" href="/getting-started.html">Get started</a>
   <a class="button button-quiet" href="{REPO_URL}">Repository</a>
 </div>
 
@@ -179,12 +188,12 @@ PAGES: list[dict[str, object]] = [
 
 <h2>Stack</h2>
 <p>The workbench UI is Next.js 14, React Flow, and TanStack Query. The API is FastAPI, SQLAlchemy, and Alembic. Google ADK 2.11 runs the graph: Gemini natively, and OpenAI, Anthropic, Fireworks, OpenRouter, Featherless, Vercel AI Gateway, and Ollama through LiteLLM. Production data lives in Postgres. Tests use SQLite.</p>
-<p>These pages document that project. They do not run the workbench. Setup is on <a href="getting-started.html">Start</a>, the runtime is on <a href="architecture.html">Architecture</a>, and publishing a workflow is on <a href="operate.html">Operate</a>.</p>
+<p>These pages document that project. They do not run the workbench. Setup is on <a href="/getting-started.html">Start</a>, the runtime is on <a href="/architecture.html">Architecture</a>, and publishing a workflow is on <a href="/operate.html">Operate</a>.</p>
 
 <h2>Community</h2>
 <div class="callout">
-  <p>Aegis is <a href="{REPO_URL}/blob/main/LICENSE">MIT-licensed</a> open source. Issues, pull requests, and this site are covered by the <a href="code-of-conduct.html">Code of Conduct</a>. The same document is <a href="{REPO_URL}/blob/main/CODE_OF_CONDUCT.md">CODE_OF_CONDUCT.md</a> at the root of the repository.</p>
-  <p><a href="contributing.html">How to contribute</a>. <a href="{NETLIFY_URL}">This site is powered by Netlify</a>.</p>
+  <p>Aegis is <a href="{REPO_URL}/blob/main/LICENSE">MIT-licensed</a> open source. Issues, pull requests, and this site are covered by the <a href="/code-of-conduct.html">Code of Conduct</a>. The same document is <a href="{REPO_URL}/blob/main/CODE_OF_CONDUCT.md">CODE_OF_CONDUCT.md</a> at the root of the repository.</p>
+  <p><a href="/contributing.html">How to contribute</a>. <a href="{NETLIFY_URL}">This site is powered by Netlify</a>.</p>
 </div>
 """,
     },
@@ -192,8 +201,8 @@ PAGES: list[dict[str, object]] = [
         "file": "getting-started.html",
         "title": "Get started",
         "description": "Clone Aegis, start Postgres, and run the FastAPI backend and Next.js workbench locally.",
-        "prev": ("index.html", "Overview"),
-        "next": ("architecture.html", "Architecture"),
+        "prev": ("/", "Overview"),
+        "next": ("/architecture.html", "Architecture"),
         "body": f"""
 <p>You need Node 20 or newer, Python 3.12 or newer, Docker (for Postgres), and a <a href="https://ai.google.dev/">Google API key</a> with Gemini access. Gemini is the default provider. OpenAI, Anthropic, Ollama, and the other LiteLLM providers are optional and chosen per node.</p>
 
@@ -240,8 +249,8 @@ cd frontend && npm run typecheck && npm run lint</code></pre>
         "file": "architecture.html",
         "title": "Architecture",
         "description": "How an Aegis workflow run moves from the canvas through validation, compilation, and the Google ADK executor.",
-        "prev": ("getting-started.html", "Get started"),
-        "next": ("operate.html", "Operate"),
+        "prev": ("/getting-started.html", "Get started"),
+        "next": ("/operate.html", "Operate"),
         "body": f"""
 <p>Two applications share this repository. <code>frontend/</code> is the Next.js workbench. <code>backend/</code> is the FastAPI API, the worker, and Alembic migrations. The browser never calls a model provider and never opens the database. Every request goes through the typed client in <code>frontend/src/lib/api.ts</code>. Server-sent events are proxied by Next.js route handlers under <code>src/app/api/*/stream/</code>.</p>
 <p>Diagrams and the table-level data model live in <a href="{REPO_URL}/blob/main/docs/architecture.md">docs/architecture.md</a>. This page is the map. That file is the detail.</p>
@@ -300,8 +309,8 @@ cd frontend && npm run typecheck && npm run lint</code></pre>
         "file": "operate.html",
         "title": "Operate",
         "description": "Publish an Aegis workflow, invoke it, and run the API, worker, and database in production.",
-        "prev": ("architecture.html", "Architecture"),
-        "next": ("contributing.html", "Contributing"),
+        "prev": ("/architecture.html", "Architecture"),
+        "next": ("/contributing.html", "Contributing"),
         "body": f"""
 <p>The workbench is the place you author and grade a graph. This page is what happens after a version is good enough to call from outside.</p>
 
@@ -363,10 +372,10 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
         "file": "contributing.html",
         "title": "Contributing",
         "description": "How to report an issue, propose a change, and regenerate the Aegis documentation site.",
-        "prev": ("operate.html", "Operate"),
-        "next": ("code-of-conduct.html", "Code of Conduct"),
+        "prev": ("/operate.html", "Operate"),
+        "next": ("/code-of-conduct.html", "Code of Conduct"),
         "body": f"""
-<p>Questions, bug reports, and pull requests are welcome. Read the <a href="code-of-conduct.html">Code of Conduct</a> first. The repository copy is <a href="{REPO_URL}/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
+<p>Questions, bug reports, and pull requests are welcome. Read the <a href="/code-of-conduct.html">Code of Conduct</a> first. The repository copy is <a href="{REPO_URL}/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
 
 <h2>Where to write</h2>
 <ul>
@@ -404,7 +413,7 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
         "title": "Code of Conduct",
         "description": "Contributor Covenant Code of Conduct for the Aegis project.",
         "heading": False,
-        "prev": ("contributing.html", "Contributing"),
+        "prev": ("/contributing.html", "Contributing"),
         "body": conduct_body,
     },
     {
@@ -414,14 +423,14 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
         "nav": None,
         "body": """
 <p>That path is not part of the Aegis documentation.</p>
-<p><a class="button" href="index.html">Back to the overview</a></p>
+<p><a class="button" href="/">Back to the overview</a></p>
 """,
     },
 ]
 
 
 def brand() -> str:
-    return """<a class="brand" href="index.html">
+    return """<a class="brand" href="/">
       <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
         <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
         <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
@@ -456,7 +465,7 @@ def render_page(page: dict[str, object]) -> str:
     pager_html = ""
     if prev or nxt:
         pager_html = "\n  " + pager(prev if isinstance(prev, tuple) else None, nxt if isinstance(nxt, tuple) else None)
-    nav_current = filename if page.get("nav", filename) else None
+    nav_current = site_path(filename) if page.get("nav", filename) else None
     return f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -464,9 +473,9 @@ def render_page(page: dict[str, object]) -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{html.escape(document_title)}</title>
   <meta name="description" content="{html.escape(description, quote=True)}">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   {THEME_BOOT}
-  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
@@ -482,7 +491,7 @@ def render_page(page: dict[str, object]) -> str:
   {body_html}{pager_html}
   </main>
   <footer class="colophon">
-    <div>Aegis · <a href="{REPO_URL}/blob/main/LICENSE">MIT</a> · <a href="code-of-conduct.html">Code of Conduct</a></div>
+    <div>Aegis · <a href="{REPO_URL}/blob/main/LICENSE">MIT</a> · <a href="/code-of-conduct.html">Code of Conduct</a></div>
     <div><a class="powered" href="{NETLIFY_URL}">This site is powered by Netlify</a></div>
   </footer>
   {THEME_TOGGLE}
@@ -500,8 +509,10 @@ def write_pages() -> dict[str, str]:
             raise SystemExit(f"{filename} is missing the Netlify attribution")
         if 'href="https://www.netlify.com"' not in text:
             raise SystemExit(f"{filename} is missing the Netlify home-page link")
-        if 'href="code-of-conduct.html"' not in text:
+        if 'href="/code-of-conduct.html"' not in text:
             raise SystemExit(f"{filename} is missing the Code of Conduct link")
+        if 'href="assets/' in text or 'href="favicon.svg"' in text:
+            raise SystemExit(f"{filename} still has a relative asset URL")
         rendered[filename] = text
     conduct = rendered["code-of-conduct.html"]
     for phrase in ("Our Pledge", "Enforcement Guidelines", "Contributor Covenant"):

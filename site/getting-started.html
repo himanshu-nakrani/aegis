@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Get started · Aegis</title>
   <meta name="description" content="Clone Aegis, start Postgres, and run the FastAPI backend and Next.js workbench locally.">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <script>
 (function () {
   try {
@@ -19,12 +19,12 @@
   }
 })();
 </script>
-  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
   <header class="top">
-    <a class="brand" href="index.html">
+    <a class="brand" href="/">
       <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
         <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
         <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
@@ -33,12 +33,12 @@
     </a>
     <div class="tools">
       <nav class="nav" aria-label="Documentation">
-      <a href="index.html">Overview</a>
-      <a href="getting-started.html" aria-current="page">Start</a>
-      <a href="architecture.html">Architecture</a>
-      <a href="operate.html">Operate</a>
-      <a href="contributing.html">Contributing</a>
-      <a href="code-of-conduct.html">Code of Conduct</a>
+      <a href="/">Overview</a>
+      <a href="/getting-started.html" aria-current="page">Start</a>
+      <a href="/architecture.html">Architecture</a>
+      <a href="/operate.html">Operate</a>
+      <a href="/contributing.html">Contributing</a>
+      <a href="/code-of-conduct.html">Code of Conduct</a>
     </nav>
       <button type="button" class="theme" id="theme-toggle">Light theme</button>
     </div>
@@ -85,10 +85,10 @@ DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q
 
 cd frontend && npm run typecheck && npm run lint</code></pre>
 <p>SQLite and a fake Google key are enough. The suite does not call a live model.</p>
-  <nav class="pager" aria-label="Documents"><a href="index.html">Overview</a><a href="architecture.html">Architecture</a></nav>
+  <nav class="pager" aria-label="Documents"><a href="/">Overview</a><a href="/architecture.html">Architecture</a></nav>
   </main>
   <footer class="colophon">
-    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="code-of-conduct.html">Code of Conduct</a></div>
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="/code-of-conduct.html">Code of Conduct</a></div>
     <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
   </footer>
   <script>

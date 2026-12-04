@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Operate · Aegis</title>
   <meta name="description" content="Publish an Aegis workflow, invoke it, and run the API, worker, and database in production.">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <script>
 (function () {
   try {
@@ -19,12 +19,12 @@
   }
 })();
 </script>
-  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
   <header class="top">
-    <a class="brand" href="index.html">
+    <a class="brand" href="/">
       <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
         <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
         <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
@@ -33,12 +33,12 @@
     </a>
     <div class="tools">
       <nav class="nav" aria-label="Documentation">
-      <a href="index.html">Overview</a>
-      <a href="getting-started.html">Start</a>
-      <a href="architecture.html">Architecture</a>
-      <a href="operate.html" aria-current="page">Operate</a>
-      <a href="contributing.html">Contributing</a>
-      <a href="code-of-conduct.html">Code of Conduct</a>
+      <a href="/">Overview</a>
+      <a href="/getting-started.html">Start</a>
+      <a href="/architecture.html">Architecture</a>
+      <a href="/operate.html" aria-current="page">Operate</a>
+      <a href="/contributing.html">Contributing</a>
+      <a href="/code-of-conduct.html">Code of Conduct</a>
     </nav>
       <button type="button" class="theme" id="theme-toggle">Light theme</button>
     </div>
@@ -100,10 +100,10 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
 <h2>This documentation site</h2>
 <p>The pages you are reading are static files in <code>site/</code>. <a href="https://github.com/himanshu-nakrani/aegis/blob/main/netlify.toml"><code>netlify.toml</code></a> publishes that directory and does not run a build. In the Netlify site settings, leave the base directory empty so the root config is used. Regenerate the HTML after editing copy with <code>python3 site/render.py</code>.</p>
 <p>The workbench UI and the API are separate deploys. Publishing this site does not start them.</p>
-  <nav class="pager" aria-label="Documents"><a href="architecture.html">Architecture</a><a href="contributing.html">Contributing</a></nav>
+  <nav class="pager" aria-label="Documents"><a href="/architecture.html">Architecture</a><a href="/contributing.html">Contributing</a></nav>
   </main>
   <footer class="colophon">
-    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="code-of-conduct.html">Code of Conduct</a></div>
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="/code-of-conduct.html">Code of Conduct</a></div>
     <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
   </footer>
   <script>
