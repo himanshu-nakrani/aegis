@@ -187,7 +187,8 @@ DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis
 | `GEMINI_MODEL` | Default `gemini-2.5-flash` |
 | `OPENAI_API_KEY` · `ANTHROPIC_API_KEY` · `FIREWORKS_AI_API_KEY` · `OPENROUTER_API_KEY` · `FEATHERLESS_API_KEY` · `AI_GATEWAY_API_KEY` | Optional extra LLM providers — per-node selection; a bound credential overrides env |
 | `OLLAMA_API_BASE` | Local or remote keyless Ollama base URL (default `http://localhost:11434`) |
-| `AUTH_ENABLED` / `AEGIS_API_KEY` | Optional API-key auth (`X-Aegis-API-Key`) |
+| `AUTH_ENABLED` / `AEGIS_API_KEY` | Optional API-key auth (`X-Aegis-API-Key`); the root key is the instance admin |
+| `AEGIS_API_KEY_USER_MAP` | JSON map of extra keys to `{"user_id", "role"}`, role `viewer`, `editor` (default) or `admin`; only admin keys (and the root key) can change instance-wide settings such as the online eval sample rate |
 | `APP_ENCRYPTION_KEY` | Fernet key for credential secrets, MCP headers/env, and deployment webhook signing secrets |
 | `RUN_EXECUTION_MODE` | `inline` (default) to run in the API process, or `worker` for external `worker.py` processing |
 | `CODE_SANDBOX_MAX_WORKERS` | Concurrent Code nodes per API/worker process (default `8`); guests remain resource-limited independently |
