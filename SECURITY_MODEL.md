@@ -32,7 +32,7 @@ Trust boundaries:
 
 | Entry point | Auth | Reachable by |
 |---|---|---|
-| `/api/*` account routes | `get_current_user_id` (header `X-Aegis-API-Key` or Bearer). Viewer keys are blocked on mutating methods by `viewer_role_middleware`. Deployment credential management uses `get_owner_user_id` and checks workflow ownership | Account-key holders (one trusted team) |
+| `/api/*` account routes | `get_current_user_id` (header `X-Aegis-API-Key` or Bearer). Viewer keys are blocked on mutating methods by `viewer_role_middleware`. Deployment credential management uses `get_owner_user_id` and checks workflow ownership. Instance-wide settings (`PATCH /api/meta/ops-config`) use `get_admin_user_id`: only the root `AEGIS_API_KEY` or a mapped `admin` key | Account-key holders (one trusted team) |
 | `/api/knowledge/drive/callback` | No account key; checks the OAuth attempt's state and browser binding. The callback does not exchange a code or store a grant | Browser returning from Drive OAuth |
 | `/v1/invoke`, `/v1/workflows/{workflow_id}/invoke` | `authenticate_invoke`: SHA-256 invoke-key digest compared with `hmac.compare_digest`, or a signature bound to path, deployment, version and body, with nonce receipts | Known customers/partners with deployment credentials |
 | `/v1/deployments/{deployment_id}/descriptor` | `X-Aegis-Invoke-Key` checked against the requested deployment's invoke-key hash | Deployment's invoke-key holders |

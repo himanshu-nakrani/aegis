@@ -34,6 +34,7 @@ def sampling_client(sampling_sessions, monkeypatch):
     monkeypatch.setattr(settings, "aegis_api_key", "sampling-owner")
     monkeypatch.setattr(settings, "aegis_api_key_user_map", json.dumps({
         "sampling-editor": {"user_id": str(uuid4()), "role": "editor"},
+        "sampling-admin": {"user_id": str(uuid4()), "role": "admin"},
         "sampling-viewer": {"user_id": str(uuid4()), "role": "viewer"},
     }))
     previous_override = app.dependency_overrides.get(get_db)
@@ -57,7 +58,7 @@ def test_override_persists_and_takes_precedence_over_env(sampling_sessions, monk
         assert get_online_eval_sample_rate(restarted_db) == 0.8
 
 
-@pytest.mark.parametrize("key", ["sampling-owner", "sampling-editor"])
+@pytest.mark.parametrize("key", ["sampling-owner", "sampling-admin"])
 def test_authorized_write_is_instance_wide(sampling_client, sampling_sessions, key):
     response = sampling_client.patch("/api/meta/ops-config", json={"online_eval_sample_rate": 0.6}, headers={"X-Aegis-API-Key": key})
     assert response.status_code == 200
@@ -67,7 +68,7 @@ def test_authorized_write_is_instance_wide(sampling_client, sampling_sessions, k
         assert get_online_eval_sample_rate(worker_db) == 0.6
 
 
-@pytest.mark.parametrize("key,status", [(None, 401), ("invalid-key", 401), ("sampling-viewer", 403)])
+@pytest.mark.parametrize("key,status", [(None, 401), ("invalid-key", 401), ("sampling-viewer", 403), ("sampling-editor", 403)])
 def test_unauthorized_write_cannot_change_rate(sampling_client, sampling_sessions, key, status):
     with sampling_sessions() as db:
         set_online_eval_sample_rate(db, 0.4)
@@ -76,6 +77,21 @@ def test_unauthorized_write_cannot_change_rate(sampling_client, sampling_session
     assert response.status_code == status
     with sampling_sessions() as db:
         assert get_online_eval_sample_rate(db) == 0.4
+
+
+def test_editor_can_read_but_not_change_rate(sampling_client):
+    assert sampling_client.get("/api/meta/ops-config", headers={"X-Aegis-API-Key": "sampling-editor"}).status_code == 200
+    response = sampling_client.patch("/api/meta/ops-config", json={"online_eval_sample_rate": 0}, headers={"X-Aegis-API-Key": "sampling-editor"})
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Only an admin key can change instance-wide settings"
+
+
+def test_auth_disabled_single_user_can_write(sampling_client, sampling_sessions, monkeypatch):
+    monkeypatch.setattr(settings, "auth_enabled", False)
+    response = sampling_client.patch("/api/meta/ops-config", json={"online_eval_sample_rate": 0.25})
+    assert response.status_code == 200
+    with sampling_sessions() as db:
+        assert get_online_eval_sample_rate(db) == 0.25
 
 
 @pytest.mark.parametrize("raw_value", ["-0.01", "1.01", "NaN", "Infinity", "-Infinity", "1e999", '"0.5"', "true", "null"])
