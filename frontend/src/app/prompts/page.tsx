@@ -24,6 +24,7 @@ export default function PromptsPage() {
   const editorRef = useRef<HTMLElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const newPromptButtonRef = useRef<HTMLButtonElement>(null);
+  const deletePendingRef = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newName, setNewName] = useState("");
@@ -437,7 +438,7 @@ export default function PromptsPage() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
         }}
         onCloseAutoFocus={(event) => {
           const trigger = deleteButtonRef.current;
@@ -455,11 +456,14 @@ export default function PromptsPage() {
         loadingLabel="Deleting…"
         variant="destructive"
         onConfirm={async () => {
+          deletePendingRef.current = true;
           try {
             await deleteMutation.mutateAsync(deleteTarget!.id);
           } catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to delete prompt");
             throw error;
+          } finally {
+            deletePendingRef.current = false;
           }
         }}
       />
