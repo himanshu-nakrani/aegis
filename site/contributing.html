@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contributing · Aegis</title>
+  <meta name="description" content="How to report an issue, propose a change, and regenerate the Aegis documentation site.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script>
+(function () {
+  try {
+    var stored = localStorage.getItem("aegis-docs-theme");
+    var theme = stored === "light" || stored === "dark"
+      ? stored
+      : (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = theme;
+  } catch (e) {
+    document.documentElement.dataset.theme = "dark";
+  }
+})();
+</script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/">
+      <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
+      </svg>
+      Aegis
+    </a>
+    <div class="tools">
+      <nav class="nav" aria-label="Documentation">
+      <a href="/">Overview</a>
+      <a href="/getting-started.html">Start</a>
+      <a href="/architecture.html">Architecture</a>
+      <a href="/operate.html">Operate</a>
+      <a href="/contributing.html" aria-current="page">Contributing</a>
+      <a href="/code-of-conduct.html">Code of Conduct</a>
+    </nav>
+      <button type="button" class="theme" id="theme-toggle">Light theme</button>
+    </div>
+  </header>
+  <main id="content">
+  
+  <h1>Contributing</h1>
+  <p>Questions, bug reports, and pull requests are welcome. Read the <a href="/code-of-conduct.html">Code of Conduct</a> first. The repository copy is <a href="https://github.com/himanshu-nakrani/aegis/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
+
+<h2>Where to write</h2>
+<ul>
+  <li>Bugs and ideas go to <a href="https://github.com/himanshu-nakrani/aegis/issues">GitHub issues</a>.</li>
+  <li>Security vulnerabilities go to a <a href="https://github.com/himanshu-nakrani/aegis/security/advisories/new">private security advisory</a>.</li>
+  <li>Code of Conduct reports use that same private form, because the project has no separate private address. Start the title with <code>Code of Conduct</code> so it is not handled as a vulnerability.</li>
+</ul>
+<p>The runtime threat model is in <a href="https://github.com/himanshu-nakrani/aegis/blob/main/SECURITY_MODEL.md">SECURITY_MODEL.md</a>. It describes boundaries. It is not the reporting form.</p>
+
+<h2>A change</h2>
+<ol class="steps">
+  <li>Branch from <code>main</code>.</li>
+  <li>Keep the pull request small enough to review in one sitting.</li>
+  <li>Say why the change exists, not only which files moved.</li>
+  <li>Match the commit style already in history: <code>feat(canvas):</code>, <code>fix(ui):</code>, <code>docs:</code>.</li>
+</ol>
+<p>From <code>backend/</code>, with the virtualenv active:</p>
+<pre><code>DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q</code></pre>
+<p>From <code>frontend/</code>:</p>
+<pre><code>npm run typecheck && npm run lint</code></pre>
+<p>Schema changes are Alembic revisions in <code>backend/alembic/</code>. Keep the numbered sequence. The API refuses to boot when the database is behind head, and it does not create tables itself.</p>
+
+<h2>A new node type</h2>
+<p>Node types are declared twice and have to move together.</p>
+<ul>
+  <li>Backend: <code>node_registry.py</code>, <code>node_handlers.py</code>, <code>compiler.py</code>, and <code>graph_validation.py</code> when the node has structural rules.</li>
+  <li>Frontend: <code>src/types/workflow.ts</code>, <code>src/lib/node-registry.ts</code>, and a component under <code>src/components/canvas/nodes/</code>.</li>
+</ul>
+
+<h2>These pages</h2>
+<p>Edit <code>site/render.py</code> (and <code>CODE_OF_CONDUCT.md</code> for the conduct page), then run <code>python3 site/render.py</code> and commit the HTML with the generator.</p>
+  <nav class="pager" aria-label="Documents"><a href="/operate.html">Operate</a><a href="/code-of-conduct.html">Code of Conduct</a></nav>
+  </main>
+  <footer class="colophon">
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="/code-of-conduct.html">Code of Conduct</a></div>
+    <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
+  </footer>
+  <script>
+(function () {
+  var button = document.getElementById("theme-toggle");
+  if (!button) return;
+  function label(theme) {
+    button.textContent = theme === "light" ? "Dark theme" : "Light theme";
+  }
+  label(document.documentElement.dataset.theme || "dark");
+  button.addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("aegis-docs-theme", next); } catch (e) {}
+    label(next);
+  });
+})();
+</script>
+</body>
+</html>

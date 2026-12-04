@@ -244,6 +244,7 @@ aegis/
 ├── frontend/         # Next.js App Router · canvas · ops UI · chat
 ├── cli/              # Aegis CLI (stdlib-only regression gate)
 ├── docs/             # Architecture, design notes & research
+├── site/             # Public documentation site (static, Netlify)
 ├── docker-compose.yml
 └── .env.example
 ```
@@ -434,20 +435,19 @@ Aegis provides deep operational visibility for production agent workflows:
 
 ---
 
+## Documentation
+
+Setup, architecture, operations, contributing, and the [Code of Conduct](CODE_OF_CONDUCT.md) are written in [`site/`](site/). [`netlify.toml`](netlify.toml) publishes that directory as a static site with no build step. The rendered address is the Netlify site URL after the repository is connected. Leave the base directory empty so the root config is used. Regenerate the pages with `python3 site/render.py` after editing them.
+
 ## Contributing
 
-1. Branch from `main`  
-2. Prefer small, reviewable PRs  
-3. Keep `pytest` and `npm run typecheck && npm run lint` green  
-4. Describe *why*, not only *what*  
-
-Issues and ideas welcome.
+The [Code of Conduct](CODE_OF_CONDUCT.md) applies to issues, pull requests, and the documentation site. [CONTRIBUTING.md](CONTRIBUTING.md) covers reports, checks, and node-type changes.
 
 ---
 
 ## License
 
-[MIT](LICENSE) © Aegis Contributors
+[MIT](LICENSE) © Aegis Contributors · [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ---
 

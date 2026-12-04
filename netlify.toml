@@ -1,0 +1,14 @@
+# Public documentation for the Aegis open-source project.
+# Connect this repository with an empty base directory so this file is used.
+# The workbench itself (Next.js + FastAPI) is not this site.
+
+[build]
+  publish = "site"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"

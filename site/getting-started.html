@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get started · Aegis</title>
+  <meta name="description" content="Clone Aegis, start Postgres, and run the FastAPI backend and Next.js workbench locally.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script>
+(function () {
+  try {
+    var stored = localStorage.getItem("aegis-docs-theme");
+    var theme = stored === "light" || stored === "dark"
+      ? stored
+      : (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = theme;
+  } catch (e) {
+    document.documentElement.dataset.theme = "dark";
+  }
+})();
+</script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/">
+      <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
+      </svg>
+      Aegis
+    </a>
+    <div class="tools">
+      <nav class="nav" aria-label="Documentation">
+      <a href="/">Overview</a>
+      <a href="/getting-started.html" aria-current="page">Start</a>
+      <a href="/architecture.html">Architecture</a>
+      <a href="/operate.html">Operate</a>
+      <a href="/contributing.html">Contributing</a>
+      <a href="/code-of-conduct.html">Code of Conduct</a>
+    </nav>
+      <button type="button" class="theme" id="theme-toggle">Light theme</button>
+    </div>
+  </header>
+  <main id="content">
+  
+  <h1>Get started</h1>
+  <p>You need Node 20 or newer, Python 3.12 or newer, Docker (for Postgres), and a <a href="https://ai.google.dev/">Google API key</a> with Gemini access. Gemini is the default provider. OpenAI, Anthropic, Ollama, and the other LiteLLM providers are optional and chosen per node.</p>
+
+<h2>Clone and configure</h2>
+<pre><code>git clone https://github.com/himanshu-nakrani/aegis.git
+cd aegis
+cp .env.example .env</code></pre>
+<p>Set <code>GOOGLE_API_KEY</code>. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
+
+<h2>Database</h2>
+<pre><code>docker compose up -d postgres</code></pre>
+<p>Compose publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>. The API uses that database only after <code>DATABASE_URL</code> points there. Starting the container does not change the SQLite URL in <code>.env</code>.</p>
+
+<h2>Backend</h2>
+<p>The API listens on <a href="http://127.0.0.1:8000">http://127.0.0.1:8000</a>.</p>
+<pre><code>cd backend
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m app.services.code_runtime --fetch
+alembic upgrade head
+uvicorn app.main:app --reload --port 8000</code></pre>
+<p><code>code_runtime --fetch</code> provisions the pinned CPython-on-WASI runtime used by Code nodes. The fetch checks a SHA-256 before it installs anything. Docker builds and backend CI do this themselves.</p>
+
+<h2>Frontend</h2>
+<p>The workbench listens on <a href="http://localhost:3000">http://localhost:3000</a>.</p>
+<pre><code>cd frontend
+cp .env.local.example .env.local
+npm install && npm run dev</code></pre>
+<p><code>frontend/.env.local</code> needs <code>NEXT_PUBLIC_API_URL=http://localhost:8000</code>. The example file already sets that.</p>
+
+<h2>Health</h2>
+<pre><code>curl -s http://127.0.0.1:8000/health</code></pre>
+<p>A healthy process reports <code>status</code> ok and <code>database_ok</code> true. Interactive API docs are at <a href="http://127.0.0.1:8000/docs">http://127.0.0.1:8000/docs</a> while the backend is running.</p>
+
+<h2>Tests</h2>
+<pre><code>( cd backend && source .venv/bin/activate && DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q )</code></pre>
+<pre><code>( cd frontend && npm run typecheck && npm run lint )</code></pre>
+<p>Run each block from the repository root. The parentheses keep <code>cd</code> from sticking, so the frontend command does not look for <code>backend/frontend</code>. SQLite and a fake Google key are enough. The suite does not call a live model.</p>
+  <nav class="pager" aria-label="Documents"><a href="/">Overview</a><a href="/architecture.html">Architecture</a></nav>
+  </main>
+  <footer class="colophon">
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="/code-of-conduct.html">Code of Conduct</a></div>
+    <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
+  </footer>
+  <script>
+(function () {
+  var button = document.getElementById("theme-toggle");
+  if (!button) return;
+  function label(theme) {
+    button.textContent = theme === "light" ? "Dark theme" : "Light theme";
+  }
+  label(document.documentElement.dataset.theme || "dark");
+  button.addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("aegis-docs-theme", next); } catch (e) {}
+    label(next);
+  });
+})();
+</script>
+</body>
+</html>
