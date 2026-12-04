@@ -64,7 +64,7 @@ const EMPTY_DRAFT: DraftFilters = {
   maxTokens: "",
 };
 
-function toApiFilters(draft: DraftFilters, offset: number): TraceSearchFilters {
+function toApiFilters(draft: DraftFilters): TraceSearchFilters {
   const num = (s: string) => {
     const n = Number(s);
     return s.trim() !== "" && Number.isFinite(n) ? n : undefined;
@@ -81,7 +81,6 @@ function toApiFilters(draft: DraftFilters, offset: number): TraceSearchFilters {
     min_tokens: num(draft.minTokens),
     max_tokens: num(draft.maxTokens),
     limit: PAGE_SIZE,
-    offset,
   };
 }
 
@@ -145,15 +144,17 @@ export function TraceSearch() {
   });
 
   const filters = useMemo(
-    () => (applied ? toApiFilters(applied, offset) : null),
-    [applied, offset]
+    () => (applied ? toApiFilters(applied) : null),
+    [applied]
   );
+  const searchHash = filters ? filtersHash(filters) : "idle";
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
-    queryKey: queryKeys.traceSearch(filters ? filtersHash(filters) : "idle"),
-    queryFn: () => api.searchObservabilitySpans(filters ?? {}),
+    queryKey: queryKeys.traceSearch(searchHash, offset),
+    queryFn: () => api.searchObservabilitySpans({ ...filters, offset }),
     enabled: filters !== null,
-    placeholderData: (prev) => prev,
+    placeholderData: (prev, previousQuery) =>
+      previousQuery?.queryKey[1] === searchHash ? prev : undefined,
   });
 
   const set = (patch: Partial<DraftFilters>) =>
@@ -182,7 +183,7 @@ export function TraceSearch() {
       flush
       actions={
         <span className="font-mono text-2xs text-muted tabular-nums">
-          {filters ? `${total} hits` : ""}
+          {data ? `${total} hits` : ""}
         </span>
       }
     >
