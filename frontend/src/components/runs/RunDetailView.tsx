@@ -682,6 +682,9 @@ export function RunDetailView({ runId }: { runId: string }) {
             llmCalls={llmCalls}
             timeline={timelineQuery.data}
             trace={traceQuery.data}
+            onRetrySteps={
+              traceQuery.isLoadingError ? () => void refetchTrace() : undefined
+            }
             runLive={["pending", "running", "awaiting_approval"].includes(run.status)}
             awaitingResults={
               resultCount === 0 && ["pending", "running"].includes(run.status)

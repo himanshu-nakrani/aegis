@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ChevronRight, Crosshair, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Chip } from "@/components/ui/chip";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { EvalScoresChart } from "@/components/results/EvalScoresChart";
 import { categorize, CATEGORY_COLOR_VAR } from "@/components/canvas/nodes/category";
 import { formatCostUsd, formatDurationMs, formatTokens } from "@/lib/format";
@@ -39,6 +40,7 @@ interface TraceNodeRowProps {
   /** Nested child spans (llm_call / tool_call) under this node, from the trace
    *  tree — the agent-step drill-down. Undefined until the trace loads. */
   childSpans?: RunSpan[];
+  onRetrySteps?: () => void;
   /** Whether this is the last row (hides the trailing rail segment). */
   isLast: boolean;
   /** True while the run is still live (pending/running/awaiting_approval). */
@@ -80,6 +82,7 @@ export function TraceNodeRow({
   llmCalls,
   geometry,
   childSpans,
+  onRetrySteps,
   isLast,
   runLive,
   onJumpToNode,
@@ -277,6 +280,11 @@ export function TraceNodeRow({
             <p className="font-mono text-2xs tabular-nums text-subtle">
               idle {formatDurationMs(geometry.startOffsetMs)} before start
             </p>
+          )}
+          {onRetrySteps && (
+            <div className="rounded-lg border border-border bg-surface-input p-2.5">
+              <InlineQueryError message="Couldn't load steps" onRetry={onRetrySteps} />
+            </div>
           )}
           {steps.length > 0 && (
             <div className="rounded-lg border border-border bg-surface-input p-2.5">

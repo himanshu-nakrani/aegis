@@ -16,6 +16,7 @@ interface TraceTimelineProps {
   timeline?: RunTimeline | null;
   /** Nested trace tree from api.getRunTrace; drives the agent-step drill-down. */
   trace?: RunTrace | null;
+  onRetrySteps?: () => void;
   /** True while the run is still live (pending/running/awaiting_approval). */
   runLive: boolean;
   /** True when no results yet but the run is still producing them. */
@@ -31,6 +32,7 @@ export function TraceTimeline({
   llmCalls,
   timeline,
   trace,
+  onRetrySteps,
   runLive,
   awaitingResults,
   onJumpToNode,
@@ -169,6 +171,7 @@ export function TraceTimeline({
                   llmCalls={llmCalls}
                   geometry={geometryByNode.get(node.node_id) ?? fallbackGeometry(index)}
                   childSpans={childSpansByNode.get(node.node_id)}
+                  onRetrySteps={onRetrySteps}
                   isLast={index === nodes.length - 1}
                   runLive={runLive}
                   onJumpToNode={onJumpToNode}
