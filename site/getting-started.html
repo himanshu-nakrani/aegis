@@ -80,11 +80,9 @@ npm install && npm run dev</code></pre>
 <p>A healthy process reports <code>status</code> ok and <code>database_ok</code> true. Interactive API docs are at <a href="http://127.0.0.1:8000/docs">http://127.0.0.1:8000/docs</a> while the backend is running.</p>
 
 <h2>Tests</h2>
-<pre><code>cd backend && source .venv/bin/activate
-DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q
-
-cd frontend && npm run typecheck && npm run lint</code></pre>
-<p>SQLite and a fake Google key are enough. The suite does not call a live model.</p>
+<pre><code>( cd backend && source .venv/bin/activate && DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q )</code></pre>
+<pre><code>( cd frontend && npm run typecheck && npm run lint )</code></pre>
+<p>Run each block from the repository root. The parentheses keep <code>cd</code> from sticking, so the frontend command does not look for <code>backend/frontend</code>. SQLite and a fake Google key are enough. The suite does not call a live model.</p>
   <nav class="pager" aria-label="Documents"><a href="/">Overview</a><a href="/architecture.html">Architecture</a></nav>
   </main>
   <footer class="colophon">

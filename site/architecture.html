@@ -46,14 +46,14 @@
   <main id="content">
   
   <h1>Architecture</h1>
-  <p>Two applications share this repository. <code>frontend/</code> is the Next.js workbench. <code>backend/</code> is the FastAPI API, the worker, and Alembic migrations. The browser never calls a model provider and never opens the database. Every request goes through the typed client in <code>frontend/src/lib/api.ts</code>. Server-sent events are proxied by Next.js route handlers under <code>src/app/api/*/stream/</code>.</p>
+  <p>Two applications share this repository. <code>frontend/</code> is the Next.js workbench. <code>backend/</code> is the FastAPI API, the worker, and Alembic migrations. The browser never calls a model provider and never opens the database. Workbench API calls go through the typed client in <code>frontend/src/lib/api.ts</code>. Hosted chat posts to the Next.js handlers at <code>/api/chat/session</code> and <code>/api/chat/invoke</code>. Server-sent events are proxied by the handlers under <code>src/app/api/*/stream/</code>.</p>
 <p>Diagrams and the table-level data model live in <a href="https://github.com/himanshu-nakrani/aegis/blob/main/docs/architecture.md">docs/architecture.md</a>. This page is the map. That file is the detail.</p>
 
 <h2>Run pipeline</h2>
 <p>Graphs are stored as JSON (<code>nodes</code> and <code>edges</code>). A run passes through three services:</p>
 <ol class="steps">
   <li><strong>Validate.</strong> <code>app/services/graph_validation.py</code> requires a directed acyclic graph from Trigger to End, with no orphan edges. Save and compile both refuse a graph that fails.</li>
-  <li><strong>Compile.</strong> <code>compile_workflow()</code> in <code>app/services/compiler.py</code> turns the JSON into a Google ADK workflow. Non-LLM node behavior comes from the <code>_make_*_fn</code> factories in <code>node_handlers.py</code>.</li>
+  <li><strong>Compile.</strong> <code>compile_workflow()</code> in <code>app/services/compiler.py</code> turns the JSON into a Google ADK workflow. Non-LLM node behavior comes from <code>_make_*_fn</code> factories. Most of those factories are in <code>node_handlers.py</code>. Calculator, search, guardrail, and passthrough factories are in <code>compiler.py</code>.</li>
   <li><strong>Execute.</strong> <code>app/services/executor.py</code> runs that workflow, writes each event to <code>run_events</code> with a per-run sequence, and fans the stream out to subscribers. Guardrail and eval thresholds are applied here, and observability rollups are recorded here.</li>
 </ol>
 
@@ -76,7 +76,7 @@
   </tbody>
 </table>
 </div>
-<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted when <code>APP_ENCRYPTION_KEY</code> is set.</p>
+<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted only when <code>APP_ENCRYPTION_KEY</code> is a valid urlsafe-base64 32-byte Fernet key. A missing or invalid key is logged, and <code>encrypt_value()</code> stores the secret in plaintext.</p>
 
 <h2>Execution modes</h2>
 <p><code>RUN_EXECUTION_MODE=inline</code> (the default) runs the graph in the API process. <code>worker</code> mode moves execution to a separate <code>worker.py</code> process. In that mode the API must not also start the run worker, or two processes can claim the same run.</p>

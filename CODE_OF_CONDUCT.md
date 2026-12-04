@@ -61,6 +61,10 @@ representative at an online or offline event.
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at
 [https://github.com/himanshu-nakrani/aegis/security/advisories/new](https://github.com/himanshu-nakrani/aegis/security/advisories/new).
+Start the advisory title with `Code of Conduct`. The same form accepts
+security vulnerabilities, and the title keeps a conduct report from being
+handled as one.
+
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

@@ -69,7 +69,7 @@ body {
 .skip {
   position: absolute;
   left: 12px;
-  top: -40px;
+  top: -100px;
   background: var(--primary);
   color: var(--primary-foreground);
   padding: 8px 12px;

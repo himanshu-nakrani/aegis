@@ -238,11 +238,9 @@ npm install && npm run dev</code></pre>
 <p>A healthy process reports <code>status</code> ok and <code>database_ok</code> true. Interactive API docs are at <a href="http://127.0.0.1:8000/docs">http://127.0.0.1:8000/docs</a> while the backend is running.</p>
 
 <h2>Tests</h2>
-<pre><code>cd backend && source .venv/bin/activate
-DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q
-
-cd frontend && npm run typecheck && npm run lint</code></pre>
-<p>SQLite and a fake Google key are enough. The suite does not call a live model.</p>
+<pre><code>( cd backend && source .venv/bin/activate && DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q )</code></pre>
+<pre><code>( cd frontend && npm run typecheck && npm run lint )</code></pre>
+<p>Run each block from the repository root. The parentheses keep <code>cd</code> from sticking, so the frontend command does not look for <code>backend/frontend</code>. SQLite and a fake Google key are enough. The suite does not call a live model.</p>
 """,
     },
     {
@@ -252,14 +250,14 @@ cd frontend && npm run typecheck && npm run lint</code></pre>
         "prev": ("/getting-started.html", "Get started"),
         "next": ("/operate.html", "Operate"),
         "body": f"""
-<p>Two applications share this repository. <code>frontend/</code> is the Next.js workbench. <code>backend/</code> is the FastAPI API, the worker, and Alembic migrations. The browser never calls a model provider and never opens the database. Every request goes through the typed client in <code>frontend/src/lib/api.ts</code>. Server-sent events are proxied by Next.js route handlers under <code>src/app/api/*/stream/</code>.</p>
+<p>Two applications share this repository. <code>frontend/</code> is the Next.js workbench. <code>backend/</code> is the FastAPI API, the worker, and Alembic migrations. The browser never calls a model provider and never opens the database. Workbench API calls go through the typed client in <code>frontend/src/lib/api.ts</code>. Hosted chat posts to the Next.js handlers at <code>/api/chat/session</code> and <code>/api/chat/invoke</code>. Server-sent events are proxied by the handlers under <code>src/app/api/*/stream/</code>.</p>
 <p>Diagrams and the table-level data model live in <a href="{REPO_URL}/blob/main/docs/architecture.md">docs/architecture.md</a>. This page is the map. That file is the detail.</p>
 
 <h2>Run pipeline</h2>
 <p>Graphs are stored as JSON (<code>nodes</code> and <code>edges</code>). A run passes through three services:</p>
 <ol class="steps">
   <li><strong>Validate.</strong> <code>app/services/graph_validation.py</code> requires a directed acyclic graph from Trigger to End, with no orphan edges. Save and compile both refuse a graph that fails.</li>
-  <li><strong>Compile.</strong> <code>compile_workflow()</code> in <code>app/services/compiler.py</code> turns the JSON into a Google ADK workflow. Non-LLM node behavior comes from the <code>_make_*_fn</code> factories in <code>node_handlers.py</code>.</li>
+  <li><strong>Compile.</strong> <code>compile_workflow()</code> in <code>app/services/compiler.py</code> turns the JSON into a Google ADK workflow. Non-LLM node behavior comes from <code>_make_*_fn</code> factories. Most of those factories are in <code>node_handlers.py</code>. Calculator, search, guardrail, and passthrough factories are in <code>compiler.py</code>.</li>
   <li><strong>Execute.</strong> <code>app/services/executor.py</code> runs that workflow, writes each event to <code>run_events</code> with a per-run sequence, and fans the stream out to subscribers. Guardrail and eval thresholds are applied here, and observability rollups are recorded here.</li>
 </ol>
 
@@ -282,7 +280,7 @@ cd frontend && npm run typecheck && npm run lint</code></pre>
   </tbody>
 </table>
 </div>
-<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted when <code>APP_ENCRYPTION_KEY</code> is set.</p>
+<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted only when <code>APP_ENCRYPTION_KEY</code> is a valid urlsafe-base64 32-byte Fernet key. A missing or invalid key is logged, and <code>encrypt_value()</code> stores the secret in plaintext.</p>
 
 <h2>Execution modes</h2>
 <p><code>RUN_EXECUTION_MODE=inline</code> (the default) runs the graph in the API process. <code>worker</code> mode moves execution to a separate <code>worker.py</code> process. In that mode the API must not also start the run worker, or two processes can claim the same run.</p>
@@ -358,8 +356,8 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
   <li>Set <code>GOOGLE_API_KEY</code> and a production <code>DATABASE_URL</code>.</li>
   <li>Run <code>alembic upgrade head</code>.</li>
   <li>Set <code>AUTH_ENABLED=true</code> and a strong <code>AEGIS_API_KEY</code>.</li>
-  <li>Set <code>DEPLOYMENT_ENVIRONMENT=production</code> so unavailable safety judges fail closed.</li>
-  <li>Set <code>APP_ENCRYPTION_KEY</code> before storing credentials or issuing webhook secrets.</li>
+  <li>Set <code>DEPLOYMENT_ENVIRONMENT=production</code> so an unavailable safety judge fails closed, and configure a usable key for every judge provider those workflows select.</li>
+  <li>Set a valid Fernet <code>APP_ENCRYPTION_KEY</code> before storing credentials or issuing webhook secrets. A missing or invalid key stores those secrets in plaintext.</li>
   <li>Lock <code>CORS_ORIGINS</code> to the workbench origin.</li>
 </ul>
 
@@ -380,7 +378,8 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
 <h2>Where to write</h2>
 <ul>
   <li>Bugs and ideas go to <a href="{REPO_URL}/issues">GitHub issues</a>.</li>
-  <li>Code of Conduct reports and security vulnerabilities go to a <a href="{REPO_URL}/security/advisories/new">private security advisory</a>. That keeps the report off the public issue list.</li>
+  <li>Security vulnerabilities go to a <a href="{REPO_URL}/security/advisories/new">private security advisory</a>.</li>
+  <li>Code of Conduct reports use that same private form, because the project has no separate private address. Start the title with <code>Code of Conduct</code> so it is not handled as a vulnerability.</li>
 </ul>
 <p>The runtime threat model is in <a href="{REPO_URL}/blob/main/SECURITY_MODEL.md">SECURITY_MODEL.md</a>. It describes boundaries. It is not the reporting form.</p>
 

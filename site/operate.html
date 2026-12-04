@@ -92,8 +92,8 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
   <li>Set <code>GOOGLE_API_KEY</code> and a production <code>DATABASE_URL</code>.</li>
   <li>Run <code>alembic upgrade head</code>.</li>
   <li>Set <code>AUTH_ENABLED=true</code> and a strong <code>AEGIS_API_KEY</code>.</li>
-  <li>Set <code>DEPLOYMENT_ENVIRONMENT=production</code> so unavailable safety judges fail closed.</li>
-  <li>Set <code>APP_ENCRYPTION_KEY</code> before storing credentials or issuing webhook secrets.</li>
+  <li>Set <code>DEPLOYMENT_ENVIRONMENT=production</code> so an unavailable safety judge fails closed, and configure a usable key for every judge provider those workflows select.</li>
+  <li>Set a valid Fernet <code>APP_ENCRYPTION_KEY</code> before storing credentials or issuing webhook secrets. A missing or invalid key stores those secrets in plaintext.</li>
   <li>Lock <code>CORS_ORIGINS</code> to the workbench origin.</li>
 </ul>
 

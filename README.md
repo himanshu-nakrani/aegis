@@ -437,7 +437,7 @@ Aegis provides deep operational visibility for production agent workflows:
 
 ## Documentation
 
-Setup, architecture, operations, contributing, and the [Code of Conduct](CODE_OF_CONDUCT.md) are published from [`site/`](site/index.html). [`netlify.toml`](netlify.toml) serves that directory as a static site with no build step. Leave the Netlify base directory empty so the root config is used. Regenerate the pages with `python3 site/render.py` after editing them.
+Setup, architecture, operations, contributing, and the [Code of Conduct](CODE_OF_CONDUCT.md) are written in [`site/`](site/). [`netlify.toml`](netlify.toml) publishes that directory as a static site with no build step. The rendered address is the Netlify site URL after the repository is connected. Leave the base directory empty so the root config is used. Regenerate the pages with `python3 site/render.py` after editing them.
 
 ## Contributing
 

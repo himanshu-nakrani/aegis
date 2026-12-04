@@ -6,10 +6,12 @@ and the documentation site is covered by the [Code of Conduct](CODE_OF_CONDUCT.m
 ## Reporting
 
 - Bugs and ideas: [open an issue](https://github.com/himanshu-nakrani/aegis/issues).
-- Code of Conduct reports, and security vulnerabilities: open a
+- Security vulnerabilities: open a
   [private security advisory](https://github.com/himanshu-nakrani/aegis/security/advisories/new).
-  That keeps the report off the public tracker. The runtime threat model is in
-  [SECURITY_MODEL.md](SECURITY_MODEL.md).
+  The runtime threat model is in [SECURITY_MODEL.md](SECURITY_MODEL.md).
+- Code of Conduct reports: use that same private form, and start the title
+  with `Code of Conduct`. The project does not publish a separate private
+  address. The title keeps the report from being handled as a vulnerability.
 
 ## Changes
 
@@ -44,7 +46,7 @@ A node type is defined in both apps. Update them together:
 
 ## Documentation site
 
-Public docs live in [`site/`](site/index.html). Page chrome is generated:
+The documentation source lives in [`site/`](site/). Page chrome is generated:
 
 ```bash
 python3 site/render.py
