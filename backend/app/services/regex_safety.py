@@ -224,7 +224,9 @@ def _atoms_overlap(a: str, b: str, flags: int) -> bool:
         ra, rb = re.compile(a, flags), re.compile(b, flags)
     except re.error:
         return False
-    return any(ra.fullmatch(ch) and rb.fullmatch(ch) for ch in _OVERLAP_SAMPLE)
+    literals = set(a + b)
+    sample = _OVERLAP_SAMPLE + sorted(literals | {c.swapcase() for c in literals})
+    return any(ra.fullmatch(ch) and rb.fullmatch(ch) for ch in sample if len(ch) == 1)
 
 
 def _escape_end(pattern: str, i: int) -> int:
