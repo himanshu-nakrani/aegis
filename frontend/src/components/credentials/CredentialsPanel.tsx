@@ -248,7 +248,14 @@ export function CredentialsPanel() {
           title="New credential"
           description="Secrets are encrypted at rest when APP_ENCRYPTION_KEY is set on the backend."
         >
-          <div className="space-y-3">
+          <form
+            className="space-y-3"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreateCredential();
+            }}
+          >
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor={fieldId("cred-name")}>Name</Label>
@@ -316,16 +323,15 @@ export function CredentialsPanel() {
               })}
             </div>
             <Button
-              type="button"
+              type="submit"
               size="sm"
-              onClick={handleCreateCredential}
               disabled={savingCred}
               className="w-full gap-1.5 sm:w-auto"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden />
               {savingCred ? "Saving…" : "Save credential"}
             </Button>
-          </div>
+          </form>
         </SectionCard>
       </div>
 
