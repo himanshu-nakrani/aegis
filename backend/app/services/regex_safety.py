@@ -9,24 +9,28 @@ Two layers of defense:
      * quantified alternation with overlapping branches, e.g. ``(a|a)*`` /
        ``(a|ab)*`` / ``(.|a)*`` / ``(a|)*`` — the class the old nested-only
        guard missed (audit P2-12);
-     * stacked quantifiers such as ``a**`` / ``a+*``.
+     * stacked quantifiers such as ``a**`` / ``a+*``;
+     * adjacent unbounded quantifiers on overlapping atoms, e.g. ``a*a*b`` /
+       ``\\d+\\w*`` — polynomial backtracking without any group.
 
-2. ``safe_search`` — a runtime wall-clock timeout around the actual match, so
-   any pattern that slips past the static analysis still cannot hang the
-   process on a hostile input. Input is length-capped first.
+2. ``safe_search`` — runs the match on the ``regex`` engine with its native
+   ``timeout=`` (checked inside the matcher, so the match is actually aborted)
+   and ``concurrent=True`` (releases the GIL so other requests keep running).
+   Input is length-capped first.
 """
 
 from __future__ import annotations
 
 import re
-import threading
 from typing import Optional
+
+import regex
 
 MAX_REGEX_LENGTH = 200
 # Cap the haystack a guardrail pattern runs against — bounds worst-case
 # backtracking work even for a pattern that passes static analysis.
 MAX_MATCH_INPUT_CHARS = 100_000
-# Best-effort wall-clock budget for a single match.
+# Hard wall-clock budget for a single match.
 REGEX_MATCH_TIMEOUT_SECONDS = 1.0
 
 _UNBOUNDED_QUANTIFIER = ("*", "+")
@@ -210,9 +214,81 @@ def _iter_quantified_groups(pattern: str):
         i += 1
 
 
+_ZERO_WIDTH_ESCAPES = "bBAZz"
+_OVERLAP_SAMPLE = [chr(c) for c in range(128)] + ["\u00a0", "\u00e9", "\u0660", "\u2028", "\u4e2d"]
+
+
+def _atoms_overlap(a: str, b: str) -> bool:
+    """Whether two single-character atoms can match a common character."""
+    if a == "." or b == ".":
+        return True
+    try:
+        ra, rb = re.compile(a), re.compile(b)
+    except re.error:
+        return False
+    return any(ra.fullmatch(ch) and rb.fullmatch(ch) for ch in _OVERLAP_SAMPLE)
+
+
+def _has_adjacent_overlapping_quantifiers(pattern: str) -> bool:
+    """Detect ``a*a*`` / ``\\w+\\d*`` — two consecutive unbounded-quantified atoms
+    that can match the same character, which backtracks polynomially."""
+    prev: Optional[str] = None
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            if i + 1 < n and pattern[i + 1] in _ZERO_WIDTH_ESCAPES:
+                i += 2
+                continue
+            atom = pattern[i : i + 2]
+            i += 2
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] == "^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                if pattern[j] == "\\":
+                    j += 1
+                j += 1
+            atom = pattern[i : j + 1]
+            i = j + 1
+        elif ch in "()|^$" or ch in _QUANTIFIER_CHARS:
+            prev = None
+            i += 1
+            continue
+        else:
+            atom = ch
+            i += 1
+        unbounded = False
+        if i < n and pattern[i] in _UNBOUNDED_QUANTIFIER:
+            unbounded = True
+            i += 1
+        elif i < n and pattern[i] == "{":
+            close = pattern.find("}", i)
+            if close != -1:
+                unbounded = pattern[i + 1 : close].rstrip().endswith(",")
+                i = close + 1
+        elif i < n and pattern[i] == "?":
+            i += 1
+        if i < n and pattern[i] == "?":
+            i += 1  # lazy suffix
+        if not unbounded:
+            prev = None
+            continue
+        if prev is not None and _atoms_overlap(prev, atom):
+            return True
+        prev = atom
+    return False
+
+
 def _has_catastrophic_structure(pattern: str) -> bool:
     # Stacked quantifiers: a*, a+ immediately followed by another quantifier.
     if re.search(r"[*+?}][*+]", pattern):
+        return True
+    if _has_adjacent_overlapping_quantifiers(pattern):
         return True
     for body, quantified in _iter_quantified_groups(pattern):
         if not quantified:
@@ -241,31 +317,22 @@ def validate_safe_regex(pattern: str) -> None:
     re.compile(stripped)
 
 
-def safe_search(pattern: str, text: str) -> Optional[re.Match]:
-    """Run ``re.search`` under a length cap and a wall-clock timeout.
+def safe_search(pattern: str, text: str) -> Optional[regex.Match]:
+    """Search ``text`` for ``pattern`` under a length cap and a hard timeout.
 
-    Assumes ``validate_safe_regex(pattern)`` already passed. The timeout is a
-    defense-in-depth backstop for any shape static analysis fails to reject; on
-    a bounded-length haystack the match terminates, so the watchdog thread does
-    not leak in practice.
+    Assumes ``validate_safe_regex(pattern)`` already passed. The ``regex``
+    engine aborts the match itself once the budget is spent, and releases the
+    GIL while matching, so a shape the static analysis misses fails closed with
+    ``UnsafeRegexError`` instead of stalling the process.
     """
     haystack = text if len(text) <= MAX_MATCH_INPUT_CHARS else text[:MAX_MATCH_INPUT_CHARS]
-    result: list[Optional[re.Match]] = [None]
-    error: list[BaseException] = []
-
-    def _run() -> None:
-        try:
-            result[0] = re.search(pattern, haystack)
-        except BaseException as exc:  # noqa: BLE001 — surfaced to the caller below
-            error.append(exc)
-
-    worker = threading.Thread(target=_run, daemon=True)
-    worker.start()
-    worker.join(REGEX_MATCH_TIMEOUT_SECONDS)
-    if worker.is_alive():
+    try:
+        return regex.search(
+            pattern, haystack, timeout=REGEX_MATCH_TIMEOUT_SECONDS, concurrent=True
+        )
+    except TimeoutError as exc:
         raise UnsafeRegexError(
             "Regex match exceeded the time budget (possible catastrophic backtracking)"
-        )
-    if error:
-        raise error[0]
-    return result[0]
+        ) from exc
+    except regex.error as exc:
+        raise ValueError(f"Invalid regex pattern: {exc}") from exc
