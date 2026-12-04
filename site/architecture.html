@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Architecture · Aegis</title>
+  <meta name="description" content="How an Aegis workflow run moves from the canvas through validation, compilation, and the Google ADK executor.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <script>
+(function () {
+  try {
+    var stored = localStorage.getItem("aegis-docs-theme");
+    var theme = stored === "light" || stored === "dark"
+      ? stored
+      : (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = theme;
+  } catch (e) {
+    document.documentElement.dataset.theme = "dark";
+  }
+})();
+</script>
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="index.html">
+      <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
+      </svg>
+      Aegis
+    </a>
+    <div class="tools">
+      <nav class="nav" aria-label="Documentation">
+      <a href="index.html">Overview</a>
+      <a href="getting-started.html">Start</a>
+      <a href="architecture.html" aria-current="page">Architecture</a>
+      <a href="operate.html">Operate</a>
+      <a href="contributing.html">Contributing</a>
+      <a href="code-of-conduct.html">Code of Conduct</a>
+    </nav>
+      <button type="button" class="theme" id="theme-toggle">Light theme</button>
+    </div>
+  </header>
+  <main id="content">
+  
+  <h1>Architecture</h1>
+  <p>Two applications share this repository. <code>frontend/</code> is the Next.js workbench. <code>backend/</code> is the FastAPI API, the worker, and Alembic migrations. The browser never calls a model provider and never opens the database. Every request goes through the typed client in <code>frontend/src/lib/api.ts</code>. Server-sent events are proxied by Next.js route handlers under <code>src/app/api/*/stream/</code>.</p>
+<p>Diagrams and the table-level data model live in <a href="https://github.com/himanshu-nakrani/aegis/blob/main/docs/architecture.md">docs/architecture.md</a>. This page is the map. That file is the detail.</p>
+
+<h2>Run pipeline</h2>
+<p>Graphs are stored as JSON (<code>nodes</code> and <code>edges</code>). A run passes through three services:</p>
+<ol class="steps">
+  <li><strong>Validate.</strong> <code>app/services/graph_validation.py</code> requires a directed acyclic graph from Trigger to End, with no orphan edges. Save and compile both refuse a graph that fails.</li>
+  <li><strong>Compile.</strong> <code>compile_workflow()</code> in <code>app/services/compiler.py</code> turns the JSON into a Google ADK workflow. Non-LLM node behavior comes from the <code>_make_*_fn</code> factories in <code>node_handlers.py</code>.</li>
+  <li><strong>Execute.</strong> <code>app/services/executor.py</code> runs that workflow, writes each event to <code>run_events</code> with a per-run sequence, and fans the stream out to subscribers. Guardrail and eval thresholds are applied here, and observability rollups are recorded here.</li>
+</ol>
+
+<h2>Model providers</h2>
+<p>Every LLM call goes through <code>app/services/llm_providers/</code>. A node's provider, model, and optional credential resolve to one provider model. The catalog in <code>registry.py</code> is canonical.</p>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr><th>Provider</th><th>Path</th><th>Key</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Google Gemini</td><td>Native google-genai</td><td><code>GOOGLE_API_KEY</code></td></tr>
+    <tr><td>OpenAI</td><td>LiteLLM</td><td>Bound credential or <code>OPENAI_API_KEY</code></td></tr>
+    <tr><td>Anthropic</td><td>LiteLLM</td><td>Bound credential or <code>ANTHROPIC_API_KEY</code></td></tr>
+    <tr><td>Fireworks</td><td>LiteLLM</td><td>Bound credential or <code>FIREWORKS_AI_API_KEY</code></td></tr>
+    <tr><td>OpenRouter</td><td>LiteLLM</td><td>Bound credential or <code>OPENROUTER_API_KEY</code></td></tr>
+    <tr><td>Featherless</td><td>LiteLLM, OpenAI-compatible</td><td>Bound credential or <code>FEATHERLESS_API_KEY</code></td></tr>
+    <tr><td>Vercel AI Gateway</td><td>LiteLLM, OpenAI-compatible</td><td>Bound credential or <code>AI_GATEWAY_API_KEY</code></td></tr>
+    <tr><td>Ollama</td><td>LiteLLM, keyless</td><td>Node <code>apiBase</code>, then <code>OLLAMA_API_BASE</code>, then <code>http://localhost:11434</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted when <code>APP_ENCRYPTION_KEY</code> is set.</p>
+
+<h2>Execution modes</h2>
+<p><code>RUN_EXECUTION_MODE=inline</code> (the default) runs the graph in the API process. <code>worker</code> mode moves execution to a separate <code>worker.py</code> process. In that mode the API must not also start the run worker, or two processes can claim the same run.</p>
+<p>Streams and approvals survive that split. <code>/stream</code> replays <code>run_events</code> and can resume with <code>?after_seq=</code>. <code>/approve</code> is a compare-and-swap on the <code>approval_requests</code> row. The executor polls that row once a second. On Postgres, <code>LISTEN</code>/<code>NOTIFY</code> is only a wake-up. On SQLite everything stays in-process.</p>
+<p>Boot-time recovery re-queues <code>running</code> and <code>awaiting_approval</code> orphans and resumes them from <code>run_checkpoints</code>, bounded by <code>RESUME_RUNS_ON_BOOT</code> and <code>RESUME_MAX_ATTEMPTS</code>.</p>
+
+<h2>Where code lives</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Path</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td><code>backend/app/api/</code></td><td>One router per resource</td></tr>
+    <tr><td><code>backend/app/services/</code></td><td>Validation, compiler, executor, providers, guardrails, knowledge</td></tr>
+    <tr><td><code>backend/app/db/models.py</code></td><td>SQLAlchemy models</td></tr>
+    <tr><td><code>backend/alembic/</code></td><td>Schema. The app does not call <code>create_all()</code> on startup</td></tr>
+    <tr><td><code>frontend/src/components/canvas/</code></td><td>React Flow canvas, nodes, inspector, run chrome</td></tr>
+    <tr><td><code>cli/</code></td><td>Stdlib <code>aegis gate</code> command for CI regression checks</td></tr>
+  </tbody>
+</table>
+</div>
+  <nav class="pager" aria-label="Documents"><a href="getting-started.html">Get started</a><a href="operate.html">Operate</a></nav>
+  </main>
+  <footer class="colophon">
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="code-of-conduct.html">Code of Conduct</a></div>
+    <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
+  </footer>
+  <script>
+(function () {
+  var button = document.getElementById("theme-toggle");
+  if (!button) return;
+  function label(theme) {
+    button.textContent = theme === "light" ? "Dark theme" : "Light theme";
+  }
+  label(document.documentElement.dataset.theme || "dark");
+  button.addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("aegis-docs-theme", next); } catch (e) {}
+    label(next);
+  });
+})();
+</script>
+</body>
+</html>

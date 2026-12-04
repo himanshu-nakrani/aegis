@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found · Aegis</title>
+  <meta name="description" content="That path is not part of the Aegis documentation.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <script>
+(function () {
+  try {
+    var stored = localStorage.getItem("aegis-docs-theme");
+    var theme = stored === "light" || stored === "dark"
+      ? stored
+      : (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = theme;
+  } catch (e) {
+    document.documentElement.dataset.theme = "dark";
+  }
+})();
+</script>
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="index.html">
+      <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
+      </svg>
+      Aegis
+    </a>
+    <div class="tools">
+      <nav class="nav" aria-label="Documentation">
+      <a href="index.html">Overview</a>
+      <a href="getting-started.html">Start</a>
+      <a href="architecture.html">Architecture</a>
+      <a href="operate.html">Operate</a>
+      <a href="contributing.html">Contributing</a>
+      <a href="code-of-conduct.html">Code of Conduct</a>
+    </nav>
+      <button type="button" class="theme" id="theme-toggle">Light theme</button>
+    </div>
+  </header>
+  <main id="content">
+  
+  <h1>Page not found</h1>
+  <p>That path is not part of the Aegis documentation.</p>
+<p><a class="button" href="index.html">Back to the overview</a></p>
+  </main>
+  <footer class="colophon">
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="code-of-conduct.html">Code of Conduct</a></div>
+    <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
+  </footer>
+  <script>
+(function () {
+  var button = document.getElementById("theme-toggle");
+  if (!button) return;
+  function label(theme) {
+    button.textContent = theme === "light" ? "Dark theme" : "Light theme";
+  }
+  label(document.documentElement.dataset.theme || "dark");
+  button.addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("aegis-docs-theme", next); } catch (e) {}
+    label(next);
+  });
+})();
+</script>
+</body>
+</html>
