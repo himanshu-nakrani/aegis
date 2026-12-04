@@ -68,6 +68,7 @@ export default function KnowledgePage() {
   const [docText, setDocText] = useState("");
   const [docUrl, setDocUrl] = useState("");
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [filePickerKey, setFilePickerKey] = useState(0);
   const [docTags, setDocTags] = useState("");
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
@@ -196,6 +197,7 @@ export default function KnowledgePage() {
       setDocText("");
       setDocUrl("");
       setDocFile(null);
+      setFilePickerKey((key) => key + 1);
       setDocTitle("");
       invalidate();
     },
@@ -637,6 +639,7 @@ export default function KnowledgePage() {
                       <div className="space-y-2">
                         <Label htmlFor="doc-file">File</Label>
                         <Input
+                          key={filePickerKey}
                           id="doc-file"
                           type="file"
                           accept=".pdf,.docx,.md,.txt,text/plain,text/markdown,application/pdf"
