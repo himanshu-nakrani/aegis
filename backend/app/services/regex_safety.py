@@ -218,20 +218,46 @@ _ZERO_WIDTH_ESCAPES = "bBAZz"
 _OVERLAP_SAMPLE = [chr(c) for c in range(128)] + ["\u00a0", "\u00e9", "\u0660", "\u2028", "\u4e2d"]
 
 
-def _atoms_overlap(a: str, b: str) -> bool:
+def _atoms_overlap(a: str, b: str, flags: int) -> bool:
     """Whether two single-character atoms can match a common character."""
-    if a == "." or b == ".":
-        return True
     try:
-        ra, rb = re.compile(a), re.compile(b)
+        ra, rb = re.compile(a, flags), re.compile(b, flags)
     except re.error:
         return False
     return any(ra.fullmatch(ch) and rb.fullmatch(ch) for ch in _OVERLAP_SAMPLE)
 
 
+def _escape_end(pattern: str, i: int) -> int:
+    """Index just past the escape sequence starting at ``pattern[i] == '\\'``."""
+    n = len(pattern)
+    nxt = pattern[i + 1] if i + 1 < n else ""
+    if nxt == "x":
+        return min(i + 4, n)
+    if nxt == "u":
+        return min(i + 6, n)
+    if nxt == "U":
+        return min(i + 10, n)
+    if nxt == "N" and i + 2 < n and pattern[i + 2] == "{":
+        close = pattern.find("}", i)
+        return close + 1 if close != -1 else n
+    if nxt.isdigit():
+        j = i + 2
+        while j < n and j < i + 4 and pattern[j].isdigit():
+            j += 1
+        return j
+    return min(i + 2, n)
+
+
 def _has_adjacent_overlapping_quantifiers(pattern: str) -> bool:
     """Detect ``a*a*`` / ``\\w+\\d*`` — two consecutive unbounded-quantified atoms
     that can match the same character, which backtracks polynomially."""
+    try:
+        flags = re.compile(pattern).flags
+    except re.error:
+        flags = 0
+    if "(?" in pattern:
+        # Scoped inline flags (e.g. ``(?s:...)``) may widen any atom.
+        flags |= re.IGNORECASE | re.DOTALL
     prev: Optional[str] = None
     i = 0
     n = len(pattern)
@@ -241,8 +267,9 @@ def _has_adjacent_overlapping_quantifiers(pattern: str) -> bool:
             if i + 1 < n and pattern[i + 1] in _ZERO_WIDTH_ESCAPES:
                 i += 2
                 continue
-            atom = pattern[i : i + 2]
-            i += 2
+            end = _escape_end(pattern, i)
+            atom = pattern[i:end]
+            i = end
         elif ch == "[":
             j = i + 1
             if j < n and pattern[j] == "^":
@@ -278,7 +305,7 @@ def _has_adjacent_overlapping_quantifiers(pattern: str) -> bool:
         if not unbounded:
             prev = None
             continue
-        if prev is not None and _atoms_overlap(prev, atom):
+        if prev is not None and _atoms_overlap(prev, atom, flags):
             return True
         prev = atom
     return False

@@ -131,7 +131,7 @@ def test_guardrail_rejects_unsafe_blocked_pattern():
 
 
 def test_validate_safe_regex_rejects_adjacent_overlapping_quantifiers():
-    for pattern in ("a*a*a*a*a*b", r"\d+\w*x", ".*.*x", "[a-z]+[a-c]*!"):
+    for pattern in ("a*a*a*a*a*b", r"\d+\w*x", ".*.*x", "[a-z]+[a-c]*!", r"(?s).+\n+$", r"\x61+a+b"):
         with pytest.raises(ValueError, match="catastrophic backtracking"):
             validate_safe_regex(pattern)
 
@@ -145,6 +145,10 @@ def test_validate_safe_regex_allows_disjoint_adjacent_quantifiers():
         r"sk-[A-Za-z0-9]{20,}",
         r"\b\d{3}-\d{2}-\d{4}\b",
         r"https?://\S+",
+        r"^.+\n+$",
+        r"(?a)\w+[é]+",
+        r"^\x20+\d+$",
+        r"\u00e9+\d+",
     ):
         validate_safe_regex(pattern)
 
