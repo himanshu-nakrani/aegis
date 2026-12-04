@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.auth.deps import get_current_user_id
+from app.auth.deps import get_admin_user_id, get_current_user_id
 from app.db.database import get_db
 from app.schemas.workflow import GuardrailPreviewRequest, GuardrailPreviewResponse
 from app.services.cron_utils import cron_is_valid, cron_next_runs
@@ -81,7 +81,7 @@ def ops_config(
 def update_ops_config(
     payload: OnlineSamplingUpdate,
     db: Session = Depends(get_db),
-    _user_id: UUID = Depends(get_current_user_id),
+    _user_id: UUID = Depends(get_admin_user_id),
 ):
     set_online_eval_sample_rate(db, payload.online_eval_sample_rate)
     return ops_config(db, _user_id)
