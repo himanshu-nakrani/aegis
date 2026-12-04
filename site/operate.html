@@ -66,7 +66,7 @@
 
 <h2>Publish and invoke</h2>
 <p>Publish promotes a version to the live deployment. From the canvas, Deploy details issues a scoped invoke key, a webhook signing secret, or a chat token. Each value is shown once. Issuing again rotates it. Publishing another version revokes the credentials already issued.</p>
-<p>Callers use <code>POST /v1/workflows/{id}/invoke</code> or <code>POST /v1/invoke</code>. Signed webhooks arrive at <code>POST /v1/webhooks/{workflow_id}</code>. Hosted chat exchanges a chat token at <code>POST /v1/chat/session</code> for an HTTP-only cookie, then calls <code>POST /v1/chat/invoke</code>. Published workflows are also MCP tools at <code>/mcp</code>. The signature string, nonce rules, and session cookie are specified in the <a href="https://github.com/himanshu-nakrani/aegis#published-invocation-credentials-and-hosted-chat">repository README</a>.</p>
+<p>Callers use <code>POST /v1/workflows/{id}/invoke</code> or <code>POST /v1/invoke</code>. Signed webhooks arrive at <code>POST /v1/webhooks/{workflow_id}</code>. The hosted chat UI exchanges a token at <code>/api/chat/session</code>, which sets the HTTP-only cookie, and calls <code>/api/chat/invoke</code>. A direct API caller gets a JSON <code>session_token</code> from <code>POST /v1/chat/session</code> and sends it as <code>X-Aegis-Chat-Session</code> to <code>POST /v1/chat/invoke</code>. Published workflows are also MCP tools at <code>/mcp</code>. The signature string and nonce rules are specified in the <a href="https://github.com/himanshu-nakrani/aegis#published-invocation-credentials-and-hosted-chat">repository README</a>.</p>
 <p>Account <code>X-Aegis-API-Key</code> authenticates management routes. It does not invoke a deployment.</p>
 
 <h2>Approvals and restarts</h2>

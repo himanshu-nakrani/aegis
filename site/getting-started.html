@@ -52,11 +52,11 @@
 <pre><code>git clone https://github.com/himanshu-nakrani/aegis.git
 cd aegis
 cp .env.example .env</code></pre>
-<p>Set <code>GOOGLE_API_KEY</code>. Set <code>DATABASE_URL</code> when you are not using the local Postgres from Docker Compose.</p>
+<p>Set <code>GOOGLE_API_KEY</code>. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
 
 <h2>Database</h2>
 <pre><code>docker compose up -d postgres</code></pre>
-<p>The compose file publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>.</p>
+<p>Compose publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>. The API uses that database only after <code>DATABASE_URL</code> points there. Starting the container does not change the SQLite URL in <code>.env</code>.</p>
 
 <h2>Backend</h2>
 <p>The API listens on <a href="http://127.0.0.1:8000">http://127.0.0.1:8000</a>.</p>

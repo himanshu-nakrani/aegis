@@ -210,11 +210,11 @@ PAGES: list[dict[str, object]] = [
 <pre><code>git clone {REPO_URL}.git
 cd aegis
 cp .env.example .env</code></pre>
-<p>Set <code>GOOGLE_API_KEY</code>. Set <code>DATABASE_URL</code> when you are not using the local Postgres from Docker Compose.</p>
+<p>Set <code>GOOGLE_API_KEY</code>. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
 
 <h2>Database</h2>
 <pre><code>docker compose up -d postgres</code></pre>
-<p>The compose file publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>.</p>
+<p>Compose publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>. The API uses that database only after <code>DATABASE_URL</code> points there. Starting the container does not change the SQLite URL in <code>.env</code>.</p>
 
 <h2>Backend</h2>
 <p>The API listens on <a href="http://127.0.0.1:8000">http://127.0.0.1:8000</a>.</p>
@@ -276,7 +276,7 @@ npm install && npm run dev</code></pre>
     <tr><td>OpenRouter</td><td>LiteLLM</td><td>Bound credential or <code>OPENROUTER_API_KEY</code></td></tr>
     <tr><td>Featherless</td><td>LiteLLM, OpenAI-compatible</td><td>Bound credential or <code>FEATHERLESS_API_KEY</code></td></tr>
     <tr><td>Vercel AI Gateway</td><td>LiteLLM, OpenAI-compatible</td><td>Bound credential or <code>AI_GATEWAY_API_KEY</code></td></tr>
-    <tr><td>Ollama</td><td>LiteLLM, keyless</td><td>Node <code>apiBase</code>, then <code>OLLAMA_API_BASE</code>, then <code>http://localhost:11434</code></td></tr>
+    <tr><td>Ollama</td><td>LiteLLM, keyless</td><td><code>OLLAMA_API_BASE</code>, then <code>http://localhost:11434</code>. A node <code>apiBase</code> is rejected.</td></tr>
   </tbody>
 </table>
 </div>
@@ -330,7 +330,7 @@ npm install && npm run dev</code></pre>
 
 <h2>Publish and invoke</h2>
 <p>Publish promotes a version to the live deployment. From the canvas, Deploy details issues a scoped invoke key, a webhook signing secret, or a chat token. Each value is shown once. Issuing again rotates it. Publishing another version revokes the credentials already issued.</p>
-<p>Callers use <code>POST /v1/workflows/{{id}}/invoke</code> or <code>POST /v1/invoke</code>. Signed webhooks arrive at <code>POST /v1/webhooks/{{workflow_id}}</code>. Hosted chat exchanges a chat token at <code>POST /v1/chat/session</code> for an HTTP-only cookie, then calls <code>POST /v1/chat/invoke</code>. Published workflows are also MCP tools at <code>/mcp</code>. The signature string, nonce rules, and session cookie are specified in the <a href="{REPO_URL}#published-invocation-credentials-and-hosted-chat">repository README</a>.</p>
+<p>Callers use <code>POST /v1/workflows/{{id}}/invoke</code> or <code>POST /v1/invoke</code>. Signed webhooks arrive at <code>POST /v1/webhooks/{{workflow_id}}</code>. The hosted chat UI exchanges a token at <code>/api/chat/session</code>, which sets the HTTP-only cookie, and calls <code>/api/chat/invoke</code>. A direct API caller gets a JSON <code>session_token</code> from <code>POST /v1/chat/session</code> and sends it as <code>X-Aegis-Chat-Session</code> to <code>POST /v1/chat/invoke</code>. Published workflows are also MCP tools at <code>/mcp</code>. The signature string and nonce rules are specified in the <a href="{REPO_URL}#published-invocation-credentials-and-hosted-chat">repository README</a>.</p>
 <p>Account <code>X-Aegis-API-Key</code> authenticates management routes. It does not invoke a deployment.</p>
 
 <h2>Approvals and restarts</h2>
