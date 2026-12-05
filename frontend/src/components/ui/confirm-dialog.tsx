@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Button } from "./button";
 import {
@@ -22,6 +22,7 @@ interface ConfirmDialogProps {
   loadingLabel?: string;
   variant?: "default" | "destructive";
   onConfirm: () => void | Promise<void>;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
 }
 
 export function ConfirmDialog({
@@ -34,6 +35,7 @@ export function ConfirmDialog({
   loadingLabel = "Working…",
   variant = "default",
   onConfirm,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
   const [loading, setLoading] = useState(false);
 
@@ -53,7 +55,7 @@ export function ConfirmDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pr-8">
           <span
             className={

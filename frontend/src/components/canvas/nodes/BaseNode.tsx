@@ -438,6 +438,7 @@ export const BaseNode = memo(function BaseNode({ id, data, selected, icon, foote
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.key === "Enter") {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 e.preventDefault();
                 const next = e.currentTarget.value.trim();
                 if (next) nodeData.onRenameCommit?.(id, next);
