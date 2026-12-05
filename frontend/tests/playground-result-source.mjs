@@ -27,8 +27,11 @@ async function checkWidth(browser, width, promptName) {
     const source = page.getByLabel("Prompt source");
     const outputs = page.getByRole("region", { name: "Outputs" });
     const rendered = outputs.getByText("Rendered template", { exact: true });
-    const inlineLabel = outputs.getByText("From inline template", { exact: true });
-    const savedLabel = outputs.getByText(`From saved prompt: ${promptName} (v1)`, { exact: true });
+    const inlineLabel = outputs.getByText("Ran with inline template · prompt source changed since", { exact: true });
+    const savedLabel = outputs.getByText(
+      `Ran with saved prompt ${promptName} (v1) · prompt source changed since`,
+      { exact: true },
+    );
     const run = page.getByRole("button", { name: "Run", exact: true });
 
     async function select(trigger, name) {
@@ -87,7 +90,7 @@ async function checkWidth(browser, width, promptName) {
     await page.getByLabel("Template", { exact: true }).fill(inlineTemplate);
     await select(page.getByLabel("Provider"), "OpenAI");
     await result(inlineTemplate);
-    assert.equal(await outputs.getByText(/^From (inline template|saved prompt:)/).count(), 0);
+    assert.equal(await outputs.getByText(/^Ran with (inline template|saved prompt )/).count(), 0);
     await screenshot("no-switch");
 
     await result(inlineTemplate, `${promptName} (v1)`);

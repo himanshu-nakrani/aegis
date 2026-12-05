@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { History } from "lucide-react";
 import { toast } from "sonner";
 
 import { Page } from "@/components/layout/Page";
@@ -455,10 +456,14 @@ function PlaygroundInner() {
           ) : (
             <div className="space-y-6">
               {showOutputSource && (
-                <p className="rounded-md border border-border bg-surface-input px-3 py-2 text-sm text-foreground [overflow-wrap:anywhere]">
-                  {response.prompt_id
-                    ? `From saved prompt: ${submittedRun.promptName ?? response.prompt_id} (v${response.prompt_version})`
-                    : "From inline template"}
+                <p className="flex items-start gap-2 text-xs leading-5 text-muted">
+                  <History aria-hidden="true" className="mt-[3px] size-3.5 shrink-0" />
+                  <span className="[overflow-wrap:anywhere]">
+                    {response.prompt_id
+                      ? `Ran with saved prompt ${submittedRun.promptName ?? response.prompt_id} (v${response.prompt_version})`
+                      : "Ran with inline template"}
+                    {" · prompt source changed since"}
+                  </span>
                 </p>
               )}
               <details className="border-b border-border pb-4">
