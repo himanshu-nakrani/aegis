@@ -49,6 +49,7 @@ export function ChatPanel({
   workflowName,
 }: ChatPanelProps) {
   const sessionStorageKey = `aegis-chat-session:${deploymentId}`;
+  const usedSessionStorageKey = `aegis-chat-used-session:${deploymentId}`;
   const sessionTokenStorageKey = `aegis-chat-token:${deploymentId}`;
   useDocumentTitle(workflowName ? `Chat · ${workflowName}` : "Aegis Chat");
 
@@ -56,6 +57,7 @@ export function ChatPanel({
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [sessionId, setSessionId] = React.useState<string | null>(null);
+  const [resumed, setResumed] = React.useState(false);
   // Cross-site fallback: when third-party cookies are blocked (embedded
   // iframe), the session cookie never arrives — the session endpoint also
   // returns the token in its JSON body, which we keep in memory and send back
@@ -74,6 +76,7 @@ export function ChatPanel({
   React.useEffect(() => {
     try {
       const stored = window.sessionStorage.getItem(sessionStorageKey);
+      setResumed(stored !== null && window.sessionStorage.getItem(usedSessionStorageKey) === stored);
       if (stored) {
         setSessionId(stored);
         return;
@@ -84,9 +87,10 @@ export function ChatPanel({
     } catch {
       // sessionStorage unavailable (private mode, denied storage) — fall back
       // to a per-load id; the conversation simply won't survive a reload.
+      setResumed(false);
       setSessionId(crypto.randomUUID());
     }
-  }, [sessionStorageKey]);
+  }, [sessionStorageKey, usedSessionStorageKey]);
 
   // Exchange the ?token= chat token for the httpOnly session cookie once, on
   // mount, then strip it from the address bar so it never lingers in history,
@@ -188,8 +192,10 @@ export function ChatPanel({
     const fresh = crypto.randomUUID();
     try {
       window.sessionStorage.setItem(sessionStorageKey, fresh);
+      window.sessionStorage.removeItem(usedSessionStorageKey);
     } catch {}
     setSessionId(fresh);
+    setResumed(false);
     setMessages([]);
     setInput("");
     inputRef.current?.focus();
@@ -211,6 +217,9 @@ export function ChatPanel({
     if (!override) setInput("");
     push({ id: crypto.randomUUID(), role: "user", text });
     setSending(true);
+    try {
+      window.sessionStorage.setItem(usedSessionStorageKey, sessionId);
+    } catch { /* storage denied — the current conversation still works */ }
     try {
       const body: ChatInvokeRequest = {
         deploymentId,
@@ -319,9 +328,19 @@ export function ChatPanel({
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
         {messages.length === 0 && !sending ? (
           <div className="flex h-full items-center justify-center">
-            <p className="max-w-xs text-center text-xs leading-5 text-muted">
-              Send a message to start the conversation.
-            </p>
+            {resumed ? (
+              <div className="max-w-xs space-y-1 text-center">
+                <p className="text-sm font-medium text-foreground">Conversation resumed</p>
+                <p className="text-xs leading-5 text-muted">
+                  Earlier messages aren’t shown here, but the workflow can still use their context.
+                  Send a message to continue.
+                </p>
+              </div>
+            ) : sessionId ? (
+              <p className="max-w-xs text-center text-xs leading-5 text-muted">
+                Send a message to start the conversation.
+              </p>
+            ) : null}
           </div>
         ) : (
           <ul role="log" aria-live="polite" className="mx-auto flex max-w-2xl flex-col gap-3">
