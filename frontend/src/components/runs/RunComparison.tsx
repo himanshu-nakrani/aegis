@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Activity, ArrowRight, GitCompare } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -19,7 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
-import type { EvalHistoryEntry, RunCompareResponse } from "@/types/workflow";
+import type { EvalHistoryEntry } from "@/types/workflow";
 
 interface RunComparisonProps {
   workflowId: string;
@@ -32,16 +33,26 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
   const [history, setHistory] = useState<EvalHistoryEntry[]>([]);
   const [runA, setRunA] = useState("");
   const [runB, setRunB] = useState("");
-  const [comparison, setComparison] = useState<RunCompareResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const compareMutation = useMutation({
+    mutationFn: ({ workflowId, runA, runB }: { workflowId: string; runA: string; runB: string }) =>
+      api.compareRuns(workflowId, runA, runB),
+  });
+  const submittedPair = compareMutation.variables;
+  const matchesSelection =
+    submittedPair?.workflowId === workflowId && submittedPair.runA === runA && submittedPair.runB === runB;
+  const comparison = matchesSelection ? compareMutation.data : undefined;
+  const comparisonError = matchesSelection && compareMutation.isError
+    ? compareMutation.error.message
+    : null;
+  const loading = matchesSelection && compareMutation.isPending;
 
   useEffect(() => {
     api
       .getEvalHistory(workflowId)
       .then(setHistory)
       .catch((err) => {
-        setError(err instanceof Error ? err.message : "Failed to load eval history");
+        setHistoryError(err instanceof Error ? err.message : "Failed to load eval history");
         setHistory([]);
       });
   }, [workflowId]);
@@ -66,29 +77,19 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
       ? selectedB.scores.aggregate_score - selectedA.scores.aggregate_score
       : null;
 
-  const handleCompare = async () => {
+  const handleCompare = () => {
     if (!runA || !runB || runA === runB) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await api.compareRuns(workflowId, runA, runB);
-      setComparison(result);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Comparison failed");
-      setComparison(null);
-    } finally {
-      setLoading(false);
-    }
+    compareMutation.mutate({ workflowId, runA, runB });
   };
 
-  if (error && history.length < 2) {
+  if (historyError && history.length < 2) {
     return (
       <EmptyState
         compact
         variant="error"
         icon={GitCompare}
         title="Couldn't load eval history"
-        description={error}
+        description={historyError}
         className={embedded ? "py-6" : undefined}
       />
     );
@@ -179,7 +180,7 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
         {loading ? "Comparing…" : "Compare"}
       </Button>
 
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {comparisonError && <p className="text-xs text-destructive">{comparisonError}</p>}
 
       {comparison && (
         <InspectorSection title="Result">
