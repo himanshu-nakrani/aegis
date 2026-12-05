@@ -379,7 +379,11 @@ export function AnnotationQueue() {
           ))}
         </div>
         <Select value={workflowFilter} onValueChange={setWorkflowFilter}>
-          <SelectTrigger size="sm" className="w-56" aria-label="Workflow filter">
+          <SelectTrigger
+            size="sm"
+            className="w-56 max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+            aria-label="Workflow filter"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
