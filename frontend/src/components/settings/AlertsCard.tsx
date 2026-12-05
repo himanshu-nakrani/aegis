@@ -78,6 +78,10 @@ export function AlertsCard() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.alertEvents });
   };
 
+  const trimmedThreshold = threshold.trim();
+  const thresholdValue = trimmedThreshold === "" ? NaN : Number(trimmedThreshold);
+  const thresholdIsValid = Number.isFinite(thresholdValue);
+
   // An identical rule would page twice for one breach — block the duplicate at
   // the form instead of letting the list fill with twins.
   const draftIsDuplicate = useMemo(
@@ -86,19 +90,18 @@ export function AlertsCard() {
         (rule) =>
           rule.metric === metric &&
           rule.operator === operator &&
-          rule.threshold === Number(threshold) &&
+          rule.threshold === thresholdValue &&
           rule.window_minutes === (Number(windowMinutes) || 60) &&
           rule.comparison === comparison &&
           (rule.baseline_window_minutes ?? null) ===
             (comparison === "baseline" ? Number(baselineWindow) || 360 : null)
       ),
-    [rules, metric, operator, threshold, windowMinutes, comparison, baselineWindow]
+    [rules, metric, operator, thresholdValue, windowMinutes, comparison, baselineWindow]
   );
 
   const create = async () => {
     if (saving) return;
-    const value = Number(threshold);
-    if (!Number.isFinite(value)) {
+    if (!thresholdIsValid) {
       toast.error("Threshold must be a number");
       return;
     }
@@ -123,7 +126,7 @@ export function AlertsCard() {
         workflow_id: null,
         metric,
         operator,
-        threshold: value,
+        threshold: thresholdValue,
         window_minutes: Number(windowMinutes) || 60,
         comparison,
         baseline_window_minutes:
@@ -279,7 +282,7 @@ export function AlertsCard() {
         <div className="flex justify-end">
           <Button
             type="submit"
-            disabled={saving || draftIsDuplicate}
+            disabled={saving || !thresholdIsValid || draftIsDuplicate}
             title={
               draftIsDuplicate
                 ? "An identical rule already exists in the list below"
