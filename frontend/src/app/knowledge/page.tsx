@@ -67,6 +67,7 @@ function KnowledgeSourceForm({
   const [docText, setDocText] = useState("");
   const [docUrl, setDocUrl] = useState("");
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [filePickerKey, setFilePickerKey] = useState(0);
   const [docTags, setDocTags] = useState("");
 
   const ingestMutation = useMutation({
@@ -99,6 +100,7 @@ function KnowledgeSourceForm({
       setDocText("");
       setDocUrl("");
       setDocFile(null);
+      setFilePickerKey((key) => key + 1);
       setDocTitle("");
       onIngested(libraryId);
     },
@@ -139,6 +141,7 @@ function KnowledgeSourceForm({
           <div className="space-y-2">
             <Label htmlFor="doc-file">File</Label>
             <Input
+              key={filePickerKey}
               id="doc-file"
               type="file"
               accept=".pdf,.docx,.md,.txt,text/plain,text/markdown,application/pdf"
