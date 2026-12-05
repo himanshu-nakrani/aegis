@@ -364,7 +364,9 @@ export function AnnotationQueue() {
   });
 
   const tasks = queueQuery.data?.pages.flatMap((page) => page.items) ?? [];
-  const total = queueQuery.data?.pages[0]?.total ?? 0;
+  const total = queueQuery.data?.pages[0]?.total;
+  const isInitialLoad = queueQuery.isPending && !queueQuery.isFetched;
+  const queueLoadFailed = queueQuery.isError || (queueQuery.isPending && queueQuery.isFetched);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -427,18 +429,20 @@ export function AnnotationQueue() {
               </Button>
             ))}
             <span className="font-mono text-2xs text-muted tabular-nums">
-              {queueQuery.isPending
+              {isInitialLoad
                 ? "…"
-                : `${total} items${tasks.length < total ? ` · showing ${tasks.length}` : ""}`}
+                : queueLoadFailed || total === undefined
+                  ? "—"
+                  : `${total} items${tasks.length < total ? ` · showing ${tasks.length}` : ""}`}
             </span>
           </div>
         }
       >
-        {queueQuery.isPending ? (
+        {isInitialLoad ? (
           <div className="px-4 py-6">
             <LoadingState variant="inline" label="Loading review queue…" />
           </div>
-        ) : queueQuery.isError ? (
+        ) : queueLoadFailed ? (
           <div className="p-3">
             <InlineQueryError
               message="The review queue could not be loaded."
