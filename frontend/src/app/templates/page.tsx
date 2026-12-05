@@ -208,7 +208,7 @@ function PublishTemplateDialog() {
           Publish a template
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="grid-cols-1">
         <DialogHeader>
           <DialogTitle>Publish a template</DialogTitle>
           <DialogDescription>
@@ -241,12 +241,19 @@ function PublishTemplateDialog() {
                   if (wf && !name.trim()) setName(wf.name);
                 }}
               >
-                <SelectTrigger id="publish-workflow" className="w-full">
+                <SelectTrigger
+                  id="publish-workflow"
+                  title={selected?.name}
+                  className="w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+                >
                   <SelectValue placeholder="Select a workflow…" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent
+                  position="popper"
+                  className="w-[var(--radix-select-trigger-width)] min-w-0 [&>[data-position=popper]]:min-w-0"
+                >
                   {workflows.map((wf) => (
-                    <SelectItem key={wf.id} value={wf.id}>
+                    <SelectItem key={wf.id} value={wf.id} className="[overflow-wrap:anywhere]">
                       {wf.name}
                     </SelectItem>
                   ))}
