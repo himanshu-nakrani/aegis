@@ -2685,7 +2685,7 @@ export function NodeInspector({
         />
       )}
 
-      {data.nodeType === "agent" && prompts.length > 0 && (
+      {data.nodeType === "agent" && (prompts.length > 0 || Boolean(data.promptRef?.prompt_id)) && (
         <div className="space-y-2">
           <Label htmlFor={fieldId("prompt-ref")}>Registry prompt</Label>
           <Select
@@ -2703,6 +2703,13 @@ export function NodeInspector({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="inline">Inline instruction</SelectItem>
+              {data.promptRef?.prompt_id &&
+                !prompts.some((p) => p.id === data.promptRef?.prompt_id) && (
+                  <SelectItem value={data.promptRef.prompt_id}>
+                    {promptDetails[data.promptRef.prompt_id]?.name ??
+                      `Bound prompt (${data.promptRef.prompt_id.slice(0, 8)})`}
+                  </SelectItem>
+                )}
               {prompts.map((prompt) => (
                 <SelectItem key={prompt.id} value={prompt.id}>
                   {prompt.name} (v{prompt.current_version})
