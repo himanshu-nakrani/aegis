@@ -291,7 +291,9 @@ function WorkflowCanvasInner({
   // user confirms (the history.clear() below is not undoable).
   const [pendingVersionSelect, setPendingVersionSelect] = useState<WorkflowVersion | null>(null);
   const [canvasAnnouncement, setCanvasAnnouncement] = useState("");
-  const [diffHighlights, setDiffHighlights] = useState<Record<string, DiffKind> | null>(null);
+  const [versionDiffHighlights, setVersionDiffHighlights] = useState<Record<string, DiffKind> | null>(null);
+  const [assistDiffHighlights, setAssistDiffHighlights] = useState<Record<string, DiffKind> | null>(null);
+  const diffHighlights = assistDiffHighlights ?? versionDiffHighlights;
   const lastSavedGraphRef = useRef(graphSignature(initialNodes, initialEdges));
   const savedVersionIdRef = useRef(versionId);
   const [historicalVersionNumber, setHistoricalVersionNumber] = useState<number | null>(null);
@@ -2169,7 +2171,7 @@ function WorkflowCanvasInner({
       record();
       setNodes(graphToNodes(proposed));
       setEdges(graphToEdges(proposed));
-      setDiffHighlights(null);
+      setAssistDiffHighlights(null);
       setTimeout(() => fitView({ padding: 0.2, maxZoom: 1.2, duration: viewportAnimMs }), 50);
     },
     [record, setNodes, setEdges, fitView, viewportAnimMs]
@@ -2177,14 +2179,14 @@ function WorkflowCanvasInner({
 
   const handleAssistPreview = useCallback((diff: GraphDiff | null) => {
     if (!diff) {
-      setDiffHighlights(null);
+      setAssistDiffHighlights(null);
       return;
     }
     const map: Record<string, DiffKind> = {};
     diff.added_node_ids.forEach((id) => (map[id] = "added"));
     diff.removed_node_ids.forEach((id) => (map[id] = "removed"));
     diff.changed_node_ids.forEach((id) => (map[id] = "changed"));
-    setDiffHighlights(map);
+    setAssistDiffHighlights(map);
   }, []);
 
   // MVP2 — command-palette "Add node" drops a node from its registry type.
@@ -3247,7 +3249,7 @@ function WorkflowCanvasInner({
             workflowId={workflowId}
             currentVersionId={currentVersionId}
             onSelectVersion={handleVersionSelect}
-            onDiffHighlight={setDiffHighlights}
+            onDiffHighlight={setVersionDiffHighlights}
           />
         )}
         <div className="flex min-w-0 flex-1 flex-col">

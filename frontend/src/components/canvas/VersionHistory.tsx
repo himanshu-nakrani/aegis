@@ -112,12 +112,9 @@ export function VersionHistory({
   };
 
   useEffect(() => {
-    if (!onDiffHighlight) return;
-    if (diffPair) {
-      onDiffHighlight(buildDiffHighlightMap(diffPair.selected, diffPair.current));
-    } else {
-      onDiffHighlight(null);
-    }
+    if (!onDiffHighlight || !diffPair) return;
+    onDiffHighlight(buildDiffHighlightMap(diffPair.selected, diffPair.current));
+    return () => onDiffHighlight(null);
   }, [diffPair, onDiffHighlight]);
 
   return (
