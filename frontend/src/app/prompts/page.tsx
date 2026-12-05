@@ -15,13 +15,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { InlineQueryError } from "@/components/ui/inline-error";
 import { LoadingState } from "@/components/ui/loading-state";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { api, type PromptDetail } from "@/lib/api";
+import { api, type PromptDetail, type PromptSummary } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatRelativeTime } from "@/lib/format-date";
 
 export default function PromptsPage() {
   const queryClient = useQueryClient();
   const editorRef = useRef<HTMLElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const newPromptButtonRef = useRef<HTMLButtonElement>(null);
+  const deletePendingRef = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newName, setNewName] = useState("");
@@ -85,9 +88,12 @@ export default function PromptsPage() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => api.deletePrompt(deleteTarget!.id),
-    onSuccess: () => {
+    mutationFn: (id: string) => api.deletePrompt(id),
+    onSuccess: (_, id) => {
       toast.success("Prompt deleted");
+      queryClient.setQueryData<PromptSummary[]>(queryKeys.prompts, (current) =>
+        current?.filter((prompt) => prompt.id !== id),
+      );
       setDeleteTarget(null);
       setSelectedId(null);
       invalidate();
@@ -138,6 +144,7 @@ export default function PromptsPage() {
               Registry
             </h2>
             <Button
+              ref={newPromptButtonRef}
               variant="outline"
               size="sm"
               onClick={() => {
@@ -317,6 +324,7 @@ export default function PromptsPage() {
                     <Link href={"/playground?prompt=" + detail.id}>Open in Playground</Link>
                   </Button>
                   <Button
+                    ref={deleteButtonRef}
                     variant="ghost"
                     size="sm"
                     onClick={() => setDeleteTarget(detail)}
@@ -430,7 +438,17 @@ export default function PromptsPage() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const trigger = deleteButtonRef.current;
+          const target = trigger && !trigger.disabled
+            ? trigger
+            : newPromptButtonRef.current ??
+              editorRef.current?.querySelector<HTMLInputElement>("#prompt-name");
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title={'Delete prompt "' + (deleteTarget?.name ?? "") + '"?'}
         description="Agent nodes bound to this prompt (promptRef) will fall back to their inline instruction. The delete is not reversible."
@@ -438,11 +456,14 @@ export default function PromptsPage() {
         loadingLabel="Deleting…"
         variant="destructive"
         onConfirm={async () => {
+          deletePendingRef.current = true;
           try {
-            await deleteMutation.mutateAsync();
+            await deleteMutation.mutateAsync(deleteTarget!.id);
           } catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to delete prompt");
             throw error;
+          } finally {
+            deletePendingRef.current = false;
           }
         }}
       />
