@@ -105,8 +105,9 @@ const workflow = await request("/api/workflows", {
     edges: [{ id: "trigger-end", source: "trigger", target: "end" }],
   },
 });
-const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+let browser;
 try {
+  browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   const results = await Promise.allSettled([
     checkWidth(browser, workflow.id, 1440, 900),
     checkWidth(browser, workflow.id, 390, 844),
@@ -118,7 +119,10 @@ try {
     }
   }
 } finally {
-  await browser.close();
-  const response = await fetch(`${api}/api/workflows/${workflow.id}`, { method: "DELETE" });
-  assert.equal(response.status, 204, "delete the test workflow and runs");
+  try {
+    await browser?.close();
+  } finally {
+    const response = await fetch(`${api}/api/workflows/${workflow.id}`, { method: "DELETE" });
+    assert.equal(response.status, 204, "delete the test workflow and runs");
+  }
 }
