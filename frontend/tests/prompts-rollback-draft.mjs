@@ -122,12 +122,14 @@ try {
       const rollbackHeld = new Promise((resolve) => {
         releaseRollback = resolve;
       });
+      let markRollbackStarted;
       const rollbackStarted = new Promise((resolve) => {
-        page.route(`${promptsUrl}/${promptA.id}/versions/2/rollback`, async (route) => {
-          resolve();
-          await rollbackHeld;
-          await route.continue();
-        });
+        markRollbackStarted = resolve;
+      });
+      await page.route(`${promptsUrl}/${promptA.id}/versions/2/rollback`, async (route) => {
+        markRollbackStarted();
+        await rollbackHeld;
+        await route.continue();
       });
 
       await templateInput.fill("Prompt A draft before delayed rollback");
@@ -151,8 +153,13 @@ try {
       const promptBDraft = "Prompt B unsaved draft";
       await templateInput.fill(promptBDraft);
 
+      const promptsRefreshed = page.waitForResponse(
+        (response) =>
+          response.url() === promptsUrl && response.request().method() === "GET",
+      );
       releaseRollback();
       assert.equal((await delayedRollbackResponse).status(), 200);
+      assert.equal((await promptsRefreshed).status(), 200);
       await page.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
       );
