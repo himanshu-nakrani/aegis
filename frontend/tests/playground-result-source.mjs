@@ -15,7 +15,7 @@ const savedTemplate = "Write a short product update for the release notes.";
 const runUrl = api + "/api/playground/run";
 if (screenshots) await mkdir(screenshots, { recursive: true });
 
-async function checkWidth(browser, width, promptName) {
+async function checkWidth(browser, width, { id: promptId, name: promptName }) {
   const page = await browser.newPage({
     viewport: { width, height: width === 390 ? 1300 : 1100 },
     reducedMotion: "reduce",
@@ -27,9 +27,10 @@ async function checkWidth(browser, width, promptName) {
     const source = page.getByLabel("Prompt source");
     const outputs = page.getByRole("region", { name: "Outputs" });
     const rendered = outputs.getByText("Rendered template", { exact: true });
-    const inlineLabel = outputs.getByText("Ran with inline template · prompt source changed since", { exact: true });
+    const sourceLabel = outputs.getByText(/^Ran with (inline template|saved prompt )/);
+    const inlineLabel = outputs.getByText("Ran with inline template · prompt selection has changed", { exact: true });
     const savedLabel = outputs.getByText(
-      `Ran with saved prompt ${promptName} (v1) · prompt source changed since`,
+      `Ran with saved prompt ${promptName} (v1) · prompt selection has changed`,
       { exact: true },
     );
     const run = page.getByRole("button", { name: "Run", exact: true });
@@ -90,7 +91,7 @@ async function checkWidth(browser, width, promptName) {
     await page.getByLabel("Template", { exact: true }).fill(inlineTemplate);
     await select(page.getByLabel("Provider"), "OpenAI");
     await result(inlineTemplate);
-    assert.equal(await outputs.getByText(/^Ran with (inline template|saved prompt )/).count(), 0);
+    assert.equal(await sourceLabel.count(), 0);
     await screenshot("no-switch");
 
     await result(inlineTemplate, `${promptName} (v1)`);
@@ -99,36 +100,53 @@ async function checkWidth(browser, width, promptName) {
 
     await result(savedTemplate, "Inline template");
     const savedLabeled = await savedLabel.isVisible();
+
+    await page.route(api + `/api/prompts/${promptId}`, route => route.fulfill({
+      status: 403,
+      headers: { "access-control-allow-origin": frontend },
+      json: { detail: "Prompt details unavailable" },
+    }));
+    // Expire the prompt detail's 30-second freshness window before reselecting it.
+    await page.clock.setFixedTime(new Date(Date.now() + 31_000));
+    await select(source, `${promptName} (v1)`);
+    await page.getByText("Couldn't load the selected prompt", { exact: true }).waitFor();
+    await outputs.getByText(savedTemplate, { exact: true }).waitFor();
+    const savedMislabeled = await sourceLabel.isVisible();
     console.log(
       `${width}px: real HTTP 200 for all runs; output retained after both switches; ` +
       `same-source label absent; late inline label ${inlineLabeled ? "visible" : "missing"}; ` +
-      `late saved label ${savedLabeled ? "visible" : "missing"}`
+      `late saved label ${savedLabeled ? "visible" : "missing"}; ` +
+      `same-source label on prompt detail failure ${savedMislabeled ? "visible" : "absent"}`
     );
     assert(inlineLabeled && savedLabeled, "Late results should name the submitted prompt source");
+    assert(!savedMislabeled, "Unknown version should not label a same-source result");
   } finally {
     await page.close();
   }
 }
 
 const promptName = process.env.SCREENSHOT_DIR ? "Release notes" : `Release notes ${randomUUID()}`;
-const created = await fetch(api + "/api/prompts", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: promptName, template: savedTemplate }),
-});
-assert.equal(created.status, 201);
-const prompt = await created.json();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
 try {
-  for (const width of [1440, 390]) {
-    try {
-      await checkWidth(browser, width, promptName);
-    } catch (error) {
-      console.error(`FAIL ${width}px: ${error}`);
-      process.exitCode = 1;
+  const created = await fetch(api + "/api/prompts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: promptName, template: savedTemplate }),
+  });
+  assert.equal(created.status, 201);
+  const prompt = await created.json();
+  try {
+    for (const width of [1440, 390]) {
+      try {
+        await checkWidth(browser, width, prompt);
+      } catch (error) {
+        console.error(`FAIL ${width}px: ${error}`);
+        process.exitCode = 1;
+      }
     }
+  } finally {
+    await fetch(api + `/api/prompts/${prompt.id}`, { method: "DELETE" });
   }
 } finally {
   await browser.close();
-  await fetch(api + `/api/prompts/${prompt.id}`, { method: "DELETE" });
 }

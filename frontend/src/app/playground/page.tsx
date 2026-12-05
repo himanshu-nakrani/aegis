@@ -88,7 +88,7 @@ function PlaygroundInner() {
   const showOutputSource =
     submittedRun?.result === response &&
     ((response.prompt_id ?? "") !== promptId ||
-      (response.prompt_id !== null && response.prompt_version !== selectedVersion?.version));
+      (selectedVersion !== undefined && response.prompt_version !== selectedVersion.version));
 
   const selectPromptSource = (value: string) => {
     setPromptId(value === "inline" ? "" : value);
@@ -462,7 +462,7 @@ function PlaygroundInner() {
                     {response.prompt_id
                       ? `Ran with saved prompt ${submittedRun.promptName ?? response.prompt_id} (v${response.prompt_version})`
                       : "Ran with inline template"}
-                    {" · prompt source changed since"}
+                    {" · prompt selection has changed"}
                   </span>
                 </p>
               )}
