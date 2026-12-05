@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { BookOpen, Brain, ChevronRight, FileText, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { BookOpen, Brain, ChevronRight, FileText, Plus, RefreshCw, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LoadingState } from "@/components/ui/loading-state";
+import { RowDeleteButton } from "@/components/ui/row-delete-button";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { InspectorSection, PanelStat, PanelStatGrid } from "@/components/canvas/inspector/InspectorSection";
 import { api, ApiRequestError } from "@/lib/api";
@@ -291,8 +292,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                     </p>
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted">{doc.text}</p>
                   </div>
-                  <button
-                    type="button"
+                  <RowDeleteButton
                     aria-label={`Delete ${doc.title || "document"}`}
                     onClick={() =>
                       setConfirmAction({
@@ -301,10 +301,8 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                         title: doc.title || "Untitled",
                       })
                     }
-                    className="shrink-0 opacity-0 transition group-hover:opacity-100"
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-muted hover:text-destructive" />
-                  </button>
+                    className="shrink-0 p-0 [@media(hover:none)]:p-1.5 [&>svg]:size-3.5"
+                  />
                 </div>
               </div>
             )}
