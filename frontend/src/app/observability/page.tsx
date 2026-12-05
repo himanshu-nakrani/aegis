@@ -342,12 +342,42 @@ function kindClass(kind: AttentionItem["kind"]): string {
   return runStatusTextClass(KIND_STATUS[kind]);
 }
 
+function FailureAnalysis() {
+  const [open, setOpen] = useState(false);
+  const { data: errors, isLoading, isError, refetch } = useQuery({
+    queryKey: queryKeys.observabilityErrors,
+    queryFn: api.getObservabilityErrors,
+    enabled: open,
+    refetchInterval: 60_000,
+  });
+
+  return (
+    <details className="group border-t border-border pt-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+        Failure analysis<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="pt-4">
+        <FailureClusters
+          clusters={errors?.clusters ?? []}
+          failedRunsScanned={errors?.failed_runs_scanned ?? 0}
+          loading={!open || isLoading}
+          error={isError}
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      </div>
+    </details>
+  );
+}
+
 export default function ObservabilityPage() {
   const { status: streamStatus, subscribe } = useObservabilityStream();
   const queryClient = useQueryClient();
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [regressionAlerts, setRegressionAlerts] = useState<RegressionAlert[]>([]);
-  const [view, setView] = useState<ObservabilityView>("triage");
+  const [resolvedView, setView] = useState<ObservabilityView | null>(null);
+  const view = resolvedView ?? "triage";
   const viewStripRef = useRef<HTMLDivElement>(null);
   const [streamFilter, setStreamFilter] = useState<RunFilter>("all");
   const [runSearch, setRunSearch] = useState("");
@@ -368,9 +398,7 @@ export default function ObservabilityPage() {
   // useSearchParams) so the route stays statically renderable.
   useEffect(() => {
     const incoming = new URLSearchParams(window.location.search).get("view");
-    if (incoming && VIEW_IDS.has(incoming)) {
-      setView(incoming as ObservabilityView);
-    }
+    setView(incoming && VIEW_IDS.has(incoming) ? (incoming as ObservabilityView) : "triage");
   }, []);
 
   useEffect(() => {
@@ -433,17 +461,7 @@ export default function ObservabilityPage() {
   const { data: costs } = useQuery({
     queryKey: queryKeys.observabilityCosts,
     queryFn: api.getObservabilityCosts,
-    refetchInterval: 60_000,
-  });
-
-  const {
-    data: errors,
-    isLoading: errorsLoading,
-    isError: errorsIsError,
-    refetch: refetchErrors,
-  } = useQuery({
-    queryKey: queryKeys.observabilityErrors,
-    queryFn: api.getObservabilityErrors,
+    enabled: resolvedView === "triage",
     refetchInterval: 60_000,
   });
 
@@ -671,22 +689,7 @@ export default function ObservabilityPage() {
             filter={streamFilter}
             onFilterChange={setStreamFilter}
           />
-          <details className="group border-t border-border pt-4">
-            <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
-              Failure analysis<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden />
-            </summary>
-            <div className="pt-4">
-      <FailureClusters
-        clusters={errors?.clusters ?? []}
-        failedRunsScanned={errors?.failed_runs_scanned ?? 0}
-        loading={errorsLoading}
-        error={errorsIsError}
-        onRetry={() => {
-          void refetchErrors();
-        }}
-      />
-            </div>
-          </details>
+          <FailureAnalysis />
         </>
       )}
     </Page>
