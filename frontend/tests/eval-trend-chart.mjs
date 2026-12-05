@@ -11,9 +11,10 @@ const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const screenshots = process.env.SCREENSHOT_DIR;
 
-async function request(path, method = "GET", payload) {
+async function request(path, method = "GET", payload, signal) {
   const response = await fetch(api + path, {
     method,
+    signal,
     ...(payload && {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -25,12 +26,15 @@ async function request(path, method = "GET", payload) {
 
 async function completedRun(workflowId, input_text) {
   const { id } = await request("/api/runs", "POST", { workflow_id: workflowId, input_text });
-  const deadline = Date.now() + 15_000;
+  const timeout = 15_000;
+  const deadline = performance.now() + timeout;
+  const signal = AbortSignal.timeout(timeout);
   for (;;) {
-    const { status } = await request(`/api/runs/${id}`);
+    const { status } = await request(`/api/runs/${id}`, "GET", undefined, signal);
+    assert(performance.now() < deadline, `Run ${id}: exceeded ${timeout}ms deadline`);
     if (status === "completed") return id;
-    assert(["pending", "running"].includes(status) && Date.now() < deadline, `Run ${id}: ${status}`);
-    await delay(100);
+    assert(["pending", "running"].includes(status), `Run ${id}: ${status}`);
+    await delay(100, undefined, { signal });
   }
 }
 
