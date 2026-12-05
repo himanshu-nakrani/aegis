@@ -200,6 +200,7 @@ export function GuardrailPlayground() {
                         setMode(preset.mode);
                         setKeywords(preset.keywords);
                         setSample(preset.sample);
+                        setPolicyExtras({});
                         resetTestState();
                       }}
                       aria-pressed={selected}

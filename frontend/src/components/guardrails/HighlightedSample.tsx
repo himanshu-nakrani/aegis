@@ -119,7 +119,7 @@ interface HighlightedSampleProps {
  * - rules: exact keyword highlighting (parity with backend).
  * - presidio: approximate regex highlighting, visibly labeled; entity chips
  *   when the message carries the known Presidio prefix.
- * - prompt_injection / llm: no highlighting (verdict only) — returns null.
+ * - other types: verdict only.
  */
 export function HighlightedSample({
   text,
@@ -127,7 +127,7 @@ export function HighlightedSample({
   keywords,
   message,
 }: HighlightedSampleProps) {
-  if (guardrailType === "prompt_injection" || guardrailType === "llm") {
+  if (guardrailType !== "rules" && guardrailType !== "presidio") {
     return null;
   }
 
