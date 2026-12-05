@@ -25,6 +25,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
+import { createWorkflowFromTemplate } from "@/lib/create-from-template";
 import { pluralize } from "@/lib/format";
 import { Label } from "@/components/ui/label";
 import {
@@ -376,26 +377,10 @@ export default function TemplatesPage() {
     if (creatingId) return;
     setCreatingId(template.id);
     try {
-      // P7d: create from the listed graph first so a failed create can't
-      // increment usage_count; count only after the workflow exists.
-      const workflow = await api.createWorkflow({
-        name: template.name,
-        description: template.description,
-        graph_json: template.graph_json,
-      });
-      // Best-effort: counting failure must not block navigation or the toast.
-      void api
-        .useTemplate(template.id)
-        .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.templates }))
-        .catch(() => undefined);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.observabilitySummary }),
-      ]);
-      toast.success(`Created workflow from "${template.name}"`);
+      const workflow = await createWorkflowFromTemplate(queryClient, template);
       router.push(`/workflows/${workflow.id}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to create workflow");
+    } catch {
+      // toast surfaced by createWorkflowFromTemplate
     } finally {
       setCreatingId(null);
     }
