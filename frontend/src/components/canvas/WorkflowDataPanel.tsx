@@ -301,7 +301,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                         title: doc.title || "Untitled",
                       })
                     }
-                    className="shrink-0 p-0 [&>svg]:size-3.5"
+                    className="shrink-0 p-0 [@media(hover:none)]:p-1.5 [&>svg]:size-3.5"
                   />
                 </div>
               </div>
