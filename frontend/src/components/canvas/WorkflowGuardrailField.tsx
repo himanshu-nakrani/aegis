@@ -36,7 +36,7 @@ interface WorkflowGuardrailFieldProps {
 export function WorkflowGuardrailField({ policyId, mode, onChange }: WorkflowGuardrailFieldProps) {
   const baseId = useId();
   const policyFieldId = `${baseId}-policy`;
-  const { data: policies = [], isError } = useQuery({
+  const { data: policies = [], isError, isPending, isFetched } = useQuery({
     queryKey: queryKeys.guardrailPolicies,
     queryFn: api.listGuardrailPolicies,
   });
@@ -89,12 +89,14 @@ export function WorkflowGuardrailField({ policyId, mode, onChange }: WorkflowGua
       )}
 
       {/* A failed load must not read as "you have no policies". */}
-      {isError ? (
+      {isError || (isPending && isFetched) ? (
         <p className="form-hint text-destructive">
           Couldn&apos;t load saved policies — reopen the inspector to retry.
         </p>
       ) : policyId ? (
         <p className="form-hint">Applied to every agent&apos;s model call across this workflow.</p>
+      ) : isPending ? (
+        <p className="form-hint" role="status">Loading saved policies…</p>
       ) : policies.length === 0 ? (
         <p className="form-hint">
           No saved policies yet — adopt one on the{" "}
