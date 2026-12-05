@@ -116,6 +116,50 @@ try {
         console.error(`FAIL ${viewport}: the same rubric's newer draft was cleared after PATCH 200`);
         process.exitCode = 1;
       }
+
+      const cancel = section.getByRole("button", { name: "Cancel edit", exact: true });
+      if (await cancel.isVisible()) await cancel.click();
+      await section.getByLabel("Internal name", { exact: true }).fill("rubric_draft_create");
+      await label.fill("Created rubric");
+      const initial = "Check whether claims are supported.";
+      const newer = "Check each claim against the supplied references.";
+      await criteria.fill(initial);
+      let releaseCreate;
+      const holdCreate = new Promise((resolve) => { releaseCreate = resolve; });
+      await page.route(presets, async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const response = await route.fetch();
+        if (response.ok()) ids.push((await response.json()).id);
+        await holdCreate;
+        await route.fulfill({ response });
+      });
+      const created = page.waitForResponse((response) =>
+        response.url() === presets && response.request().method() === "POST");
+      try {
+        await section.getByRole("button", { name: "Add rubric", exact: true }).click();
+        await saving.waitFor();
+        await criteria.fill(newer);
+      } finally {
+        releaseCreate();
+      }
+      const createdResponse = await created;
+      assert.equal(createdResponse.status(), 200);
+      const createdRubric = await createdResponse.json();
+      assert.equal(createdRubric.criteria, initial);
+      await saving.waitFor({ state: "hidden" });
+      if (!(await update.isVisible()) || await criteria.inputValue() !== newer) {
+        console.error(`FAIL ${viewport}: the newer draft was not editable as the created rubric after POST 200`);
+        process.exitCode = 1;
+        continue;
+      }
+      const updated = page.waitForResponse((response) =>
+        response.url() === `${presets}/${createdRubric.id}` && response.request().method() === "PATCH");
+      await update.click();
+      const updatedResponse = await updated;
+      assert.equal(updatedResponse.status(), 200);
+      assert.equal((await updatedResponse.json()).criteria, newer);
+      await newRubric.waitFor();
+      console.log(`PASS ${viewport}: newer edits after POST 200 save via PATCH 200 to the created rubric`);
     } finally {
       try {
         await page.close();

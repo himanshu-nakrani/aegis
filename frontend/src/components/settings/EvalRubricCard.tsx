@@ -130,6 +130,7 @@ export function EvalRubricCard() {
     }
     setSaving(true);
     try {
+      let createdId: string | undefined;
       if (editingId) {
         await api.updateEvalPreset(editingId, {
           label: label.trim(),
@@ -139,17 +140,24 @@ export function EvalRubricCard() {
         });
         toast.success("Rubric updated");
       } else {
-        await api.createEvalPreset({
+        const created = await api.createEvalPreset({
           name: name.trim(),
           label: label.trim(),
           criteria: criteria.trim(),
           instruction: instruction.trim() || undefined,
           score_weights: weights,
         });
+        createdId = created.id;
         toast.success("Rubric saved");
       }
       await queryClient.invalidateQueries({ queryKey: queryKeys.evalPresets });
-      setDraft((current) => (isSameDraft(current, draft) ? EMPTY_DRAFT : current));
+      setDraft((current) => {
+        if (isSameDraft(current, draft)) return EMPTY_DRAFT;
+        if (createdId && current.editingId === null && current.name.trim() === name.trim()) {
+          return { ...current, editingId: createdId };
+        }
+        return current;
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save rubric");
     } finally {
