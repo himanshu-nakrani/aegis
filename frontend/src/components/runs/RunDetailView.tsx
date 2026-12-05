@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Page } from "@/components/layout/Page";
 import { Activity, ClipboardList, Download, ThumbsDown, ThumbsUp } from "lucide-react";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import { SectionCard } from "@/components/ui/section-card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Alert } from "@/components/ui/alert";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { OutputBlock } from "@/components/ui/output-block";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatCard } from "@/components/ui/stat-card";
@@ -107,7 +108,31 @@ export function RunDetailView({ runId }: { runId: string }) {
   useDocumentTitle(
     run ? `Run ${run.id.slice(0, 8)} · ${runStatusLabel(run.status)}` : null
   );
-  const [feedbackGiven, setFeedbackGiven] = useState<1 | -1 | null>(null);
+  const runRatingQuery = useQuery({
+    queryKey: queryKeys.runRating(runId),
+    queryFn: async ({ signal }) => {
+      const feedback = await api.listRunFeedback(runId, { signal });
+      // The API lists newest first. Node feedback does not rate the run.
+      return feedback.find((entry) => entry.node_id === null)?.rating ?? null;
+    },
+    enabled: Boolean(run),
+    staleTime: 0,
+  });
+  const feedbackMutation = useMutation({
+    mutationFn: api.submitFeedback,
+    onSuccess: async (_, { run_id, rating }) => {
+      const queryKey = queryKeys.runRating(run_id);
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, rating);
+    },
+  });
+  const feedbackGiven = runRatingQuery.data ??
+    (feedbackMutation.isPending && feedbackMutation.variables.run_id === runId
+      ? feedbackMutation.variables.rating
+      : null);
+  const feedbackDisabled = !runRatingQuery.isSuccess || runRatingQuery.isFetching ||
+    feedbackMutation.isPending || feedbackGiven !== null;
+  const feedbackLoadFailed = runRatingQuery.isError || (runRatingQuery.isPending && runRatingQuery.isFetched);
   const [selectedDataset, setSelectedDataset] = useState("");
   const [copiedDataset, setCopiedDataset] = useState("");
   const [addingRun, setAddingRun] = useState(false);
@@ -116,7 +141,6 @@ export function RunDetailView({ runId }: { runId: string }) {
   useEffect(() => {
     setSelectedDataset("");
     setCopiedDataset("");
-    setFeedbackGiven(null);
     setQueuedForReview(false);
   }, [runId]);
   // In-flight approval decision — gates BOTH buttons so a double-click (or an
@@ -379,20 +403,21 @@ export function RunDetailView({ runId }: { runId: string }) {
     | PendingApprovalMetadata
     | undefined;
 
-  const submitFeedback = (rating: 1 | -1) => {
-    setFeedbackGiven(rating);
-    api
-      .submitFeedback({ run_id: run.id, rating, ...(rating === -1 && selectedDataset ? { dataset_id: selectedDataset } : {}) })
-      .then((result) => {
-        if (result.dataset) {
-          refreshDataset(result.dataset.dataset_id);
-          toast.success(`Feedback recorded · ${result.dataset.added ? "added to" : "already in"} ${result.dataset.dataset_name}`);
-        } else toast.success("Feedback recorded");
-      })
-      .catch((error) => {
-        setFeedbackGiven(null);
-        toast.error(error instanceof Error ? error.message : "Failed to record feedback");
+  const submitFeedback = async (rating: 1 | -1) => {
+    if (feedbackDisabled) return;
+    try {
+      const result = await feedbackMutation.mutateAsync({
+        run_id: run.id,
+        rating,
+        ...(rating === -1 && selectedDataset ? { dataset_id: selectedDataset } : {}),
       });
+      if (result.dataset) {
+        refreshDataset(result.dataset.dataset_id);
+        toast.success(`Feedback recorded · ${result.dataset.added ? "added to" : "already in"} ${result.dataset.dataset_name}`);
+      } else toast.success("Feedback recorded");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to record feedback");
+    }
   };
 
   const queueForReview = async () => {
@@ -587,10 +612,10 @@ export function RunDetailView({ runId }: { runId: string }) {
             <SegmentedControl
               ariaLabel="Rate this run"
               value={feedbackGiven === 1 ? "up" : feedbackGiven === -1 ? "down" : null}
-              onChange={(side) => submitFeedback(side === "up" ? 1 : -1)}
+              onChange={(side) => void submitFeedback(side === "up" ? 1 : -1)}
               options={[
-                { value: "up", label: "Good result", hideLabel: true, icon: ThumbsUp, disabled: feedbackGiven !== null },
-                { value: "down", label: "Bad result", hideLabel: true, icon: ThumbsDown, disabled: feedbackGiven !== null },
+                { value: "up", label: "Good result", hideLabel: true, icon: ThumbsUp, disabled: feedbackDisabled },
+                { value: "down", label: "Bad result", hideLabel: true, icon: ThumbsDown, disabled: feedbackDisabled },
               ]}
             />
             <Button
@@ -604,6 +629,9 @@ export function RunDetailView({ runId }: { runId: string }) {
             </Button>
           </span>
         </div>
+        {feedbackLoadFailed && (
+          <InlineQueryError message="Couldn't load run rating" onRetry={() => void runRatingQuery.refetch()} />
+        )}
         <div className="space-y-2 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center gap-2">
             <Select value={selectedDataset || "default"} onValueChange={(value) => { setSelectedDataset(value === "default" ? "" : value); setCopiedDataset(""); }}>

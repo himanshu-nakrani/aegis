@@ -1218,8 +1218,8 @@ export const api = {
   // Feedback
   submitFeedback: (payload: { run_id: string; rating: 1 | -1; comment?: string; dataset_id?: string }) =>
     request<FeedbackResult>("/api/feedback", { method: "POST", body: JSON.stringify(payload) }),
-  listRunFeedback: (runId: string) =>
-    request<RunFeedback[]>(`/api/feedback/run/${runId}`),
+  listRunFeedback: (runId: string, init?: RequestInit) =>
+    request<RunFeedback[]>(`/api/feedback/run/${runId}`, init),
   // Annotation queue — runs staged for human labels before joining a dataset.
   listAnnotationQueue: (filters: AnnotationFilters = {}) => {
     const params = new URLSearchParams();
