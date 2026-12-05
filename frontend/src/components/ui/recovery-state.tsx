@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { AlertTriangle, Compass, RefreshCcw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, Compass, ShieldAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -96,27 +96,10 @@ export function RecoveryState({
           )}
         </div>
 
-        <div className="border-t border-border bg-surface-input p-5 md:border-l md:border-t-0">
-          <div className="flex h-full flex-col justify-between gap-5">
-            <div className="space-y-2">
-              {[
-                "Preserve the current workspace",
-                "Retry the failed route",
-                "Return to a stable surface",
-              ].map((item) => (
-                <div
-                  key={item}
-                  className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs text-muted"
-                >
-                  <RefreshCcw className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-                  <span>{item}</span>
-                </div>
-              ))}
-            </div>
-            <p className="text-xs leading-5 text-subtle">
-              Recovery is isolated from workflow data — retrying will not mutate saved graphs.
-            </p>
-          </div>
+        <div className="flex items-center border-t border-border bg-surface-input p-5 md:border-l md:border-t-0">
+          <p className="text-xs leading-5 text-subtle">
+            Recovery is isolated from workflow data — retrying will not mutate saved graphs.
+          </p>
         </div>
       </div>
     </Card>
