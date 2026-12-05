@@ -119,7 +119,10 @@ function KnowledgeSourceForm({
             size="sm"
             variant={ingestMode === mode ? "outline" : "ghost"}
             aria-pressed={ingestMode === mode}
-            onClick={() => setIngestMode(mode)}
+            onClick={() => {
+              if (ingestMode === "file" && mode !== "file") setDocFile(null);
+              setIngestMode(mode);
+            }}
           >
             {mode === "paste" ? "Paste text" : mode === "file" ? "Upload file" : "Public URL"}
           </Button>
