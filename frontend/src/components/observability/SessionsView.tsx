@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ChevronRight, MessagesSquare } from "lucide-react";
@@ -20,7 +20,10 @@ import type { RunSession } from "@/types/workflow";
 const SESSION_RUN_PAGE = 200;
 
 /** Runs of one session, loaded lazily when the session is expanded. */
-function SessionRuns({ sessionId }: { sessionId: string }) {
+function SessionRuns({ session }: { session: RunSession }) {
+  const sessionId = session.session_id;
+  const counts = JSON.stringify([session.run_count, Object.entries(session.status_counts).sort()]);
+  const previousCounts = useRef(counts);
   const runsQuery = useInfiniteQuery({
     queryKey: queryKeys.sessionRuns(sessionId),
     queryFn: ({ pageParam }) =>
@@ -31,6 +34,12 @@ function SessionRuns({ sessionId }: { sessionId: string }) {
         ? undefined
         : allPages.reduce((count, page) => count + page.length, 0),
   });
+  const { fetchStatus, refetch } = runsQuery;
+  useEffect(() => {
+    if (counts === previousCounts.current || fetchStatus !== "idle") return;
+    previousCounts.current = counts;
+    void refetch();
+  }, [counts, fetchStatus, refetch]);
   const runs = runsQuery.data?.pages.flat() ?? [];
 
   if (runsQuery.isLoading) return <LoadingState variant="list" label="Loading runs…" />;
@@ -74,8 +83,15 @@ function SessionRuns({ sessionId }: { sessionId: string }) {
       {runsQuery.isError && (
         <div className="px-3 py-2">
           <InlineQueryError
-            message="Couldn't load more runs for this session."
-            onRetry={() => void runsQuery.fetchNextPage()}
+            message={
+              runsQuery.isFetchNextPageError
+                ? "Couldn't load more runs for this session."
+                : "Couldn't refresh runs for this session."
+            }
+            onRetry={() => {
+              if (runsQuery.isFetchNextPageError) void runsQuery.fetchNextPage();
+              else void refetch();
+            }}
           />
         </div>
       )}
@@ -85,7 +101,7 @@ function SessionRuns({ sessionId }: { sessionId: string }) {
             variant="outline"
             size="sm"
             onClick={() => void runsQuery.fetchNextPage()}
-            disabled={runsQuery.isFetchingNextPage}
+            disabled={fetchStatus !== "idle"}
           >
             {runsQuery.isFetchingNextPage ? "Loading…" : "Load more runs"}
           </Button>
@@ -191,7 +207,7 @@ export function SessionsView() {
                     </span>
                   </div>
                 </button>
-                {open && <SessionRuns sessionId={session.session_id} />}
+                {open && <SessionRuns session={session} />}
               </li>
             );
           })}
