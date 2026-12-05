@@ -108,7 +108,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   const [selectedDataset, setSelectedDataset] = useState<string>("");
   const [baselineVersion, setBaselineVersion] = useState<string>("");
   const [captureFilter, setCaptureFilter] = useState<"recent" | "failed" | "low_eval">("failed");
-  const [importError, setImportError] = useState("");
+  const [importError, setImportError] = useState<{ datasetId: string; message: string } | null>(null);
   /** One pending action at a time keeps every mutation double-click-safe. */
   const [pending, setPending] = useState<PendingAction>(null);
   const [evalDraft, setEvalDraft] = useState<DraftEvalSuiteResponse | null>(null);
@@ -214,13 +214,13 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
     }
   };
 
-  const importCsv = async (file: File) => {
-    if (!activeDataset || pending) return;
+  const importCsv = async (datasetId: string, file: File) => {
+    if (!datasetId || pending) return;
     setPending("import");
-    setImportError("");
+    setImportError(null);
     try {
       if (file.size > 2_000_000) throw new Error("CSV must be at most 2 MB");
-      const result = await api.importDatasetCsv(activeDataset, await file.text());
+      const result = await api.importDatasetCsv(datasetId, await file.text());
       refresh();
       toast.success(`Imported ${result.imported} examples`);
     } catch (error) {
@@ -231,7 +231,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           message = parsed.detail.errors.map((row: { row: number; message: string }) => `Row ${row.row}: ${row.message}`).join("\n");
         }
       } catch { /* A plain server error is already readable. */ }
-      setImportError(`Nothing imported. ${message}`);
+      setImportError({ datasetId, message: `Nothing imported. ${message}` });
     } finally {
       setPending(null);
     }
@@ -542,11 +542,13 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = "";
-                  if (file) void importCsv(file);
+                  if (file) void importCsv(activeDataset, file);
                 }}
               />
             </label>
-            {importError && <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{importError}</p>}
+            {importError?.datasetId === activeDataset && (
+              <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{importError.message}</p>
+            )}
             <p className="text-2xs text-subtle">Copied completed runs use their output as expected. Failures and negative feedback are unlabelled; observed output is kept in metadata.</p>
             <DatasetExamples datasetId={activeDataset} />
           </div>
