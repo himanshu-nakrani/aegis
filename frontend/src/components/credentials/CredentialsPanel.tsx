@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -87,6 +87,9 @@ export function CredentialsPanel() {
     id: string;
     name: string;
   } | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addCredentialButtonRef = useRef<HTMLButtonElement>(null);
+  const deletePendingRef = useRef(false);
   const [credFieldErrors, setCredFieldErrors] = useState<Record<string, string>>({});
   const baseId = useId();
   const fieldId = (name: string) => `${baseId}-${name}`;
@@ -155,12 +158,16 @@ export function CredentialsPanel() {
   };
 
   const handleDeleteCredential = async (id: string) => {
+    deletePendingRef.current = true;
     try {
       await api.deleteCredential(id);
+      deleteButtonRef.current = null;
       await queryClient.invalidateQueries({ queryKey: queryKeys.credentials });
       toast.success("Credential deleted");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to delete credential");
+    } finally {
+      deletePendingRef.current = false;
     }
   };
 
@@ -188,6 +195,7 @@ export function CredentialsPanel() {
               {providerAndIntegrationCredentials.length}
             </span>
             <Button
+              ref={addCredentialButtonRef}
               type="button"
               size="sm"
               aria-expanded={credentialFormOpen}
@@ -234,7 +242,10 @@ export function CredentialsPanel() {
                 </Row>
                 <RowDeleteButton
                   aria-label={`Delete credential ${cred.name}`}
-                  onClick={() => setDeleteTarget({ id: cred.id, name: cred.name })}
+                  onClick={(event) => {
+                    deleteButtonRef.current = event.currentTarget;
+                    setDeleteTarget({ id: cred.id, name: cred.name });
+                  }}
                   className="absolute right-2 top-1/2 -translate-y-1/2"
                 />
               </li>
@@ -340,7 +351,15 @@ export function CredentialsPanel() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = deleteButtonRef.current;
+          deleteButtonRef.current = null;
+          const target = opener?.isConnected ? opener : addCredentialButtonRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete credential?"
         description="This will break any workflow that uses this credential. The change cannot be undone."
