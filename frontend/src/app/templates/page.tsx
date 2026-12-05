@@ -384,11 +384,13 @@ export default function TemplatesPage() {
         graph_json: template.graph_json,
       });
       // Best-effort: counting failure must not block navigation or the toast.
-      void api.useTemplate(template.id).catch(() => undefined);
+      void api
+        .useTemplate(template.id)
+        .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.templates }))
+        .catch(() => undefined);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
         queryClient.invalidateQueries({ queryKey: queryKeys.observabilitySummary }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.templates }),
       ]);
       toast.success(`Created workflow from "${template.name}"`);
       router.push(`/workflows/${workflow.id}`);
