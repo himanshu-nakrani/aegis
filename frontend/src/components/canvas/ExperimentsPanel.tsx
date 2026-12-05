@@ -146,14 +146,14 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
     queryKey: queryKeys.workflowVersions(workflowId),
     queryFn: () => api.listVersions(workflowId),
   });
-  const { data: modelCatalog } = useQuery({
+  const modelCatalogQuery = useQuery({
     queryKey: queryKeys.modelCatalog,
     queryFn: () => api.listModels(),
   });
 
   /** Flattened catalog into selectable matrix pairs (provider default + each
    *  listed model); deduped by provider/model. */
-  const matrixOptions = (modelCatalog?.providers ?? []).flatMap((p) =>
+  const matrixOptions = (modelCatalogQuery.data?.providers ?? []).flatMap((p) =>
     Array.from(new Set(p.models.length ? p.models : [p.default])).map((model) => ({
       provider: p.provider,
       providerLabel: p.label,
@@ -603,49 +603,66 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           >
             {pending === "regression" ? "Starting…" : "Regression"}
           </Button>
-          {matrixOptions.length > 0 && (
-            <div className="space-y-2 border-t border-border pt-2">
-              <p className="text-2xs text-subtle">
-                Matrix: run the same dataset once per model and compare eval,
-                failures, cost, and latency side by side.
-              </p>
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Matrix models">
-                {matrixOptions.map((option) => {
-                  const selected = matrixModels.some(
-                    (m) => m.provider === option.provider && m.model === option.model
-                  );
-                  return (
-                    <button
-                      key={`${option.provider}/${option.model}`}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => toggleMatrixModel(option.provider, option.model)}
-                      className={`focus-ring inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors ${
-                        selected
-                          ? "border-primary bg-primary-muted text-foreground"
-                          : "border-border text-muted hover:bg-surface-hover"
-                      }`}
-                      title={`${option.providerLabel} · ${option.model}`}
-                    >
-                      {selected && <Check className="h-3 w-3" aria-hidden />}
-                      {option.provider}/{option.model}
-                    </button>
-                  );
-                })}
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full justify-center"
-                onClick={() => void launchMatrix()}
-                disabled={pending !== null || matrixModels.length < 2}
-              >
-                {pending === "matrix"
-                  ? "Starting…"
-                  : `Matrix${matrixModels.length > 0 ? ` (${matrixModels.length} model${matrixModels.length === 1 ? "" : "s"})` : ""}`}
-              </Button>
-            </div>
-          )}
+          <div className="space-y-2 border-t border-border pt-2">
+            <p className="text-2xs text-subtle">
+              Matrix: run the same dataset once per model and compare eval,
+              failures, cost, and latency side by side.
+            </p>
+            {modelCatalogQuery.isPending && (
+              <LoadingState
+                variant="inline"
+                label={modelCatalogQuery.isFetched ? "Retrying model catalog…" : "Loading models…"}
+              />
+            )}
+            {modelCatalogQuery.isError && (
+              <InlineQueryError
+                message="Couldn't load model catalog"
+                onRetry={() => void modelCatalogQuery.refetch()}
+              />
+            )}
+            {modelCatalogQuery.isSuccess && matrixOptions.length === 0 && (
+              <p className="text-2xs text-subtle">No models available.</p>
+            )}
+            {matrixOptions.length > 0 && (
+              <>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Matrix models">
+                  {matrixOptions.map((option) => {
+                    const selected = matrixModels.some(
+                      (m) => m.provider === option.provider && m.model === option.model
+                    );
+                    return (
+                      <button
+                        key={`${option.provider}/${option.model}`}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggleMatrixModel(option.provider, option.model)}
+                        className={`focus-ring inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors ${
+                          selected
+                            ? "border-primary bg-primary-muted text-foreground"
+                            : "border-border text-muted hover:bg-surface-hover"
+                        }`}
+                        title={`${option.providerLabel} · ${option.model}`}
+                      >
+                        {selected && <Check className="h-3 w-3" aria-hidden />}
+                        {option.provider}/{option.model}
+                      </button>
+                    );
+                  })}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full justify-center"
+                  onClick={() => void launchMatrix()}
+                  disabled={pending !== null || matrixModels.length < 2}
+                >
+                  {pending === "matrix"
+                    ? "Starting…"
+                    : `Matrix${matrixModels.length > 0 ? ` (${matrixModels.length} model${matrixModels.length === 1 ? "" : "s"})` : ""}`}
+                </Button>
+              </>
+            )}
+          </div>
         </div>
         </div>
       </InspectorSection>
