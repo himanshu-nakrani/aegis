@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { CheckCircle2, Play } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -80,6 +80,7 @@ export function GuardrailPlayground() {
   const [result, setResult] = useState<GuardrailVerdict | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [roundTripMs, setRoundTripMs] = useState<number | null>(null);
+  const testRequestIdRef = useRef(0);
   // Snapshot of what was tested, so highlighting reflects the tested input
   // rather than later edits to the form.
   const [tested, setTested] = useState<{
@@ -103,7 +104,17 @@ export function GuardrailPlayground() {
       preset.sample === sample
   );
 
+  const resetTestState = () => {
+    testRequestIdRef.current++;
+    setTesting(false);
+    setResult(null);
+    setRequestError(null);
+    setTested(null);
+    setRoundTripMs(null);
+  };
+
   const handleTest = async () => {
+    const requestId = ++testRequestIdRef.current;
     setTesting(true);
     const keywordList = keywords
       .split(",")
@@ -119,9 +130,11 @@ export function GuardrailPlayground() {
         blocked_keywords: keywordList,
         detect_pii: guardrailType === "presidio",
       });
+      if (testRequestIdRef.current !== requestId) return;
       setResult(response);
       setRequestError(null);
     } catch (error) {
+      if (testRequestIdRef.current !== requestId) return;
       // A network/API failure is not a policy verdict — keep the result null so
       // we don't render a misleading FAIL band with keyword highlights.
       setResult(null);
@@ -129,6 +142,7 @@ export function GuardrailPlayground() {
         error instanceof Error ? error.message : "Couldn't reach the guardrail API"
       );
     } finally {
+      if (testRequestIdRef.current !== requestId) return;
       setRoundTripMs(performance.now() - start);
       setTested({ type: guardrailType, mode, keywords: keywordList, sample });
       setTesting(false);
@@ -151,10 +165,7 @@ export function GuardrailPlayground() {
       )
     );
     setPolicyExtras(extras);
-    setResult(null);
-    setRequestError(null);
-    setTested(null);
-    setRoundTripMs(null);
+    resetTestState();
   };
 
   const activePolicyLabel = selectedPreset?.label ?? "Custom policy";
@@ -189,10 +200,7 @@ export function GuardrailPlayground() {
                         setMode(preset.mode);
                         setKeywords(preset.keywords);
                         setSample(preset.sample);
-                        setResult(null);
-                        setRequestError(null);
-                        setTested(null);
-                        setRoundTripMs(null);
+                        resetTestState();
                       }}
                       aria-pressed={selected}
                       className={cn(

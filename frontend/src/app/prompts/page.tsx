@@ -19,6 +19,8 @@ import { api, type PromptDetail, type PromptSummary } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatRelativeTime } from "@/lib/format-date";
 
+type VersionDraft = { template: string };
+
 export default function PromptsPage() {
   const queryClient = useQueryClient();
   const editorRef = useRef<HTMLElement>(null);
@@ -29,7 +31,7 @@ export default function PromptsPage() {
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newName, setNewName] = useState("");
   const [newTemplate, setNewTemplate] = useState("");
-  const [newVersionTemplate, setNewVersionTemplate] = useState<string | null>(null);
+  const [versionDraft, setVersionDraft] = useState<VersionDraft | null>(null);
   // P7b: delete is gated behind a confirm — bound agent nodes fall back to
   // their inline instruction on delete, which the user must see.
   const [deleteTarget, setDeleteTarget] = useState<PromptDetail | null>(null);
@@ -44,10 +46,10 @@ export default function PromptsPage() {
     enabled: !!selectedId,
   });
 
-  const invalidate = () => {
+  const invalidate = (promptId = selectedId) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.prompts });
-    if (selectedId) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.prompt(selectedId) });
+    if (promptId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.prompt(promptId) });
     }
   };
 
@@ -60,19 +62,22 @@ export default function PromptsPage() {
       setNewTemplate("");
       setSelectedId(prompt.id);
       setCreatingPrompt(false);
-      setNewVersionTemplate(null);
+      setVersionDraft(null);
       invalidate();
     },
     onError: (error) => toast.error(error.message),
   });
 
   const versionMutation = useMutation({
-    mutationFn: (template: string) =>
-      api.createPromptVersion(selectedId!, { template }),
-    onSuccess: (version) => {
+    mutationFn: ({ promptId, template }: {
+      promptId: string;
+      template: string;
+      draft: VersionDraft | null;
+    }) => api.createPromptVersion(promptId, { template }),
+    onSuccess: (version, { promptId, draft }) => {
       toast.success(`Version ${version.version} is now current`);
-      setNewVersionTemplate(null);
-      invalidate();
+      setVersionDraft((current) => (current === draft ? null : current));
+      invalidate(promptId);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -111,6 +116,7 @@ export default function PromptsPage() {
   const currentVersion = detail
     ? detail.versions.find((version) => version.version === detail.current_version)
     : undefined;
+  const editorTemplate = versionDraft?.template ?? currentVersion?.template ?? "";
   const olderVersions = detail
     ? detail.versions.filter((version) => version.version !== detail.current_version)
     : [];
@@ -190,7 +196,7 @@ export default function PromptsPage() {
                         if (isSelected) return;
                         setSelectedId(prompt.id);
                         setCreatingPrompt(false);
-                        setNewVersionTemplate(null);
+                        setVersionDraft(null);
                       }}
                       className={
                         "focus-ring w-full border-l-2 px-3 py-3 text-left transition-colors hover:bg-surface-input " +
@@ -353,12 +359,8 @@ export default function PromptsPage() {
                     id="new-prompt-version"
                     rows={14}
                     className="font-mono text-sm leading-6"
-                    value={
-                      newVersionTemplate ??
-                      currentVersion?.template ??
-                      ""
-                    }
-                    onChange={(e) => setNewVersionTemplate(e.target.value)}
+                    value={editorTemplate}
+                    onChange={(e) => setVersionDraft({ template: e.target.value })}
                   />
                 </div>
                 {currentVersion &&
@@ -378,11 +380,11 @@ export default function PromptsPage() {
                   <Button
                     className="w-full sm:w-auto"
                     onClick={() =>
-                      versionMutation.mutate(
-                        newVersionTemplate ??
-                          currentVersion?.template ??
-                          ""
-                      )
+                      versionMutation.mutate({
+                        promptId: detail.id,
+                        template: editorTemplate,
+                        draft: versionDraft,
+                      })
                     }
                     disabled={versionMutation.isPending}
                   >
