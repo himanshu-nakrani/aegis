@@ -1400,8 +1400,12 @@ function WorkflowCanvasInner({
   // confirm when the canvas is dirty so a misclick can't erase edits. Dirtiness
   // is read from live refs because VersionHistory calls this after awaiting the
   // version GET, and edits made while it loads must still trigger the confirm.
+  // Focused DraftTextarea drafts are flushed first so they count as edits too.
   const handleVersionSelect = useCallback(
     (version: WorkflowVersion) => {
+      flushSync(() => {
+        flushDraftTextareas();
+      });
       if (graphSignature(nodesRef.current, edgesRef.current) !== lastSavedGraphRef.current) {
         setPendingVersionSelect(version);
         return;
