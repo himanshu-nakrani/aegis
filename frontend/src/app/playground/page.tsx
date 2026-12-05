@@ -72,6 +72,10 @@ function PlaygroundInner() {
   const prompts = promptsQuery.data ?? [];
   // A failed refetch keeps the last loaded data, which must not stay usable.
   const detail = promptDetailQuery.isError ? undefined : promptDetailQuery.data;
+  const [submittedRun, setSubmittedRun] = useState<{
+    result: PlaygroundRunResponse;
+    promptName: string | undefined;
+  } | null>(null);
 
   const selectedVersion = detail?.versions.find(
     (v) => v.version === (version === "current" ? detail.current_version : Number(version))
@@ -80,6 +84,10 @@ function PlaygroundInner() {
   const promptMissing =
     promptDetailQuery.error instanceof ApiRequestError && promptDetailQuery.error.status === 404;
   const templateReady = promptId ? selectedVersion !== undefined : template.trim() !== "";
+  const showOutputSource =
+    submittedRun?.result === response &&
+    ((response.prompt_id ?? "") !== promptId ||
+      (response.prompt_id !== null && response.prompt_version !== selectedVersion?.version));
 
   const selectPromptSource = (value: string) => {
     setPromptId(value === "inline" ? "" : value);
@@ -124,6 +132,7 @@ function PlaygroundInner() {
       });
       setResponse(result);
       void queryClient.invalidateQueries({ queryKey: queryKeys.playgroundRuns });
+      setSubmittedRun({ result, promptName: detail?.name });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Playground run failed");
     } finally {
@@ -445,6 +454,13 @@ function PlaygroundInner() {
             </p>
           ) : (
             <div className="space-y-6">
+              {showOutputSource && (
+                <p className="rounded-md border border-border bg-surface-input px-3 py-2 text-sm text-foreground [overflow-wrap:anywhere]">
+                  {response.prompt_id
+                    ? `From saved prompt: ${submittedRun.promptName ?? response.prompt_id} (v${response.prompt_version})`
+                    : "From inline template"}
+                </p>
+              )}
               <details className="border-b border-border pb-4">
                 <summary className="focus-ring cursor-pointer py-2 text-sm font-medium text-foreground">
                   Rendered template
