@@ -55,6 +55,154 @@ function splitTags(raw: string): string[] {
     .filter(Boolean);
 }
 
+function KnowledgeSourceForm({
+  libraryId,
+  onIngested,
+}: {
+  libraryId: string;
+  onIngested: (libraryId: string) => void;
+}) {
+  const [ingestMode, setIngestMode] = useState<"paste" | "file" | "url">("paste");
+  const [docTitle, setDocTitle] = useState("");
+  const [docText, setDocText] = useState("");
+  const [docUrl, setDocUrl] = useState("");
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [docTags, setDocTags] = useState("");
+
+  const ingestMutation = useMutation({
+    mutationFn: async () => {
+      const tags = splitTags(docTags);
+      if (ingestMode === "paste") {
+        return api.addKnowledgeText(libraryId, {
+          title: docTitle.trim() || undefined,
+          text: docText,
+          tags,
+        });
+      }
+      if (ingestMode === "url") {
+        return api.addKnowledgeUrl(libraryId, {
+          url: docUrl.trim(),
+          title: docTitle.trim() || undefined,
+          tags,
+        });
+      }
+      if (!docFile) throw new Error("Choose a file");
+      return api.uploadKnowledgeBaseDocument(
+        libraryId,
+        docFile,
+        docTitle.trim() || undefined,
+        tags.join(",")
+      );
+    },
+    onSuccess: (result) => {
+      toast.success(`Added ${result.chunks_created} chunk${result.chunks_created === 1 ? "" : "s"}`);
+      setDocText("");
+      setDocUrl("");
+      setDocFile(null);
+      setDocTitle("");
+      onIngested(libraryId);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const canIngest = ingestMode === "paste" ? !!docText.trim() : ingestMode === "url" ? !!docUrl.trim() : !!docFile;
+
+  return (
+    <div className="min-w-0">
+      <div role="group" aria-label="Source type" className="flex flex-wrap gap-2">
+        {(["paste", "file", "url"] as const).map((mode) => (
+          <Button
+            key={mode}
+            type="button"
+            size="sm"
+            variant={ingestMode === mode ? "outline" : "ghost"}
+            aria-pressed={ingestMode === mode}
+            onClick={() => setIngestMode(mode)}
+          >
+            {mode === "paste" ? "Paste text" : mode === "file" ? "Upload file" : "Public URL"}
+          </Button>
+        ))}
+      </div>
+      <div className="mt-4 grid gap-4">
+        {ingestMode === "paste" && (
+          <div className="space-y-2">
+            <Label htmlFor="doc-text">Document text</Label>
+            <Textarea
+              id="doc-text"
+              rows={6}
+              value={docText}
+              onChange={(e) => setDocText(e.target.value)}
+            />
+          </div>
+        )}
+        {ingestMode === "file" && (
+          <div className="space-y-2">
+            <Label htmlFor="doc-file">File</Label>
+            <Input
+              id="doc-file"
+              type="file"
+              accept=".pdf,.docx,.md,.txt,text/plain,text/markdown,application/pdf"
+              aria-describedby="doc-file-help"
+              onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
+            />
+            <p id="doc-file-help" className="text-xs text-muted">
+              PDF, DOCX, Markdown, or text up to 8 MB.
+            </p>
+          </div>
+        )}
+        {ingestMode === "url" && (
+          <div className="space-y-2">
+            <Label htmlFor="doc-url">Public URL</Label>
+            <Input
+              id="doc-url"
+              value={docUrl}
+              onChange={(e) => setDocUrl(e.target.value)}
+              placeholder="https://example.com/guide"
+            />
+          </div>
+        )}
+        <details className="group rounded-md border border-border bg-surface-input p-3">
+          <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
+            <span>Optional title and tags</span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="mt-3 grid gap-4 border-t border-border pt-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="doc-title">Title</Label>
+              <Input
+                id="doc-title"
+                value={docTitle}
+                onChange={(e) => setDocTitle(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="doc-tags">Tags</Label>
+              <Input
+                id="doc-tags"
+                value={docTags}
+                onChange={(e) => setDocTags(e.target.value)}
+                placeholder="support, billing"
+              />
+            </div>
+            <p className="text-xs leading-5 text-muted sm:col-span-2">
+              Tags are stored in lowercase, up to 12 per document. A tag filter matches only chunks that have every requested tag.
+            </p>
+          </div>
+        </details>
+        <Button
+          type="button"
+          size="sm"
+          className="w-full sm:w-fit"
+          disabled={!canIngest || ingestMutation.isPending}
+          onClick={() => ingestMutation.mutate()}
+        >
+          {ingestMutation.isPending ? "Adding…" : "Add document"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function KnowledgePage() {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -63,12 +211,6 @@ export default function KnowledgePage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [settings, setSettings] = useState<KnowledgeSettings>(EMPTY_SETTINGS);
-  const [ingestMode, setIngestMode] = useState<"paste" | "file" | "url">("paste");
-  const [docTitle, setDocTitle] = useState("");
-  const [docText, setDocText] = useState("");
-  const [docUrl, setDocUrl] = useState("");
-  const [docFile, setDocFile] = useState<File | null>(null);
-  const [docTags, setDocTags] = useState("");
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
@@ -118,11 +260,11 @@ export default function KnowledgePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.updated_at]);
 
-  const invalidate = () => {
+  const invalidate = (libraryId = selectedId) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
-    if (selectedId) {
+    if (libraryId) {
       void queryClient.invalidateQueries({
-        queryKey: queryKeys.knowledgeDocuments(selectedId),
+        queryKey: queryKeys.knowledgeDocuments(libraryId),
       });
     }
   };
@@ -161,42 +303,6 @@ export default function KnowledgePage() {
       toast.success("Library deleted");
       setDeleteTarget(null);
       setSelectedId(null);
-      invalidate();
-    },
-    onError: (error) => toast.error(error.message),
-  });
-
-  const ingestMutation = useMutation({
-    mutationFn: async () => {
-      const tags = splitTags(docTags);
-      if (ingestMode === "paste") {
-        return api.addKnowledgeText(selectedId!, {
-          title: docTitle.trim() || undefined,
-          text: docText,
-          tags,
-        });
-      }
-      if (ingestMode === "url") {
-        return api.addKnowledgeUrl(selectedId!, {
-          url: docUrl.trim(),
-          title: docTitle.trim() || undefined,
-          tags,
-        });
-      }
-      if (!docFile) throw new Error("Choose a file");
-      return api.uploadKnowledgeBaseDocument(
-        selectedId!,
-        docFile,
-        docTitle.trim() || undefined,
-        tags.join(",")
-      );
-    },
-    onSuccess: (result) => {
-      toast.success(`Added ${result.chunks_created} chunk${result.chunks_created === 1 ? "" : "s"}`);
-      setDocText("");
-      setDocUrl("");
-      setDocFile(null);
-      setDocTitle("");
       invalidate();
     },
     onError: (error) => toast.error(error.message),
@@ -606,98 +712,7 @@ export default function KnowledgePage() {
               description="Add a source or review what is stored. Files can be PDF, DOCX, Markdown, or text up to 8 MB."
             >
               <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
-                <div className="min-w-0">
-                  <div role="group" aria-label="Source type" className="flex flex-wrap gap-2">
-                    {(["paste", "file", "url"] as const).map((mode) => (
-                      <Button
-                        key={mode}
-                        type="button"
-                        size="sm"
-                        variant={ingestMode === mode ? "outline" : "ghost"}
-                        aria-pressed={ingestMode === mode}
-                        onClick={() => setIngestMode(mode)}
-                      >
-                        {mode === "paste" ? "Paste text" : mode === "file" ? "Upload file" : "Public URL"}
-                      </Button>
-                    ))}
-                  </div>
-                  <div className="mt-4 grid gap-4">
-                    {ingestMode === "paste" && (
-                      <div className="space-y-2">
-                        <Label htmlFor="doc-text">Document text</Label>
-                        <Textarea
-                          id="doc-text"
-                          rows={6}
-                          value={docText}
-                          onChange={(e) => setDocText(e.target.value)}
-                        />
-                      </div>
-                    )}
-                    {ingestMode === "file" && (
-                      <div className="space-y-2">
-                        <Label htmlFor="doc-file">File</Label>
-                        <Input
-                          id="doc-file"
-                          type="file"
-                          accept=".pdf,.docx,.md,.txt,text/plain,text/markdown,application/pdf"
-                          aria-describedby="doc-file-help"
-                          onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
-                        />
-                        <p id="doc-file-help" className="text-xs text-muted">
-                          PDF, DOCX, Markdown, or text up to 8 MB.
-                        </p>
-                      </div>
-                    )}
-                    {ingestMode === "url" && (
-                      <div className="space-y-2">
-                        <Label htmlFor="doc-url">Public URL</Label>
-                        <Input
-                          id="doc-url"
-                          value={docUrl}
-                          onChange={(e) => setDocUrl(e.target.value)}
-                          placeholder="https://example.com/guide"
-                        />
-                      </div>
-                    )}
-                    <details className="group rounded-md border border-border bg-surface-input p-3">
-                      <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
-                        <span>Optional title and tags</span>
-                        <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
-                      </summary>
-                      <div className="mt-3 grid gap-4 border-t border-border pt-3 sm:grid-cols-2">
-                        <div className="space-y-2">
-                          <Label htmlFor="doc-title">Title</Label>
-                          <Input
-                            id="doc-title"
-                            value={docTitle}
-                            onChange={(e) => setDocTitle(e.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <Label htmlFor="doc-tags">Tags</Label>
-                          <Input
-                            id="doc-tags"
-                            value={docTags}
-                            onChange={(e) => setDocTags(e.target.value)}
-                            placeholder="support, billing"
-                          />
-                        </div>
-                        <p className="text-xs leading-5 text-muted sm:col-span-2">
-                          Tags are stored in lowercase, up to 12 per document. A tag filter matches only chunks that have every requested tag.
-                        </p>
-                      </div>
-                    </details>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="w-full sm:w-fit"
-                      disabled={ingestMutation.isPending}
-                      onClick={() => ingestMutation.mutate()}
-                    >
-                      {ingestMutation.isPending ? "Adding…" : "Add document"}
-                    </Button>
-                  </div>
-                </div>
+                <KnowledgeSourceForm key={selected.id} libraryId={selected.id} onIngested={invalidate} />
 
                 <div className="min-w-0 border-t border-border pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
                   <div className="mb-4 border-b border-border pb-3">
