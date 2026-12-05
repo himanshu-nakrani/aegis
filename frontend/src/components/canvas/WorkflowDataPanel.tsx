@@ -48,11 +48,14 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   });
   const { data: docs = [], isLoading: docsLoading } = docsQuery;
   const docsLoadFailed = docsQuery.isError || (docsQuery.isPending && docsQuery.isFetched);
-  const { data: memoryData, isLoading: memoryLoading } = useQuery({
+  const memoryQuery = useQuery({
     queryKey: queryKeys.workflowMemory(workflowId),
     queryFn: () => api.getWorkflowMemory(workflowId),
   });
-  const memory = memoryData?.namespaces || {};
+  const memoryLoading = memoryQuery.isPending && !memoryQuery.isFetched;
+  const memoryLoadFailed = memoryQuery.isError || (memoryQuery.isPending && memoryQuery.isFetched);
+  const memoryCountUnknown = memoryLoading || memoryLoadFailed;
+  const memory = memoryQuery.data?.namespaces || {};
   const loading = docsLoading || memoryLoading;
 
   const refresh = async () => {
@@ -209,7 +212,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
         <PanelStatGrid>
           <PanelStat label="Docs" value={docsLoadFailed ? "—" : docs.length} />
           <PanelStat label="Embedded" value={docsLoadFailed ? "—" : embeddedDocs} />
-          <PanelStat label="Memory" value={memoryKeyCount} />
+          <PanelStat label="Memory" value={memoryCountUnknown ? "—" : memoryKeyCount} />
         </PanelStatGrid>
       </InspectorSection>
 
@@ -416,7 +419,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
               <div className="flex items-center gap-2">
                 <CardTitle>Persistent memory</CardTitle>
                 <Badge variant="outline" className="ml-auto px-2 py-0.5 text-2xs">
-                  {memoryNamespaces.length} namespaces
+                  {memoryCountUnknown ? "—" : memoryNamespaces.length} namespaces
                 </Badge>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -427,8 +430,13 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          {memoryLoading && !memoryData ? (
+          {memoryLoading ? (
             <LoadingState variant="list" label="Loading memory…" />
+          ) : memoryLoadFailed ? (
+            <InlineQueryError
+              message="Couldn't load persisted memory"
+              onRetry={() => void memoryQuery.refetch({ cancelRefetch: false })}
+            />
           ) : (
             <>
         {memoryNamespaces.length === 0 ? (
