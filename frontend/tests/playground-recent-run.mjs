@@ -3,13 +3,15 @@
 // ln -s "$HOME/.cache/aegis-playwright/node_modules/playwright-core" node_modules/playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/playground-recent-run.mjs
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const evidence = process.env.EVIDENCE_DIR;
+const fixture = randomUUID();
 const templates = Array.from({ length: 10 }, (_, i) =>
-  `Summarize the support request (comparison ${i + 1})`
+  `Summarize the support request (comparison ${i + 1}) — ${fixture}`
 );
 
 async function request(path, payload) {
@@ -22,10 +24,9 @@ async function request(path, payload) {
   return response.json();
 }
 
-const history = await request("/runs");
 const saved = [];
 for (const template of templates) {
-  saved.push(history.find((run) => run.rendered_template === template) ?? await request("/run", {
+  saved.push(await request("/run", {
     template,
     models: [
       { provider: "google", model: "gemini-2.5-flash" },
@@ -33,6 +34,10 @@ for (const template of templates) {
     ],
   }));
 }
+const savedIds = new Set(saved.map((run) => run.id));
+const recentFixtures = (await request("/runs")).filter((run) => savedIds.has(run.id));
+assert.equal(recentFixtures.length, templates.length, "All new fixtures are in recent history");
+const [otherTemplate, pickedTemplate] = recentFixtures.slice(-2).map((run) => run.rendered_template);
 
 function inViewport(heading) {
   const { left, right, top, bottom } = heading.getBoundingClientRect();
@@ -51,14 +56,14 @@ try {
     const recentRuns = page.getByRole("region", { name: "Recent runs" });
     const outputs = page.getByRole("region", { name: "Outputs" });
     const heading = outputs.getByRole("heading", { name: "Outputs" });
-    const picked = recentRuns.getByRole("button").filter({ hasText: templates[0] });
+    const picked = recentRuns.getByRole("button").filter({ hasText: pickedTemplate });
     await picked.waitFor();
     if (evidence) await page.screenshot({ path: `${evidence}/initial-${viewport.width}.png` });
 
     await picked.evaluate((row) => row.scrollIntoView({ block: "center", behavior: "instant" }));
     assert.equal(await heading.evaluate(inViewport), false, "Outputs start out of view");
     await picked.click();
-    await outputs.getByText(templates[0], { exact: true }).waitFor({ state: "attached" });
+    await outputs.getByText(pickedTemplate, { exact: true }).waitFor({ state: "attached" });
     const visible = await heading.evaluate(inViewport);
     const active = await page.evaluate(() => {
       const element = document.activeElement;
@@ -76,12 +81,22 @@ try {
       assert.equal(await picked.evaluate((row) => getComputedStyle(row).borderLeftColor ===
         getComputedStyle(row).color && getComputedStyle(row).borderLeftWidth === "2px"), true);
       await page.emulateMedia({ reducedMotion: "no-preference" });
-      const other = recentRuns.getByRole("button").filter({ hasText: templates[1] });
-      await other.evaluate((row) => row.scrollIntoView({ block: "center", behavior: "instant" }));
+      const other = recentRuns.getByRole("button").filter({ hasText: otherTemplate });
+      await other.evaluate((row) => {
+        row.scrollIntoView({ block: "center", behavior: "instant" });
+        row.focus({ preventScroll: true });
+      });
       assert.equal(await heading.evaluate(inViewport), false, "Outputs start out of view for keyboard selection");
+      const scrollPositions = await page.evaluateHandle(() => {
+        const positions = new Set([window.scrollY]);
+        window.addEventListener("scroll", () => positions.add(window.scrollY), { passive: true });
+        return positions;
+      });
       await other.press("Enter");
       const headingHandle = await heading.elementHandle();
       await page.waitForFunction(inViewport, headingHandle);
+      assert(await scrollPositions.evaluate((positions) => positions.size >= 3),
+        "Scrolling without reduced motion moves through intermediate positions");
       assert.equal(await heading.evaluate((target) => document.activeElement === target), true);
       assert.equal(await picked.getAttribute("aria-pressed"), "false");
       assert.equal(await other.getAttribute("aria-pressed"), "true");
