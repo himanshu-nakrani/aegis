@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -41,10 +42,12 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
     | null
   >(null);
 
-  const { data: docs = [], isLoading: docsLoading } = useQuery({
+  const docsQuery = useQuery({
     queryKey: queryKeys.workflowKnowledge(workflowId),
     queryFn: () => api.listKnowledge(workflowId),
   });
+  const { data: docs = [], isLoading: docsLoading } = docsQuery;
+  const docsLoadFailed = docsQuery.isError || (docsQuery.isPending && docsQuery.isFetched);
   const { data: memoryData, isLoading: memoryLoading } = useQuery({
     queryKey: queryKeys.workflowMemory(workflowId),
     queryFn: () => api.getWorkflowMemory(workflowId),
@@ -204,8 +207,8 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
         }
       >
         <PanelStatGrid>
-          <PanelStat label="Docs" value={docs.length} />
-          <PanelStat label="Embedded" value={embeddedDocs} />
+          <PanelStat label="Docs" value={docsLoadFailed ? "—" : docs.length} />
+          <PanelStat label="Embedded" value={docsLoadFailed ? "—" : embeddedDocs} />
           <PanelStat label="Memory" value={memoryKeyCount} />
         </PanelStatGrid>
       </InspectorSection>
@@ -219,9 +222,11 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <CardTitle>Knowledge base</CardTitle>
-                <Badge variant="outline" className="ml-auto px-2 py-0.5 text-2xs">
-                  {docs.length} docs
-                </Badge>
+                {!docsLoadFailed && (
+                  <Badge variant="outline" className="ml-auto px-2 py-0.5 text-2xs">
+                    {docs.length} docs
+                  </Badge>
+                )}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
                 Indexed for this workflow. Shared libraries, chunking, and hybrid retrieval live on the{" "}
@@ -234,8 +239,15 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          {docsLoading && docs.length === 0 ? (
+          {docsLoading && !docsLoadFailed ? (
             <LoadingState variant="list" label="Loading documents…" />
+          ) : (
+            <>
+          {docsLoadFailed ? (
+            <InlineQueryError
+              message="Couldn't load knowledge documents"
+              onRetry={() => void docsQuery.refetch({ cancelRefetch: false })}
+            />
           ) : (
             <>
         <Button
@@ -303,6 +315,8 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
             className="border-dashed bg-background py-6"
           />
         )}
+            </>
+          )}
 
         <details className="group rounded-lg border border-dashed border-border bg-background/60">
           <summary className="focus-ring flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
