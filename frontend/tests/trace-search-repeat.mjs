@@ -72,9 +72,15 @@ try {
   await page.goto(`${frontend}/observability?view=traces`, { waitUntil: "load" });
   await modelInput.waitFor();
 
+  // Cache-dependent cases only prove the fix while the cached page is still fresh
+  // (QueryProvider staleTime is 30s); past that, main would refetch too.
+  const assertCacheFresh = (since) =>
+    assert(Date.now() - since < 30_000, "cached page expired before the check");
+
   const runId = Date.now();
   const repeatModel = `repeat-${runId}`;
   await ingest(repeatModel, 2);
+  const repeatCachedAt = Date.now();
   await searchFor(repeatModel);
   await record("First search", "2 hits · 1–2 of 2");
 
@@ -86,25 +92,28 @@ try {
   results.at(-1).requests = searchRequests - before;
   await page.screenshot({ path: process.env.SHOT ?? `trace-search-repeat-${width}.png` });
 
-  const pagedModel = `paged-${runId}`;
-  await ingest(pagedModel, 51);
-  await searchFor(pagedModel);
-  await page.getByRole("button", { name: "Next page" }).click();
-  await settle();
-  await record("Paged to page 2", "51 hits · 51–51 of 51");
-  await ingest(pagedModel, 1);
-  await search.click();
-  await settle();
-  await record("Repeat Search from page 2", "52 hits · 1–50 of 52");
-
   const otherModel = `other-${runId}`;
   await ingest(otherModel, 1);
   await searchFor(otherModel);
   await record("Changed filters", "1 hits · 1–1 of 1");
 
   await ingest(repeatModel, 1);
+  assertCacheFresh(repeatCachedAt);
   await searchFor(repeatModel);
   await record("Back to earlier filters", "5 hits · 1–5 of 5");
+
+  const pagedModel = `paged-${runId}`;
+  await ingest(pagedModel, 51);
+  const firstPageCachedAt = Date.now();
+  await searchFor(pagedModel);
+  await page.getByRole("button", { name: "Next page" }).click();
+  await settle();
+  await record("Paged to page 2", "51 hits · 51–51 of 51");
+  await ingest(pagedModel, 1);
+  assertCacheFresh(firstPageCachedAt);
+  await search.click();
+  await settle();
+  await record("Repeat Search from page 2", "52 hits · 1–50 of 52");
 } finally {
   await browser.close();
 }
