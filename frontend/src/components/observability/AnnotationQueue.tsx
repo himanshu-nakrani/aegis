@@ -395,6 +395,13 @@ export function AnnotationQueue() {
             ))}
           </SelectContent>
         </Select>
+        {workflowsQuery.isError && (
+          <InlineQueryError
+            message="Workflows could not be loaded."
+            detail={workflowsQuery.error.message}
+            onRetry={() => void workflowsQuery.refetch()}
+          />
+        )}
       </div>
 
       <SectionCard
