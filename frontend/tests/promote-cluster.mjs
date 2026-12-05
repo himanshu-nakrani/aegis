@@ -141,7 +141,11 @@ async function check(width) {
     await freshPromote.click();
     await creating;
     await select(freshDataset, fresh.datasetName);
-    await freshPromote.click({ trial: true });
+    const explicitCapture = page.waitForResponse(isCapture);
+    await freshPromote.click();
+    const explicitResponse = await explicitCapture;
+    assert.equal(explicitResponse.url(), captureUrl(fresh.datasetId));
+    assert.equal(explicitResponse.status(), 200);
     await select(freshDataset, "Failure examples (create if needed)");
     assert(await freshCluster.locator("button").filter({ hasText: /^Promot(e 1 runs|ing…)$/ }).isDisabled());
     const firstCapture = page.waitForResponse(isCapture);
