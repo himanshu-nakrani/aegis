@@ -38,7 +38,7 @@ export function EvalTrendChart({ points, className }: EvalTrendChartProps) {
           return (
             <div
               key={point.run_id}
-              className="group relative flex flex-1 flex-col items-center justify-end"
+              className="group relative flex h-full flex-1 flex-col items-center justify-end"
               title={`${point.aggregate.toFixed(2)} / 5 — ${formatFullTimestamp(point.created_at)}`}
             >
               <div
