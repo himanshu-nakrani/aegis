@@ -348,6 +348,7 @@ export default function ObservabilityPage() {
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [regressionAlerts, setRegressionAlerts] = useState<RegressionAlert[]>([]);
   const [view, setView] = useState<ObservabilityView>("triage");
+  const viewStripRef = useRef<HTMLDivElement>(null);
   const [streamFilter, setStreamFilter] = useState<RunFilter>("all");
   const [runSearch, setRunSearch] = useState("");
   const [searchState, setSearchState] = useState<RunSearchState | null>(null);
@@ -371,6 +372,21 @@ export default function ObservabilityPage() {
       setView(incoming as ObservabilityView);
     }
   }, []);
+
+  useEffect(() => {
+    const strip = viewStripRef.current;
+    if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+
+    const selected = strip.querySelector('button[aria-pressed="true"]');
+    if (!selected) return;
+
+    const viewport = strip.getBoundingClientRect();
+    const button = selected.getBoundingClientRect();
+    const offset = button.left < viewport.left
+      ? button.left - viewport.left
+      : Math.max(0, button.right - viewport.right);
+    if (offset) strip.scrollBy({ left: offset, behavior: "instant" });
+  }, [view]);
 
   const selectView = useCallback((next: ObservabilityView) => {
     setView(next);
@@ -524,7 +540,7 @@ export default function ObservabilityPage() {
   return (
     <Page>
       <PageHeader title="Observability" description={VIEW_COPY[view]} actions={liveBadge} />
-      <div className="-mt-2 flex gap-6 overflow-x-auto border-b border-border scroll-thin" role="group" aria-label="Observability view">
+      <div ref={viewStripRef} className="-mt-2 flex gap-6 overflow-x-auto border-b border-border scroll-thin" role="group" aria-label="Observability view">
         {views.map(({ value, label }) => (
           <button key={value} type="button" aria-pressed={view === value} onClick={() => selectView(value)} className={cn("focus-ring -mb-px shrink-0 border-b-2 px-0.5 pb-3 text-sm transition-colors", view === value ? "border-foreground font-medium text-foreground" : "border-transparent text-muted hover:text-foreground")}>
             {label}
