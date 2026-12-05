@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { Database, GitCompare, History, Layers, PanelLeftClose, Sparkles } from "lucide-react";
 import { NodePalette } from "@/components/canvas/NodePalette";
 import type { DiffKind } from "@/components/canvas/VersionDiffView";
@@ -83,6 +83,10 @@ export function CanvasSidebar({
   onDiffHighlight,
 }: CanvasSidebarProps) {
   const sidebarId = useId();
+  const [mountedTabs, setMountedTabs] = useState(() => new Set<CanvasSidebarTab>(["nodes", activeTab]));
+  if (!mountedTabs.has(activeTab)) {
+    setMountedTabs(new Set(mountedTabs).add(activeTab));
+  }
   const tabId = (id: CanvasSidebarTab) => `canvas-tab-${sidebarId}-${id}`;
   const panelId = (id: CanvasSidebarTab) => `canvas-panel-${sidebarId}-${id}`;
   const { width, handleProps } = useResizablePanel({
@@ -169,9 +173,11 @@ export function CanvasSidebar({
             hidden={activeTab !== "data"}
             className={activeTab !== "data" ? "hidden" : undefined}
           >
-            <TabPanelFade active={activeTab === "data"}>
-              <WorkflowDataPanel workflowId={workflowId} />
-            </TabPanelFade>
+            {mountedTabs.has("data") && (
+              <TabPanelFade active={activeTab === "data"}>
+                <WorkflowDataPanel workflowId={workflowId} />
+              </TabPanelFade>
+            )}
           </div>
           <div
             role="tabpanel"
@@ -180,9 +186,11 @@ export function CanvasSidebar({
             hidden={activeTab !== "quality"}
             className={activeTab !== "quality" ? "hidden" : undefined}
           >
-            <TabPanelFade active={activeTab === "quality"}>
-              <WorkflowQualityPanel workflowId={workflowId} currentVersionId={currentVersionId} />
-            </TabPanelFade>
+            {mountedTabs.has("quality") && (
+              <TabPanelFade active={activeTab === "quality"}>
+                <WorkflowQualityPanel workflowId={workflowId} currentVersionId={currentVersionId} />
+              </TabPanelFade>
+            )}
           </div>
           <div
             role="tabpanel"
@@ -191,15 +199,17 @@ export function CanvasSidebar({
             hidden={activeTab !== "versions"}
             className={activeTab !== "versions" ? "hidden" : undefined}
           >
-            <TabPanelFade active={activeTab === "versions"}>
-              <VersionHistory
-                embedded
-                workflowId={workflowId}
-                currentVersionId={currentVersionId}
-                onSelectVersion={onSelectVersion}
-                onDiffHighlight={onDiffHighlight}
-              />
-            </TabPanelFade>
+            {mountedTabs.has("versions") && (
+              <TabPanelFade active={activeTab === "versions"}>
+                <VersionHistory
+                  embedded
+                  workflowId={workflowId}
+                  currentVersionId={currentVersionId}
+                  onSelectVersion={onSelectVersion}
+                  onDiffHighlight={onDiffHighlight}
+                />
+              </TabPanelFade>
+            )}
           </div>
           <div
             role="tabpanel"
@@ -208,9 +218,11 @@ export function CanvasSidebar({
             hidden={activeTab !== "compare"}
             className={activeTab !== "compare" ? "hidden" : undefined}
           >
-            <TabPanelFade active={activeTab === "compare"}>
-              <RunComparison embedded workflowId={workflowId} />
-            </TabPanelFade>
+            {mountedTabs.has("compare") && (
+              <TabPanelFade active={activeTab === "compare"}>
+                <RunComparison embedded workflowId={workflowId} />
+              </TabPanelFade>
+            )}
           </div>
       </div>
     </Tabs>
