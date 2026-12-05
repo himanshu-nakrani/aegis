@@ -646,7 +646,13 @@ export function RunDetailView({ runId }: { runId: string }) {
         <div className="space-y-2 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center gap-2">
             <Select value={selectedDataset || "default"} onValueChange={(value) => { setSelectedDataset(value === "default" ? "" : value); setCopiedDataset(""); }}>
-              <SelectTrigger size="sm" className="w-64" aria-label="Run dataset target"><SelectValue /></SelectTrigger>
+              <SelectTrigger
+                size="sm"
+                className="w-64 max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+                aria-label="Run dataset target"
+              >
+                <SelectValue />
+              </SelectTrigger>
               <SelectContent>
                 <SelectItem value="default">Default dataset for this workflow</SelectItem>
                 {(datasetsQuery.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id}>{dataset.name} ({dataset.item_count})</SelectItem>)}
