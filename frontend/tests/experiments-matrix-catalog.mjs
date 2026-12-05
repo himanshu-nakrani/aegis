@@ -24,8 +24,7 @@ async function request(path, method = "GET", payload) {
   if (response.status !== 204) return response.json();
 }
 
-async function openExperiments(page, workflowId) {
-  await page.goto(`${frontend}/workflows/${workflowId}`);
+async function openExperiments(page) {
   const show = page.getByRole("button", { name: "Show workflow tools", exact: true });
   const quality = page.getByRole("tab", { name: "Quality", exact: true });
   await show.or(quality).filter({ visible: true }).first().waitFor();
@@ -57,7 +56,8 @@ async function checkWidth(browser, viewport, workflowId, expected) {
   const options = { viewport, reducedMotion: "reduce", hasTouch: width === 390 };
   const healthy = await browser.newPage(options);
   try {
-    const run = await openExperiments(healthy, workflowId);
+    await healthy.goto(`${frontend}/workflows/${workflowId}`);
+    const run = await openExperiments(healthy);
     await assertModels(run, expected);
     await screenshot(run.getByRole("group", { name: "Matrix models" }).locator("xpath=.."), "healthy", width);
   } finally {
@@ -79,9 +79,10 @@ async function checkWidth(browser, viewport, workflowId, expected) {
     });
   };
   try {
+    await page.goto(`${frontend}/workflows/${workflowId}`);
     await page.route(catalogUrl, failCatalog);
     const [run] = await Promise.all([
-      openExperiments(page, workflowId),
+      openExperiments(page),
       page.waitForRequest(r => r.url() === catalogUrl && r.method() === "GET"),
     ]);
     const description = run.getByText(/^Matrix: run the same dataset/);
@@ -119,6 +120,41 @@ async function checkWidth(browser, viewport, workflowId, expected) {
     await assertModels(run, expected);
     assert(!(await error.isVisible()));
     console.log(`PASS ${width}px: Retry returned HTTP 200 and restored all ${expected.length} models`);
+
+    // Remount the panel after its cached catalog is stale, so the outage is
+    // detected by a background fetch while the model choices stay available.
+    await page.getByRole("button", { name: "Hide workflow tools", exact: true }).click();
+    await run.waitFor({ state: "detached" });
+    await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 31_000));
+    attempts = 0;
+    await page.route(catalogUrl, failCatalog);
+    await openExperiments(page);
+    await error.waitFor();
+    assert.equal(attempts, 3);
+    await assertModels(run, expected);
+
+    await page.unroute(catalogUrl, failCatalog);
+    let releaseRetry;
+    const holdRetry = new Promise(resolve => { releaseRetry = resolve; });
+    await page.route(catalogUrl, async route => {
+      if (route.request().method() === "GET") await holdRetry;
+      await route.continue();
+    });
+    try {
+      const loadingRetry = run.getByText("Retrying model catalog…", { exact: true });
+      await retry.click();
+      await loadingRetry.waitFor({ timeout: 2_000 });
+      assert(!(await retry.isVisible()), "Retry remained available during the cached refetch");
+      await assertModels(run, expected);
+      const refreshed = page.waitForResponse(r => r.url() === catalogUrl && r.request().method() === "GET");
+      releaseRetry();
+      assert.equal((await refreshed).status(), 200);
+    } finally {
+      releaseRetry();
+    }
+    await run.getByText("Retrying model catalog…", { exact: true }).waitFor({ state: "hidden" });
+    assert(!(await error.isVisible()));
+    console.log(`PASS ${width}px: cached Retry shows progress, hides Retry, and keeps all ${expected.length} models`);
   } finally {
     releaseFirst();
     await page.close();

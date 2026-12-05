@@ -150,6 +150,8 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
     queryKey: queryKeys.modelCatalog,
     queryFn: () => api.listModels(),
   });
+  const modelCatalogLoading = modelCatalogQuery.isPending ||
+    (modelCatalogQuery.isError && modelCatalogQuery.isFetching);
 
   /** Flattened catalog into selectable matrix pairs (provider default + each
    *  listed model); deduped by provider/model. */
@@ -608,16 +610,16 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
               Matrix: run the same dataset once per model and compare eval,
               failures, cost, and latency side by side.
             </p>
-            {modelCatalogQuery.isPending && (
+            {modelCatalogLoading && (
               <LoadingState
                 variant="inline"
                 label={modelCatalogQuery.isFetched ? "Retrying model catalog…" : "Loading models…"}
               />
             )}
-            {modelCatalogQuery.isError && (
+            {modelCatalogQuery.isError && !modelCatalogLoading && (
               <InlineQueryError
                 message="Couldn't load model catalog"
-                onRetry={() => void modelCatalogQuery.refetch()}
+                onRetry={() => void modelCatalogQuery.refetch({ cancelRefetch: false })}
               />
             )}
             {modelCatalogQuery.isSuccess && matrixOptions.length === 0 && (
