@@ -29,7 +29,7 @@ async function seed(workflow, datasetName, signature) {
   });
   const dataset = await request("/api/datasets", { workflow_id: run.workflow_id, name: datasetName });
   const { name } = await request(`/api/workflows/${run.workflow_id}`);
-  return { workflow: name, input, runId: run.run_id, datasetId: dataset.id, datasetName };
+  return { workflow: name, workflowId: run.workflow_id, input, runId: run.run_id, datasetId: dataset.id, datasetName };
 }
 
 const captureUrl = (id) => `${api}/api/datasets/${id}/capture`;
@@ -117,6 +117,45 @@ async function check(width) {
     assert.equal(payload.added, 1);
     assert(unlocked, "Shipping's in-flight request should not block Billing");
     console.log(`PASS ${width}px: late promotion stays on its original selection`);
+
+    // A detached default creation blocks a duplicate, but not an explicit dataset.
+    const createSignature = `Default creation regression ${suffix}`;
+    await seed(`Exchanges ${suffix}`, "Exchanges dataset", createSignature);
+    const fresh = await seed(`Returns ${suffix}`, "Returns dataset", createSignature);
+    await page.reload();
+    await page.getByText("Failure analysis", { exact: true }).click();
+    const freshCluster = page.getByRole("listitem").filter({ has: page.locator(`[title="${createSignature}"]`) });
+    await freshCluster.getByRole("button", { name: "Promote cluster" }).click();
+    await select(freshCluster.getByRole("combobox", { name: "Cluster workflow" }), `${fresh.workflow} (1)`);
+    const freshDataset = freshCluster.getByRole("combobox", { name: "Cluster dataset target" });
+    const freshPromote = freshCluster.getByRole("button", { name: "Promote 1 runs", exact: true });
+    const datasetsUrl = `${api}/api/datasets`;
+    const isDatasetCreation = r => r.url() === datasetsUrl && r.method() === "POST";
+    let releaseCreate;
+    const heldCreate = new Promise(resolve => { releaseCreate = resolve; });
+    await page.route(datasetsUrl, async route => {
+      if (isDatasetCreation(route.request())) await heldCreate;
+      await route.continue();
+    });
+    const creating = page.waitForRequest(isDatasetCreation);
+    await freshPromote.click();
+    await creating;
+    await select(freshDataset, fresh.datasetName);
+    await freshPromote.click({ trial: true });
+    await select(freshDataset, "Failure examples (create if needed)");
+    assert(await freshCluster.locator("button").filter({ hasText: /^Promot(e 1 runs|ing…)$/ }).isDisabled());
+    const firstCapture = page.waitForResponse(isCapture);
+    releaseCreate();
+    assert.equal((await firstCapture).status(), 200);
+    await freshPromote.click({ trial: true });
+    const secondCapture = page.waitForResponse(isCapture);
+    await freshPromote.click();
+    const reused = await secondCapture;
+    assert.equal(reused.url(), (await firstCapture).url());
+    assert.equal((await reused.json()).skipped, 1);
+    const freshDatasets = await request(`/api/datasets?workflow_id=${fresh.workflowId}`);
+    assert.equal(freshDatasets.filter(item => item.name === "Failure examples").length, 1);
+    console.log(`PASS ${width}px: returning to the default while creation is pending does not create a duplicate`);
   } finally {
     await page.close();
   }

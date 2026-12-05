@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { DatasetExamples } from "@/components/runs/DatasetExamples";
 import type { ObservabilityErrors } from "@/types/workflow";
 
-type Promotion = { workflowId: string; datasetId: string; runIds: string[]; signature: string };
+type Promotion = { workflowId: string; datasetId?: string; runIds: string[]; signature: string };
 
 export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clusters"][number] }) {
   const queryClient = useQueryClient();
@@ -27,7 +27,14 @@ export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clus
     queryFn: () => api.listDatasets(workflowId),
     enabled: open && Boolean(workflowId),
   });
+  const datasetId = target || datasets.data?.find((dataset) => dataset.name === "Failure examples")?.id;
+  const mutationKey = ["promote-cluster", workflowId];
+  const creatingDefault = useIsMutating({
+    mutationKey,
+    predicate: (mutation) => !(mutation.state.variables as Promotion | undefined)?.datasetId,
+  }) > 0;
   const promotion = useMutation({
+    mutationKey,
     mutationFn: async ({ workflowId, datasetId, runIds, signature }: Promotion) => {
       const id = datasetId || (await api.createDataset(workflowId, "Failure examples")).id;
       const result = await api.captureRunsToDataset(id, {
@@ -35,17 +42,19 @@ export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clus
       });
       return { datasetId: id, ...result };
     },
-    onSuccess: ({ datasetId }, { workflowId }) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.datasets(workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.dataset(datasetId) });
+    onSettled: (result, _error, { workflowId, datasetId }) => {
+      if (result) void queryClient.invalidateQueries({ queryKey: queryKeys.dataset(result.datasetId) });
+      if (result || !datasetId) return queryClient.invalidateQueries({ queryKey: queryKeys.datasets(workflowId) });
     },
   });
+  const pending = promotion.isPending || (!datasetId && creatingDefault);
+  const disabled = pending || datasets.isPending || datasets.isError || (!datasetId && datasets.isFetching);
   const promote = () => {
-    if (promotion.isPending || !selectedMembers.length) return;
+    if (disabled || !selectedMembers.length) return;
     setWorkflow(workflowId);
     promotion.mutate({
       workflowId,
-      datasetId: target || datasets.data?.find((dataset) => dataset.name === "Failure examples")?.id || "",
+      datasetId,
       runIds: selectedMembers.map((member) => member.run_id),
       signature: cluster.signature,
     }, {
@@ -75,7 +84,7 @@ export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clus
                 {(datasets.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id}>{dataset.name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Button size="sm" variant="outline" disabled={promotion.isPending || datasets.isPending || datasets.isError} onClick={promote}>{promotion.isPending ? "Promoting…" : `Promote ${selectedMembers.length} runs`}</Button>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={promote}>{pending ? "Promoting…" : `Promote ${selectedMembers.length} runs`}</Button>
           </div>
           {datasets.isError && <Button variant="outline" size="sm" onClick={() => void datasets.refetch()}>Retry datasets</Button>}
           {copied && <DatasetExamples datasetId={copied} />}
