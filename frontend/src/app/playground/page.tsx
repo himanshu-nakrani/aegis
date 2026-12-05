@@ -88,7 +88,7 @@ function PlaygroundInner() {
     promptDetailQuery.error instanceof ApiRequestError && promptDetailQuery.error.status === 404;
   const templateReady = promptId ? selectedVersion !== undefined : template.trim() !== "";
   const showOutputSource =
-    submittedRun?.result === response &&
+    submittedRun !== null && submittedRun.result === response &&
     ((response.prompt_id ?? "") !== promptId ||
       (selectedVersion !== undefined && response.prompt_version !== selectedVersion.version));
 
