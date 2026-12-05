@@ -124,8 +124,13 @@ async function sample(browser, build, origin, width, tab, reducedMotion, inputMe
       return Math.max(readyAt, ...responseEnds) - (mark?.startTime ?? 0);
     }, { readyAt, paths, tab, width });
     const nodesReadyAt = await waitForPanel(page, null, "Nodes");
-    // On mobile, the navigation may already be idle before opening the tools.
-    // Give dynamically imported panels time to start requests in either build.
+    // The baseline's Quality panel starts its experiment requests only after
+    // its own fetch. Don't activate another tab while the baseline is still warming.
+    if (build === "main") {
+      await page.waitForFunction(paths => paths.every(path => performance.getEntriesByName(path, "resource").length),
+        Object.values(urls).map(path => api + path));
+    }
+    // On mobile, the navigation may have been idle before opening the tools.
     await delay(500);
     await page.waitForLoadState("networkidle");
     assert.deepEqual(seen(), build === "main" ? hidden : [], `${build}: GETs with Nodes selected`);
