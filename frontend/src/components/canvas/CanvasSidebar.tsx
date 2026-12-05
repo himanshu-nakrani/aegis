@@ -1,10 +1,13 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useId, useState } from "react";
 import { Database, GitCompare, History, Layers, PanelLeftClose, Sparkles } from "lucide-react";
 import { NodePalette } from "@/components/canvas/NodePalette";
+import { VersionHistory } from "@/components/canvas/VersionHistory";
+import { WorkflowDataPanel } from "@/components/canvas/WorkflowDataPanel";
+import { WorkflowQualityPanel } from "@/components/canvas/WorkflowQualityPanel";
 import type { DiffKind } from "@/components/canvas/VersionDiffView";
+import { RunComparison } from "@/components/runs/RunComparison";
 import type { NodeData, WorkflowVersion } from "@/types/workflow";
 import { useResizablePanel } from "@/hooks/use-resizable-panel";
 import { useReducedMotionStrict } from "@/components/motion";
@@ -31,23 +34,6 @@ function TabPanelFade({ active, children }: { active: boolean; children: React.R
     </motion.div>
   );
 }
-
-const WorkflowDataPanel = dynamic(
-  () => import("@/components/canvas/WorkflowDataPanel").then((m) => m.WorkflowDataPanel),
-  { ssr: false }
-);
-const WorkflowQualityPanel = dynamic(
-  () => import("@/components/canvas/WorkflowQualityPanel").then((m) => m.WorkflowQualityPanel),
-  { ssr: false }
-);
-const VersionHistory = dynamic(
-  () => import("@/components/canvas/VersionHistory").then((m) => m.VersionHistory),
-  { ssr: false }
-);
-const RunComparison = dynamic(
-  () => import("@/components/runs/RunComparison").then((m) => m.RunComparison),
-  { ssr: false }
-);
 
 /** The tool set currently exposed by the canvas workspace. */
 export type CanvasSidebarTab = "nodes" | "data" | "quality" | "versions" | "compare";

@@ -12,6 +12,8 @@ const builds = [
   ["fix", process.env.FRONTEND_ORIGIN ?? "http://localhost:3000"],
 ].filter(([name]) => !process.env.BUILD || name === process.env.BUILD);
 const samples = Number(process.env.SAMPLES ?? 5);
+const motions = process.env.MOTION ? [process.env.MOTION] : ["no-preference", "reduce"];
+const inputs = process.env.INPUT ? [process.env.INPUT] : ["pointer", "keyboard"];
 const screenshots = process.env.SCREENSHOT_DIR;
 if (screenshots) await mkdir(screenshots, { recursive: true });
 assert(builds.length > 0 && Number.isInteger(samples) && samples > 0);
@@ -56,15 +58,26 @@ const endpoints = {
   Compare: ["eval-history"],
 };
 const hidden = Object.keys(urls).sort();
-const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)].toFixed(1);
+const median = values => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return ((sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2).toFixed(1);
+};
 
-async function clickAndMark(locator) {
-  // Radix activates tabs on mousedown. Capture the input event in the page,
-  // excluding Playwright's locator/actionability wait from the measurement.
-  await locator.evaluate(element => {
-    element.addEventListener("mousedown", () => performance.mark("tools-open"), { once: true, capture: true });
-  });
-  await locator.click();
+async function openAndMark(locator, input, isTab) {
+  if (input === "pointer" && isTab) {
+    await locator.hover();
+    await delay(120);
+  }
+  if (input === "keyboard" && !isTab) await locator.focus();
+  const event = input === "pointer" ? "mousedown" : isTab ? "focus" : "keydown";
+  await locator.evaluate((element, event) => {
+    element.addEventListener(event, () => performance.mark("tools-open"), { once: true, capture: true });
+  }, event);
+  if (input === "pointer") await locator.click();
+  // Radix automatically selects a tab on focus, including during arrow navigation.
+  else if (isTab) await locator.focus();
+  else await locator.press("Enter");
 }
 
 async function waitForPanel(page, panelId, tab) {
@@ -87,7 +100,7 @@ async function waitForPanel(page, panelId, tab) {
   return time.jsonValue();
 }
 
-async function sample(browser, build, origin, width, tab, reducedMotion = "no-preference", evidence = false) {
+async function sample(browser, build, origin, width, tab, reducedMotion, inputMethod, evidence) {
   const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 }, reducedMotion });
   page.setDefaultTimeout(10_000);
   const requests = [];
@@ -110,15 +123,16 @@ async function sample(browser, build, origin, width, tab, reducedMotion = "no-pr
       await show.waitFor();
       await page.waitForLoadState("networkidle");
       assert.deepEqual(seen(), [], `${build}: hidden requests fired before tools opened`);
-      if (tab === "Nodes") await clickAndMark(show);
+      if (tab === "Nodes") await openAndMark(show, inputMethod, false);
       else await show.click();
     }
-    const elapsed = (readyAt, paths = []) => page.evaluate(({ readyAt, paths }) => {
-      const start = performance.getEntriesByName("tools-open", "mark")[0]?.startTime ?? 0;
+    const elapsed = (readyAt, paths = []) => page.evaluate(({ readyAt, paths, tab, width }) => {
+      const mark = performance.getEntriesByName("tools-open", "mark")[0];
+      if (!mark && (tab !== "Nodes" || width === 390)) throw new Error("Missing tab activation mark");
       const responseEnds = paths.flatMap(path => performance.getEntriesByName(path, "resource").map(entry => entry.responseEnd));
-      return Math.max(readyAt, ...responseEnds) - start;
-    }, { readyAt, paths });
-    const nodesMs = await elapsed(await waitForPanel(page, null, "Nodes"));
+      return Math.max(readyAt, ...responseEnds) - (mark?.startTime ?? 0);
+    }, { readyAt, paths, tab, width });
+    const nodesReadyAt = await waitForPanel(page, null, "Nodes");
     // On mobile, the navigation may already be idle before opening the tools.
     // Give dynamically imported panels time to start requests in either build.
     await delay(500);
@@ -129,14 +143,14 @@ async function sample(browser, build, origin, width, tab, reducedMotion = "no-pr
     for (const name of seen()) assert.equal(statuses.get(urls[name]), 200, name);
     if (tab === "Nodes") {
       if (evidence && screenshots) await page.screenshot({ path: join(screenshots, `nodes-${build}-${width}.png`), animations: "disabled" });
-      return { ms: nodesMs, nodesGets, hiddenGets };
+      return { ms: await elapsed(nodesReadyAt), nodesGets, hiddenGets };
     }
 
     const responses = build === "fix" ? endpoints[tab].map(name =>
       page.waitForResponse(response => response.url() === api + urls[name] && response.request().method() === "GET")) : [];
     const trigger = selectTab(tab);
     const panelId = await trigger.getAttribute("aria-controls");
-    await clickAndMark(trigger);
+    await openAndMark(trigger, inputMethod, true);
     const active = panel(tab);
     const [readyAt] = await Promise.all([waitForPanel(page, panelId, tab), ...responses.map(async pending => {
       const response = await pending;
@@ -144,16 +158,34 @@ async function sample(browser, build, origin, width, tab, reducedMotion = "no-pr
       assert.equal(await response.finished(), null, response.url());
     })]);
     const ms = await elapsed(readyAt, endpoints[tab].map(name => api + urls[name]));
-    await page.waitForLoadState("networkidle");
+    if (process.env.TRACE) {
+      const trace = await page.evaluate(({ panelId, readyAt, api }) => {
+        const start = performance.getEntriesByName("tools-open", "mark")[0].startTime;
+        const resources = performance.getEntriesByType("resource")
+          .filter(entry => entry.startTime >= start && (entry.name.startsWith(api + "/api/") || entry.name.includes("/_next/static/chunks/")))
+          .map(entry => ({
+            name: entry.name.replace(api, "").split("/_next/static/chunks/").at(-1),
+            start: Math.round(entry.startTime - start),
+            end: Math.round(entry.responseEnd - start),
+          }));
+        const content = document.getElementById(panelId).firstElementChild;
+        return { ready: Math.round(readyAt - start), opacity: getComputedStyle(content).opacity, resources };
+      }, { panelId, readyAt, api });
+      console.log(`${width}px ${build} ${tab} trace: ${JSON.stringify(trace)}`);
+    }
     if (build === "fix") assert.deepEqual(seen(), [...endpoints[tab]].sort(), `${tab}: wrong panels fetched`);
 
     if (tab === "Data") {
       await active.getByText("Add documents", { exact: true }).click();
       const input = active.getByRole("textbox", { name: "Title", exact: true });
       await input.fill("Keep this unsaved draft");
-      await selectTab("Nodes").click();
+      if (inputMethod === "keyboard") await selectTab("Data").press("ArrowLeft");
+      else await selectTab("Nodes").click();
+      await panel("Nodes").waitFor();
       assert(!await input.isVisible(), "Inactive panel is still visible");
-      await selectTab("Data").click();
+      if (inputMethod === "keyboard") await selectTab("Nodes").press("ArrowRight");
+      else await selectTab("Data").click();
+      await input.waitFor({ state: "visible" });
       assert.equal(await input.inputValue(), "Keep this unsaved draft");
       assert.equal(requests.filter(path => path === urls.knowledge).length, 1, "Data remounted");
     }
@@ -177,22 +209,23 @@ try {
   }
   assert.equal((await request(workflowPath + "/eval-history")).length, 2, "Expected two real evaluated runs");
   browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
-  for (const width of [1440, 390]) {
-    for (const tab of Object.keys(endpoints)) {
-      const results = Object.fromEntries(builds.map(([name]) => [name, []]));
-      for (let i = 0; i < samples; i++) {
-        for (const [name, origin] of i % 2 ? [...builds].reverse() : builds) {
-          results[name].push(await sample(browser, name, origin, width, tab, "no-preference", i === 0));
+  for (const motion of motions) {
+    for (const input of inputs) {
+      for (const width of [1440, 390]) {
+        for (const tab of Object.keys(endpoints)) {
+          const results = Object.fromEntries(builds.map(([name]) => [name, []]));
+          for (let i = 0; i < samples; i++) {
+            for (const [name, origin] of i % 2 ? [...builds].reverse() : builds) {
+              results[name].push(await sample(browser, name, origin, width, tab, motion, input,
+                motion === "no-preference" && input === "pointer" && i === 0));
+            }
+          }
+          for (const [name, rows] of Object.entries(results)) {
+            const counts = tab === "Nodes" ? `; Nodes GETs total=${rows.map(r => r.nodesGets)} hidden=${rows.map(r => r.hiddenGets)}` : "";
+            console.log(`${motion}/${input} ${width}px ${name} ${tab}: ${median(rows.map(r => r.ms))} ms (n=${samples})${counts}`);
+          }
         }
       }
-      for (const [name, rows] of Object.entries(results)) {
-        const counts = tab === "Nodes" ? `; Nodes GETs total=${rows.map(r => r.nodesGets)} hidden=${rows.map(r => r.hiddenGets)}` : "";
-        console.log(`${width}px ${name} ${tab}: ${median(rows.map(r => r.ms))} ms (n=${samples})${counts}`);
-      }
-    }
-    for (const [name, origin] of builds.filter(([build]) => build === "fix")) {
-      await sample(browser, name, origin, width, "Data", "reduce");
-      console.log(`${width}px fix: reduced-motion Data stays hidden and retains draft on return`);
     }
   }
 } finally {
