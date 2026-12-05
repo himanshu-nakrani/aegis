@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { History } from "lucide-react";
 import { toast } from "sonner";
 
 import { Page } from "@/components/layout/Page";
@@ -74,6 +75,10 @@ function PlaygroundInner() {
   const prompts = promptsQuery.data ?? [];
   // A failed refetch keeps the last loaded data, which must not stay usable.
   const detail = promptDetailQuery.isError ? undefined : promptDetailQuery.data;
+  const [submittedRun, setSubmittedRun] = useState<{
+    result: PlaygroundRunResponse;
+    promptName: string | undefined;
+  } | null>(null);
 
   const selectedVersion = detail?.versions.find(
     (v) => v.version === (version === "current" ? detail.current_version : Number(version))
@@ -82,6 +87,10 @@ function PlaygroundInner() {
   const promptMissing =
     promptDetailQuery.error instanceof ApiRequestError && promptDetailQuery.error.status === 404;
   const templateReady = promptId ? selectedVersion !== undefined : template.trim() !== "";
+  const showOutputSource =
+    submittedRun?.result === response &&
+    ((response.prompt_id ?? "") !== promptId ||
+      (selectedVersion !== undefined && response.prompt_version !== selectedVersion.version));
 
   const selectPromptSource = (value: string) => {
     setPromptId(value === "inline" ? "" : value);
@@ -135,6 +144,7 @@ function PlaygroundInner() {
       });
       setOutput({ response: result });
       void queryClient.invalidateQueries({ queryKey: queryKeys.playgroundRuns });
+      setSubmittedRun({ result, promptName: detail?.name });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Playground run failed");
     } finally {
@@ -458,6 +468,17 @@ function PlaygroundInner() {
             </p>
           ) : (
             <div className="space-y-6">
+              {showOutputSource && (
+                <p className="flex items-start gap-2 text-xs leading-5 text-muted">
+                  <History aria-hidden="true" className="mt-[3px] size-3.5 shrink-0" />
+                  <span className="[overflow-wrap:anywhere]">
+                    {response.prompt_id
+                      ? `Ran with saved prompt ${submittedRun.promptName ?? response.prompt_id} (v${response.prompt_version})`
+                      : "Ran with inline template"}
+                    {" · prompt selection has changed"}
+                  </span>
+                </p>
+              )}
               <details className="border-b border-border pb-4">
                 <summary className="focus-ring cursor-pointer py-2 text-sm font-medium text-foreground">
                   Rendered template
