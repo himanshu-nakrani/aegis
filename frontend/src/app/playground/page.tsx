@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -21,7 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { api, ApiRequestError, type PlaygroundModelTarget, type PlaygroundRunResponse } from "@/lib/api";
+import { api, ApiRequestError, type PlaygroundModelTarget, type PlaygroundRunResponse, type PlaygroundRunSummary } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { LLM_PROVIDERS, getProvider } from "@/lib/llm-providers";
 
@@ -56,7 +56,9 @@ function PlaygroundInner() {
     { provider: "google", model: "gemini-2.5-flash" },
   ]);
   const [running, setRunning] = useState(false);
-  const [response, setResponse] = useState<PlaygroundRunResponse | null>(null);
+  const [output, setOutput] = useState<{ response: PlaygroundRunResponse; selectedRunId?: string } | null>(null);
+  const outputsHeading = useRef<HTMLHeadingElement>(null);
+  const response = output?.response;
 
   const promptsQuery = useQuery({ queryKey: queryKeys.prompts, queryFn: () => api.listPrompts() });
   const historyQuery = useQuery({
@@ -102,9 +104,18 @@ function PlaygroundInner() {
   const updateModel = (index: number, patch: Partial<PlaygroundModelTarget>) =>
     setModels((prev) => prev.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 
+  const showSavedRun = (savedRun: PlaygroundRunSummary) => {
+    setOutput({ response: savedRun, selectedRunId: savedRun.id });
+    const heading = outputsHeading.current;
+    if (!heading) return;
+    heading.focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    heading.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "start" });
+  };
+
   const run = async () => {
     setRunning(true);
-    setResponse(null);
+    setOutput(null);
     try {
       const result = await api.runPlayground({
         ...(promptId
@@ -122,7 +133,7 @@ function PlaygroundInner() {
             credential_name: m.credential_name,
           })),
       });
-      setResponse(result);
+      setOutput({ response: result });
       void queryClient.invalidateQueries({ queryKey: queryKeys.playgroundRuns });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Playground run failed");
@@ -433,7 +444,9 @@ function PlaygroundInner() {
           <div className="mb-4 border-b border-border pb-3">
             <h2
               id="playground-outputs-heading"
-              className="text-base font-semibold text-foreground"
+              ref={outputsHeading}
+              tabIndex={-1}
+              className="focus-ring scroll-mt-16 text-base font-semibold text-foreground md:scroll-mt-6"
             >
               Outputs
             </h2>
@@ -505,8 +518,9 @@ function PlaygroundInner() {
                 <li key={savedRun.id}>
                   <button
                     type="button"
-                    className="focus-ring w-full px-3 py-3 text-left transition-colors hover:bg-surface-input"
-                    onClick={() => setResponse(savedRun)}
+                    aria-pressed={output?.selectedRunId === savedRun.id}
+                    className="focus-ring w-full border-l-2 border-transparent py-3 pl-2.5 pr-3 text-left transition-colors hover:bg-surface-input aria-pressed:border-foreground aria-pressed:bg-surface-input"
+                    onClick={() => showSavedRun(savedRun)}
                   >
                     <span className="text-xs text-muted">
                       {savedRun.created_at
