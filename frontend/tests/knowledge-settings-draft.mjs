@@ -125,6 +125,39 @@ try {
       assert.equal(await description.inputValue(), "Saved after editing");
       assert.equal(await topK.inputValue(), "7");
       console.log(`PASS ${width}×${height}: switching loads saved settings; PATCH 200 persists through reload`);
+
+      const libraryUrl = `${libraries}/${library.id}`;
+      let releaseSave;
+      const holdSave = new Promise((resolve) => { releaseSave = resolve; });
+      await page.route(libraryUrl, async (route) => {
+        await holdSave;
+        await route.continue();
+      }, { times: 1 });
+      await description.fill("  Save while editing  ");
+      await topK.fill("8");
+      const saveButton = page.getByRole("button", { name: "Save settings", exact: true });
+      const requestedSave = page.waitForRequest((request) => request.url() === libraryUrl && request.method() === "PATCH");
+      const delayedSave = page.waitForResponse(matchesResponse(libraryUrl, "PATCH"));
+      try {
+        await saveButton.click();
+        await requestedSave;
+        await topK.fill("9");
+      } finally {
+        releaseSave();
+      }
+      const delayedResponse = await delayedSave;
+      assert.equal(delayedResponse.status(), 200);
+      const delayedSettings = await delayedResponse.json();
+      assert.equal(delayedSettings.description, "Save while editing");
+      assert.equal(delayedSettings.settings.top_k, 8);
+      await saveButton.waitFor();
+      const afterSave = [await description.inputValue(), await topK.inputValue()];
+      if (afterSave[0] === delayedSettings.description && afterSave[1] === "9") {
+        console.log(`PASS ${width}×${height}: delayed PATCH reconciles the saved description and keeps the newer Top results edit`);
+      } else {
+        console.error(`FAIL ${width}×${height}: delayed PATCH left description and Top results at ${JSON.stringify(afterSave)}`);
+        process.exitCode = 1;
+      }
     } finally {
       await page.close();
       await Promise.all(libraryIds.map((id) => fetch(`${libraries}/${id}`, { method: "DELETE" })));

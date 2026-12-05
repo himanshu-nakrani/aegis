@@ -302,7 +302,17 @@ export default function KnowledgePage() {
             : base
         )
       );
-      setDraft((current) => current === submittedDraft ? { libraryId: saved.id } : current);
+      setDraft((current) => {
+        if (current.libraryId !== saved.id) return current;
+        const settings = { ...current.settings };
+        for (const field of Object.keys(settings) as (keyof KnowledgeSettings)[]) {
+          if (settings[field] === submittedDraft.settings?.[field]) delete settings[field];
+        }
+        const next = { ...current, settings };
+        if (current.name === submittedDraft.name) delete next.name;
+        if (current.description === submittedDraft.description) delete next.description;
+        return next;
+      });
       toast.success("Library saved");
       invalidate(saved.id);
     },
