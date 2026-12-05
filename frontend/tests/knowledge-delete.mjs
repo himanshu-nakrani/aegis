@@ -56,9 +56,18 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
   await openDelete.click();
   await dialog.getByRole("button", { name: "Delete" }).click();
   await dialog.getByRole("button", { name: "Working…" }).waitFor();
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
-  assert(await dialog.isVisible(), `${width}px: Escape does not dismiss a pending delete`);
+  const dismissals = {
+    Escape: () => page.keyboard.press("Escape"),
+    "the close button": () => dialog.getByRole("button", { name: "Close" }).click(),
+    "an overlay click": () => page.mouse.click(5, 5),
+  };
+  for (const [name, dismiss] of Object.entries(dismissals)) {
+    await dismiss();
+    await page.waitForTimeout(300);
+    assert(await dialog.isVisible(), `${width}px: ${name} does not dismiss a pending delete`);
+  }
+  const pageDelete = page.getByRole("button", { name: "Delete", exact: true, includeHidden: true }).first();
+  assert(await pageDelete.isDisabled(), `${width}px: page Delete is disabled while pending`);
 
   release();
   await page.getByText("Library deleted").waitFor();

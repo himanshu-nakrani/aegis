@@ -897,7 +897,7 @@ export default function KnowledgePage() {
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={(open) => {
-          if (!open && !deleteMutation.isPending) setDeleteTarget(null);
+          if (!open) setDeleteTarget(null);
         }}
         onCloseAutoFocus={(event) => {
           const opener = restoreDeleteFocusRef.current ? deleteButtonRef.current : null;

@@ -54,7 +54,14 @@ export function ConfirmDialog({
   const Icon = variant === "destructive" ? AlertTriangle : CheckCircle2;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // Escape, the close button and overlay clicks must not abandon a pending confirm.
+        if (!next && loading) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pr-8">
           <span
