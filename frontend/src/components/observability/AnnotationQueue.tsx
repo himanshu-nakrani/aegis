@@ -431,7 +431,7 @@ export function AnnotationQueue() {
             <span className="font-mono text-2xs text-muted tabular-nums">
               {isInitialLoad
                 ? "…"
-                : queueLoadFailed || total === undefined
+                : total === undefined
                   ? "—"
                   : `${total} items${tasks.length < total ? ` · showing ${tasks.length}` : ""}`}
             </span>
