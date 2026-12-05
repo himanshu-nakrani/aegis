@@ -45,7 +45,7 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
   const comparisonError = matchesSelection && compareMutation.isError
     ? compareMutation.error.message
     : null;
-  const loading = compareMutation.isPending;
+  const loading = matchesSelection && compareMutation.isPending;
 
   useEffect(() => {
     api
