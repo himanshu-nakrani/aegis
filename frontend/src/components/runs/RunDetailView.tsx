@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Page } from "@/components/layout/Page";
 import { Activity, ClipboardList, Download, ThumbsDown, ThumbsUp } from "lucide-react";
 import { toast } from "sonner";
@@ -54,6 +54,8 @@ function mergeNodeResult(existing: NodeResult[], event: Record<string, unknown>)
 }
 
 const EMPTY_LLM_CALLS: LlmCall[] = [];
+const SUBMIT_FEEDBACK_KEY = ["submit-run-feedback"] as const;
+type FeedbackSubmission = Parameters<typeof api.submitFeedback>[0];
 
 function formatDuration(start?: string | null, end?: string | null) {
   if (!start || !end) return "—";
@@ -108,8 +110,9 @@ export function RunDetailView({ runId }: { runId: string }) {
   useDocumentTitle(
     run ? `Run ${run.id.slice(0, 8)} · ${runStatusLabel(run.status)}` : null
   );
+  const runRatingKey = queryKeys.runRating(runId);
   const runRatingQuery = useQuery({
-    queryKey: queryKeys.runRating(runId),
+    queryKey: runRatingKey,
     queryFn: async ({ signal }) => {
       const feedback = await api.listRunFeedback(runId, { signal });
       // The API lists newest first. Node feedback does not rate the run.
@@ -119,19 +122,27 @@ export function RunDetailView({ runId }: { runId: string }) {
     staleTime: 0,
   });
   const feedbackMutation = useMutation({
+    mutationKey: SUBMIT_FEEDBACK_KEY,
     mutationFn: api.submitFeedback,
     onSuccess: async (_, { run_id, rating }) => {
       const queryKey = queryKeys.runRating(run_id);
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, rating);
     },
+    onError: (_, { run_id }) =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.runRating(run_id),
+        exact: true,
+        refetchType: "all",
+      }),
   });
-  const feedbackGiven = runRatingQuery.data ??
-    (feedbackMutation.isPending && feedbackMutation.variables.run_id === runId
-      ? feedbackMutation.variables.rating
-      : null);
+  const pendingFeedback = useMutationState({
+    filters: { mutationKey: SUBMIT_FEEDBACK_KEY, exact: true, status: "pending" },
+    select: (mutation) => mutation.state.variables as FeedbackSubmission,
+  }).find((submission) => submission.run_id === runId);
+  const feedbackGiven = runRatingQuery.data ?? pendingFeedback?.rating ?? null;
   const feedbackDisabled = !runRatingQuery.isSuccess || runRatingQuery.isFetching ||
-    feedbackMutation.isPending || feedbackGiven !== null;
+    feedbackGiven !== null;
   const feedbackLoadFailed = runRatingQuery.isError || (runRatingQuery.isPending && runRatingQuery.isFetched);
   const [selectedDataset, setSelectedDataset] = useState("");
   const [copiedDataset, setCopiedDataset] = useState("");
