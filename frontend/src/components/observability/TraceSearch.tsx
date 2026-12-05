@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Search, Waypoints } from "lucide-react";
 import { SectionCard } from "@/components/ui/section-card";
 import { Input } from "@/components/ui/input";
@@ -134,6 +134,7 @@ function HitRow({ hit }: { hit: TraceSearchHit }) {
 }
 
 export function TraceSearch() {
+  const queryClient = useQueryClient();
   const [draft, setDraft] = useState<DraftFilters>(EMPTY_DRAFT);
   const [applied, setApplied] = useState<DraftFilters | null>(null);
   const [offset, setOffset] = useState(0);
@@ -161,6 +162,12 @@ export function TraceSearch() {
     setDraft((cur) => ({ ...cur, ...patch }));
 
   const submit = () => {
+    // An explicit Search always shows fresh first-page results, even when the
+    // filters (and so the query key) are unchanged or the page is cached.
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.traceSearch(filtersHash(toApiFilters(draft)), 0),
+      exact: true,
+    });
     setOffset(0);
     setApplied({ ...draft });
   };
