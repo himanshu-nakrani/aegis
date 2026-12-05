@@ -68,7 +68,9 @@ export function VersionHistory({
     queryFn: () => api.listVersions(workflowId),
   });
   const loading = versionsQuery.isPending && !versionsQuery.isFetched;
-  const versions = versionsQuery.isSuccess ? versionsQuery.data : undefined;
+  const loadFailed = versionsQuery.isError || (versionsQuery.isPending && versionsQuery.isFetched);
+  const versions = versionsQuery.data;
+  const snapshotCount = versionsQuery.isSuccess || versions?.length ? versions?.length : undefined;
 
   const { data: diffPair, isLoading: diffLoading } = useQuery({
     queryKey: ["version-diff", workflowId, currentVersionId, diffVersionId],
@@ -128,7 +130,7 @@ export function VersionHistory({
             </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-foreground">Version history</p>
-              {versions && <p className="text-xs text-muted">{versions.length} saved snapshots</p>}
+              {snapshotCount !== undefined && <p className="text-xs text-muted">{snapshotCount} saved snapshots</p>}
             </div>
           </div>
         </div>
@@ -136,7 +138,7 @@ export function VersionHistory({
 
       {embedded && (
         <div className="mb-3">
-          <InspectorSection title="Snapshots" count={versions?.length}>
+          <InspectorSection title="Snapshots" count={snapshotCount}>
             {null}
           </InspectorSection>
         </div>
@@ -144,7 +146,7 @@ export function VersionHistory({
 
       <div className={cn("overflow-y-auto", embedded ? "space-y-1" : "max-h-72 p-2")}>
         {loading && <LoadingState variant="inline" label="Loading versions…" className="px-2 py-3" />}
-        {!loading && !versions && (
+        {loadFailed && (
           <div role="alert">
             <EmptyState
               compact
@@ -164,7 +166,7 @@ export function VersionHistory({
             />
           </div>
         )}
-        {versions?.length === 0 && (
+        {versionsQuery.isSuccess && versions?.length === 0 && (
           <EmptyState
             compact
             icon={History}
