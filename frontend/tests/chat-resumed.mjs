@@ -85,15 +85,31 @@ async function exercise(browser, chatPath, token, width, height) {
     await fresh.waitFor();
     await send(followUp, `|${followUp}`);
 
-    await openLink();
+    const exchangeRequest = page.waitForRequest("**/api/chat/session");
+    let releaseExchange;
+    const heldExchange = new Promise(resolve => { releaseExchange = resolve; });
+    await page.route("**/api/chat/session", async route => {
+      await heldExchange;
+      await route.continue();
+    }, { times: 1 });
+    const reopening = openLink();
+    let noPromptWhileActivating;
+    try {
+      await exchangeRequest;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      noPromptWhileActivating = !(await fresh.or(resumed).isVisible());
+    } finally {
+      releaseExchange();
+      await reopening;
+    }
     await page.reload();
     await fresh.or(resumed).waitFor();
     const exchangedSessionIsFresh = await fresh.isVisible();
     await send(followUp, `|${followUp}`);
 
     console.log(`${width}px | ${accurateLabel ? "PASS" : "FAIL"} resumed label | PASS hidden history | PASS retained context | PASS fresh reset after reload`);
-    console.log(`${width}px | ${rejectedFirstIsFresh ? "PASS" : "FAIL"} rejected first send stays fresh | ${rejectedLaterStillResumes ? "PASS" : "FAIL"} rejected later send retains marker | ${exchangedSessionIsFresh ? "PASS" : "FAIL"} fresh token exchange stays fresh`);
-    return accurateLabel && rejectedFirstIsFresh && rejectedLaterStillResumes && exchangedSessionIsFresh;
+    console.log(`${width}px | ${rejectedFirstIsFresh ? "PASS" : "FAIL"} rejected first send stays fresh | ${rejectedLaterStillResumes ? "PASS" : "FAIL"} rejected later send retains marker | ${noPromptWhileActivating ? "PASS" : "FAIL"} no prompt during activation | ${exchangedSessionIsFresh ? "PASS" : "FAIL"} fresh token exchange stays fresh`);
+    return accurateLabel && rejectedFirstIsFresh && rejectedLaterStillResumes && noPromptWhileActivating && exchangedSessionIsFresh;
   } finally {
     await page.context().close();
   }

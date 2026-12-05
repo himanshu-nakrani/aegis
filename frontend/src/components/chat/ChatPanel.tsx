@@ -333,7 +333,7 @@ export function ChatPanel({
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
         {messages.length === 0 && !sending ? (
           <div className="flex h-full items-center justify-center">
-            {resumed && linkState === "ready" ? (
+            {!sessionId || linkState !== "ready" ? null : resumed ? (
               <div className="max-w-xs space-y-1 text-center">
                 <p className="text-sm font-medium text-foreground">Conversation resumed</p>
                 <p className="text-xs leading-5 text-muted">
@@ -341,11 +341,11 @@ export function ChatPanel({
                   Send a message to continue.
                 </p>
               </div>
-            ) : sessionId ? (
+            ) : (
               <p className="max-w-xs text-center text-xs leading-5 text-muted">
                 Send a message to start the conversation.
               </p>
-            ) : null}
+            )}
           </div>
         ) : (
           <ul role="log" aria-live="polite" className="mx-auto flex max-w-2xl flex-col gap-3">
