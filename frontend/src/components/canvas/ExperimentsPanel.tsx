@@ -30,6 +30,61 @@ interface ExperimentsPanelProps {
   currentVersionId?: string;
 }
 
+type PendingAction =
+  "dataset" | "item" | "batch" | "regression" | "matrix" | "capture" | "import" | "draft" | "apply" | null;
+
+function AddTestInputForm({
+  datasetId,
+  pending,
+  setPending,
+  onAdded,
+}: {
+  datasetId: string;
+  pending: PendingAction;
+  setPending: (pending: "item" | null) => void;
+  onAdded: () => void;
+}) {
+  const [newItemInput, setNewItemInput] = useState("");
+
+  const addItem = async () => {
+    if (!newItemInput.trim() || pending) return;
+    setPending("item");
+    try {
+      await api.addDatasetItem(datasetId, { input_text: newItemInput.trim() });
+      setNewItemInput("");
+      onAdded();
+      toast.success("Item added");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to add item");
+    } finally {
+      setPending(null);
+    }
+  };
+
+  return (
+    <div className="flex gap-2">
+      <Input
+        value={newItemInput}
+        onChange={(e) => setNewItemInput(e.target.value)}
+        placeholder="Add test input…"
+        aria-label="Add test input"
+        size="sm"
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void addItem();
+        }}
+      />
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={addItem}
+        disabled={pending === "item" || !newItemInput.trim()}
+      >
+        {pending === "item" ? "Adding…" : "Add"}
+      </Button>
+    </div>
+  );
+}
+
 function verdictBadge(exp: Experiment) {
   if (exp.status !== "completed") {
     return <Badge variant={exp.status === "failed" ? "destructive" : "outline"}>{exp.status}</Badge>;
@@ -49,15 +104,12 @@ function verdictBadge(exp: Experiment) {
 export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPanelProps) {
   const queryClient = useQueryClient();
   const [newDatasetName, setNewDatasetName] = useState("");
-  const [newItemInput, setNewItemInput] = useState("");
   const [selectedDataset, setSelectedDataset] = useState<string>("");
   const [baselineVersion, setBaselineVersion] = useState<string>("");
   const [captureFilter, setCaptureFilter] = useState<"recent" | "failed" | "low_eval">("failed");
   const [importError, setImportError] = useState("");
   /** One pending action at a time keeps every mutation double-click-safe. */
-  const [pending, setPending] = useState<
-    "dataset" | "item" | "batch" | "regression" | "matrix" | "capture" | "import" | "draft" | "apply" | null
-  >(null);
+  const [pending, setPending] = useState<PendingAction>(null);
   const [evalDraft, setEvalDraft] = useState<DraftEvalSuiteResponse | null>(null);
   /** Selected {provider, model} pairs for a multi-model matrix experiment. */
   const [matrixModels, setMatrixModels] = useState<
@@ -134,21 +186,6 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
       toast.success("Dataset created");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to create dataset");
-    } finally {
-      setPending(null);
-    }
-  };
-
-  const addItem = async () => {
-    if (!activeDataset || !newItemInput.trim() || pending) return;
-    setPending("item");
-    try {
-      await api.addDatasetItem(activeDataset, { input_text: newItemInput.trim() });
-      setNewItemInput("");
-      refresh();
-      toast.success("Item added");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to add item");
     } finally {
       setPending(null);
     }
@@ -456,26 +493,13 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           </div>
         )}
         {activeDataset && (
-          <div className="flex gap-2">
-            <Input
-              value={newItemInput}
-              onChange={(e) => setNewItemInput(e.target.value)}
-              placeholder="Add test input…"
-              aria-label="Add test input"
-              size="sm"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addItem();
-              }}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={addItem}
-              disabled={pending === "item" || !newItemInput.trim()}
-            >
-              {pending === "item" ? "Adding…" : "Add"}
-            </Button>
-          </div>
+          <AddTestInputForm
+            key={activeDataset}
+            datasetId={activeDataset}
+            pending={pending}
+            setPending={setPending}
+            onAdded={refresh}
+          />
         )}
         {activeDataset && (
           <div className="flex gap-2 border-t border-border pt-2">
