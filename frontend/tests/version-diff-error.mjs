@@ -103,14 +103,33 @@ try {
       assert.equal(await changed.count(), 0, "Don't render a healthy diff for the failed pair");
 
       await page.unroute(selectedUrl);
-      await Promise.all([
-        page.waitForResponse((response) => response.url() === selectedUrl && response.ok()),
-        retry.click(),
-      ]);
+      let releaseRetry;
+      const retryGate = new Promise((resolve) => { releaseRetry = resolve; });
+      await page.route(selectedUrl, async (route) => {
+        if (route.request().method() === "GET") await retryGate;
+        await route.continue();
+      });
+      let recovered;
+      try {
+        await Promise.all([
+          page.waitForRequest((request) => request.url() === selectedUrl && request.method() === "GET"),
+          retry.click(),
+        ]);
+        // Let React render the pending query while the selected snapshot request is held.
+        await page.evaluate(() => new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ));
+        assert(await error.isVisible(), "The comparison error should remain visible during Retry");
+        assert(await retry.isVisible(), "The Retry button should remain visible during Retry");
+        recovered = page.waitForResponse((response) => response.url() === selectedUrl && response.ok());
+      } finally {
+        releaseRetry();
+      }
+      await recovered;
       await changed.waitFor();
       assert.equal(await error.count(), 0);
       assert.equal(await retry.count(), 0);
-      console.log(`${viewport.width}px PASS — after ${failedAttempts} HTTP 503s, error and Retry appeared; Retry rendered "${await changed.innerText()}"`);
+      console.log(`${viewport.width}px PASS — after ${failedAttempts} HTTP 503s, error and Retry stayed visible during retry; Retry rendered "${await changed.innerText()}"`);
       if (evidence) {
         await page.screenshot({ path: `${evidence}/version-diff-healthy-${viewport.width}.png`, animations: "disabled" });
       }
