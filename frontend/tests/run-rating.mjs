@@ -1,12 +1,13 @@
 // With the production frontend and a disposable local API running:
 // npm install --no-save --package-lock=false playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/run-rating.mjs
+// For a custom frontend API target, set API_ORIGIN to match NEXT_PUBLIC_API_URL.
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
-const api = process.env.API_ORIGIN ?? "http://127.0.0.1:8000";
+const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const feedback = `${api}/api/feedback`;
 async function request(path, payload) {
   const response = await fetch(api + path, payload && {
