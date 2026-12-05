@@ -36,10 +36,16 @@ try {
       await page.getByRole("button", { name: "Publish a template", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Publish a template" });
       const trigger = dialog.getByRole("combobox", { name: "Workflow" });
+      const triggerBox = await trigger.boundingBox();
+      assert(triggerBox, "Workflow trigger is not visible");
       await trigger.click();
       const menu = page.getByRole("listbox");
       const option = menu.getByRole("option", { name, exact: true });
       await option.waitFor();
+      await page.waitForFunction(() => {
+        const bounds = document.querySelector('[data-slot="select-content"]')?.getBoundingClientRect();
+        return bounds && bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+      });
       const menuBox = await menu.boundingBox();
       const optionFits = await option.evaluate((item) => {
         const text = document.createRange();
@@ -78,8 +84,11 @@ try {
       if (!menuBox || menuBox.x < 0 || menuBox.x + menuBox.width > width || !optionFits) {
         failures.push("workflow menu or label overflows");
       }
+      if (menuBox && menuBox.width > triggerBox.width) {
+        failures.push("workflow menu is wider than its trigger");
+      }
       if (!truncated || !fullName) failures.push("selected text is not ellipsized with the full name available");
-      console.log(`${failures.length ? "FAIL" : "PASS"} ${width}px: dialog client/scroll ${sizes.client}/${sizes.scroll}, menu right ${Math.round(menuBox.x + menuBox.width)}, action right edges ${actions.map(({ box }) => Math.round(box.x + box.width)).join(", ")}${failures.length ? ` — ${failures.join("; ")}` : ""}`);
+      console.log(`${failures.length ? "FAIL" : "PASS"} ${width}px: dialog client/scroll ${sizes.client}/${sizes.scroll}, menu/trigger widths ${menuBox?.width ?? "hidden"}/${triggerBox.width}, menu right ${menuBox ? Math.round(menuBox.x + menuBox.width) : "hidden"}, action right edges ${actions.map(({ box }) => box ? Math.round(box.x + box.width) : "hidden").join(", ")}${failures.length ? ` — ${failures.join("; ")}` : ""}`);
       if (failures.length) process.exitCode = 1;
     } finally {
       await page.close();
