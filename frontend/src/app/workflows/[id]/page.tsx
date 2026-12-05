@@ -85,7 +85,7 @@ export default function WorkflowPage({ params }: { params: { id: string } }) {
           : "Couldn't load workflow";
 
     const description = isNotFound
-      ? "Workflow not found — it may have been deleted."
+      ? "This workflow may have been deleted or you may not have access."
       : isAuth
         ? "Sign in to view this workflow."
         : isNetwork
