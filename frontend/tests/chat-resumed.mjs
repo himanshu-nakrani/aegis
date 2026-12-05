@@ -36,20 +36,33 @@ async function exercise(browser, chatPath, token, width, height) {
     const context = page.getByText("Earlier messages aren’t shown here, but the workflow can still use their context. Send a message to continue.", { exact: true });
     const reset = page.getByRole("button", { name: "New conversation" });
     const message = page.getByRole("textbox", { name: "Message" });
+    const openLink = async () => {
+      await page.goto(`${frontend}${chatPath}?token=${encodeURIComponent(token)}`).catch(() => {
+        throw new Error("Could not open hosted chat");
+      });
+      await page.waitForURL(url => url.searchParams.get("restored") === "1");
+    };
     const send = async (input, output) => {
       await message.fill(input);
       await message.press("Enter");
       await page.getByText(output, { exact: true }).waitFor();
       await reset.click({ trial: true });
     };
+    const rejectedSend = async () => {
+      const notice = "Test: invoke temporarily unavailable";
+      await page.route("**/api/chat/invoke", route => route.fulfill({ status: 502, json: { error: notice } }), { times: 1 });
+      await send("This message will be rejected.", notice);
+    };
 
-    await page.goto(`${frontend}${chatPath}?token=${encodeURIComponent(token)}`).catch(() => {
-      throw new Error("Could not open hosted chat");
-    });
-    await page.waitForURL(url => url.searchParams.get("restored") === "1");
+    await openLink();
     await page.reload();
     await fresh.waitFor();
     await screenshot(page, `fresh-${width}`);
+
+    await rejectedSend();
+    await page.reload();
+    await fresh.or(resumed).waitFor();
+    const rejectedFirstIsFresh = await fresh.isVisible();
     await send(first, `|${first}`);
 
     await page.reload();
@@ -60,6 +73,11 @@ async function exercise(browser, chatPath, token, width, height) {
     await send(followUp, `|${first}|${followUp}`);
     await screenshot(page, `continued-${width}`);
 
+    await rejectedSend();
+    await page.reload();
+    await fresh.or(resumed).waitFor();
+    const rejectedLaterStillResumes = await resumed.isVisible();
+
     await reset.click();
     await fresh.waitFor();
     await screenshot(page, `reset-${width}`);
@@ -67,8 +85,15 @@ async function exercise(browser, chatPath, token, width, height) {
     await fresh.waitFor();
     await send(followUp, `|${followUp}`);
 
+    await openLink();
+    await page.reload();
+    await fresh.or(resumed).waitFor();
+    const exchangedSessionIsFresh = await fresh.isVisible();
+    await send(followUp, `|${followUp}`);
+
     console.log(`${width}px | ${accurateLabel ? "PASS" : "FAIL"} resumed label | PASS hidden history | PASS retained context | PASS fresh reset after reload`);
-    return accurateLabel;
+    console.log(`${width}px | ${rejectedFirstIsFresh ? "PASS" : "FAIL"} rejected first send stays fresh | ${rejectedLaterStillResumes ? "PASS" : "FAIL"} rejected later send retains marker | ${exchangedSessionIsFresh ? "PASS" : "FAIL"} fresh token exchange stays fresh`);
+    return accurateLabel && rejectedFirstIsFresh && rejectedLaterStillResumes && exchangedSessionIsFresh;
   } finally {
     await page.context().close();
   }

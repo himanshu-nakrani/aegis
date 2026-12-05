@@ -134,6 +134,11 @@ export function ChatPanel({
         if (cancelled) return;
         if (res.ok) {
           const data = (await res.json().catch(() => null)) as { sessionToken?: unknown } | null;
+          if (cancelled) return;
+          setResumed(false);
+          try {
+            window.sessionStorage.removeItem(usedSessionStorageKey);
+          } catch { /* storage denied */ }
           if (data && typeof data.sessionToken === "string" && data.sessionToken) {
             sessionTokenRef.current = data.sessionToken;
             // Persist the bearer fallback too: on a reload inside a
@@ -218,9 +223,6 @@ export function ChatPanel({
     push({ id: crypto.randomUUID(), role: "user", text });
     setSending(true);
     try {
-      window.sessionStorage.setItem(usedSessionStorageKey, sessionId);
-    } catch { /* storage denied — the current conversation still works */ }
-    try {
       const body: ChatInvokeRequest = {
         deploymentId,
         input: text,
@@ -268,6 +270,9 @@ export function ChatPanel({
       if (!res.ok || !data) {
         notice(data?.error || `Request failed (${res.status}).`, text);
       } else if (data.status === "completed") {
+        try {
+          window.sessionStorage.setItem(usedSessionStorageKey, sessionId);
+        } catch { /* storage denied — the current conversation still works */ }
         push({
           id: crypto.randomUUID(),
           role: "assistant",
@@ -328,7 +333,7 @@ export function ChatPanel({
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
         {messages.length === 0 && !sending ? (
           <div className="flex h-full items-center justify-center">
-            {resumed ? (
+            {resumed && linkState === "ready" ? (
               <div className="max-w-xs space-y-1 text-center">
                 <p className="text-sm font-medium text-foreground">Conversation resumed</p>
                 <p className="text-xs leading-5 text-muted">
