@@ -59,6 +59,7 @@ export function HeaderActions({
         void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
       }
       setDeployOpen(true);
     },
