@@ -31,6 +31,7 @@ export function VirtualList<T>({
   }, []);
 
   useEffect(() => {
+    if (containerRef.current) containerRef.current.scrollTop = 0;
     setScrollTop(0);
   }, [items.length]);
 
