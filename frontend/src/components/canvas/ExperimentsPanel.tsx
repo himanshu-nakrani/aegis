@@ -371,12 +371,15 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
         )}
         {datasets.length > 0 && (
           <Select value={activeDataset} onValueChange={setSelectedDataset}>
-            <SelectTrigger className="w-full" aria-label="Dataset">
+            <SelectTrigger
+              className="w-full max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+              aria-label="Dataset"
+            >
               <SelectValue placeholder="Select dataset" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-w-[calc(100vw-20px)]">
               {datasets.map((d) => (
-                <SelectItem key={d.id} value={d.id}>
+                <SelectItem key={d.id} value={d.id} className="[overflow-wrap:anywhere] [&>span:last-child]:max-w-56">
                   {d.name} ({d.item_count})
                 </SelectItem>
               ))}

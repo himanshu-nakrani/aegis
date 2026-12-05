@@ -17,7 +17,7 @@ export function DatasetExamples({ datasetId }: { datasetId: string }) {
   const dataset = query.data;
   return (
     <div className="space-y-2 text-xs">
-      <p className="font-medium">{dataset.name} · {dataset.item_count} examples</p>
+      <p className="font-medium [overflow-wrap:anywhere]">{dataset.name} · {dataset.item_count} examples</p>
       {dataset.items.length === 0 && <p className="text-muted">No examples yet.</p>}
       <div className="max-h-64 space-y-2 overflow-y-auto">
         {dataset.items.map((item) => (
