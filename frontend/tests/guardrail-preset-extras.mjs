@@ -59,6 +59,12 @@ async function run(width) {
       hasTouch: width === 390,
     });
     const button = (name) => page.getByRole("button", { name, exact: true });
+    const loadFixture = page.getByRole("listitem").filter({ hasText: fixtureName })
+      .getByRole("button", { name: "Load", exact: true });
+    const selectType = async (name) => {
+      await page.getByRole("combobox", { name: "Type" }).click();
+      await page.getByRole("option", { name, exact: true }).click();
+    };
     const matchHeading = page.getByText("Matched in sample", { exact: true });
     const isPost = (target) => (response) =>
       response.url() === target && response.request().method() === "POST";
@@ -71,12 +77,15 @@ async function run(width) {
     };
 
     await page.goto(`${frontend}/guardrails`);
-    await page.getByRole("listitem").filter({ hasText: fixtureName })
-      .getByRole("button", { name: "Load", exact: true }).click();
+    await loadFixture.click();
     check("Load → Test keeps the loaded rules", extraRules(await testPolicy("rules")), extras);
     await matchHeading.waitFor();
     check("Keyword rules still mark the matched word", await page.locator("mark").allTextContents(), ["spam"]);
 
+    await selectType("PII scan");
+    check("Load → manually change Type → Test keeps the loaded rules", extraRules(await testPolicy("presidio")), extras);
+
+    await loadFixture.click();
     await page.getByRole("button", { name: /^PII scan/ }).click();
     check("Load → PII scan → Test sends no hidden rules", extraRules(await testPolicy("presidio")), {});
     await matchHeading.waitFor();
@@ -106,8 +115,7 @@ async function run(width) {
       });
     });
     await page.getByRole("button", { name: /^Keyword block/ }).click();
-    await page.getByRole("combobox", { name: "Type" }).click();
-    await page.getByRole("option", { name: "Moderation", exact: true }).click();
+    await selectType("Moderation");
     await testPolicy("moderation");
     const verdict = page.getByText(moderationMessage, { exact: true });
     await verdict.waitFor();
