@@ -10,6 +10,7 @@ import {
   type DiffKind,
 } from "@/components/canvas/VersionDiffView";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
 import { api } from "@/lib/api";
@@ -62,10 +63,12 @@ export function VersionHistory({
     }
   };
 
-  const { data: versions = [], isLoading: loading } = useQuery({
+  const versionsQuery = useQuery({
     queryKey: queryKeys.workflowVersions(workflowId),
     queryFn: () => api.listVersions(workflowId),
   });
+  const loading = versionsQuery.isPending && !versionsQuery.isFetched;
+  const versions = versionsQuery.isSuccess ? versionsQuery.data : undefined;
 
   const { data: diffPair, isLoading: diffLoading } = useQuery({
     queryKey: ["version-diff", workflowId, currentVersionId, diffVersionId],
@@ -125,7 +128,7 @@ export function VersionHistory({
             </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-foreground">Version history</p>
-              <p className="text-xs text-muted">{versions.length} saved snapshots</p>
+              {versions && <p className="text-xs text-muted">{versions.length} saved snapshots</p>}
             </div>
           </div>
         </div>
@@ -133,7 +136,7 @@ export function VersionHistory({
 
       {embedded && (
         <div className="mb-3">
-          <InspectorSection title="Snapshots" count={versions.length}>
+          <InspectorSection title="Snapshots" count={versions?.length}>
             {null}
           </InspectorSection>
         </div>
@@ -141,7 +144,27 @@ export function VersionHistory({
 
       <div className={cn("overflow-y-auto", embedded ? "space-y-1" : "max-h-72 p-2")}>
         {loading && <LoadingState variant="inline" label="Loading versions…" className="px-2 py-3" />}
-        {!loading && versions.length === 0 && (
+        {!loading && !versions && (
+          <div role="alert">
+            <EmptyState
+              compact
+              variant="error"
+              title="Couldn't load versions"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={versionsQuery.isFetching}
+                  onClick={() => void versionsQuery.refetch()}
+                >
+                  {versionsQuery.isFetching ? "Retrying…" : "Retry"}
+                </Button>
+              }
+            />
+          </div>
+        )}
+        {versions?.length === 0 && (
           <EmptyState
             compact
             icon={History}
@@ -150,7 +173,7 @@ export function VersionHistory({
             className="border-dashed bg-background py-6"
           />
         )}
-        {versions.map((version) => {
+        {versions?.map((version) => {
           const isActive = version.id === currentVersionId;
           const isDiffTarget = version.id === diffVersionId;
           const isLoading = loadingVersionId === version.id;
