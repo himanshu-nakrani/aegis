@@ -141,6 +141,7 @@ function PublishTemplateDialog() {
   const [open, setOpen] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
   const [name, setName] = useState("");
+  const [nameEdited, setNameEdited] = useState(false);
   const [description, setDescription] = useState("");
   const [publishing, setPublishing] = useState(false);
 
@@ -158,12 +159,12 @@ function PublishTemplateDialog() {
   });
   const workflowsLoadFailed = isError || (isPending && isFetched);
 
-  // Prefill the template name from the chosen workflow when name is untouched.
   const selected = workflows.find((w) => w.id === workflowId);
 
   const reset = () => {
     setWorkflowId("");
     setName("");
+    setNameEdited(false);
     setDescription("");
   };
 
@@ -238,7 +239,10 @@ function PublishTemplateDialog() {
                 onValueChange={(id) => {
                   setWorkflowId(id);
                   const wf = workflows.find((w) => w.id === id);
-                  if (wf && !name.trim()) setName(wf.name);
+                  if (wf && (!nameEdited || !name.trim())) {
+                    setName(wf.name);
+                    setNameEdited(false);
+                  }
                 }}
               >
                 <SelectTrigger id="publish-workflow" className="w-full">
@@ -262,7 +266,10 @@ function PublishTemplateDialog() {
             <Input
               id="publish-name"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setNameEdited(true);
+              }}
               placeholder={selected?.name ?? "Support triage starter"}
             />
           </div>
