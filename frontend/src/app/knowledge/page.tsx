@@ -44,6 +44,13 @@ const EMPTY_SETTINGS: KnowledgeSettings = {
   query_rewrite: "none",
 };
 
+type LibrarySettingsDraft = {
+  libraryId: string | null;
+  name?: string;
+  description?: string;
+  settings?: Partial<KnowledgeSettings>;
+};
+
 function chunkLabel(count: number): string {
   return `${count} chunk${count === 1 ? "" : "s"}`;
 }
@@ -211,9 +218,7 @@ export default function KnowledgePage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [settings, setSettings] = useState<KnowledgeSettings>(EMPTY_SETTINGS);
+  const [draft, setDraft] = useState<LibrarySettingsDraft>({ libraryId: null });
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
@@ -231,6 +236,12 @@ export default function KnowledgePage() {
   const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
   const queryResult = queryResponse?.libraryId === selectedId ? queryResponse.result : null;
+  if (draft.libraryId !== selectedId) {
+    setDraft({ libraryId: selectedId });
+  }
+  const name = draft.name ?? selected?.name ?? "";
+  const description = draft.description ?? selected?.description ?? "";
+  const settings = { ...EMPTY_SETTINGS, ...selected?.settings, ...draft.settings };
 
   const documentsQuery = useQuery({
     queryKey: queryKeys.knowledgeDocuments(selectedId ?? ""),
@@ -254,13 +265,7 @@ export default function KnowledgePage() {
   }, [bases, selectedId, basesQuery.isFetching]);
 
   useEffect(() => {
-    if (!selected) return;
-    setName(selected.name);
-    setDescription(selected.description ?? "");
-    setSettings({ ...EMPTY_SETTINGS, ...selected.settings });
     setQueryResponse(null);
-    // Reload the form when the saved library changes, not on every chunk-count refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.updated_at]);
 
   const invalidate = (libraryId = selectedId) => {
@@ -284,18 +289,22 @@ export default function KnowledgePage() {
   });
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      api.updateKnowledgeBase(selectedId!, {
-        name: name.trim(),
-        description,
-        settings: {
-          ...settings,
-          min_score: settings.min_score,
-        },
-      }),
-    onSuccess: () => {
+    mutationFn: ({ libraryId, values }: {
+      libraryId: string;
+      values: { name: string; description: string; settings: KnowledgeSettings };
+      submittedDraft: LibrarySettingsDraft;
+    }) => api.updateKnowledgeBase(libraryId, values),
+    onSuccess: (saved, { submittedDraft }) => {
+      queryClient.setQueryData<KnowledgeBase[]>(queryKeys.knowledgeBases, (current) =>
+        current?.map((base) =>
+          base.id === saved.id
+            ? { ...base, name: saved.name, description: saved.description, settings: saved.settings }
+            : base
+        )
+      );
+      setDraft((current) => current === submittedDraft ? { libraryId: saved.id } : current);
       toast.success("Library saved");
-      invalidate();
+      invalidate(saved.id);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -350,7 +359,7 @@ export default function KnowledgePage() {
   });
 
   const patchSettings = (patch: Partial<KnowledgeSettings>) =>
-    setSettings((current) => ({ ...current, ...patch }));
+    setDraft((current) => ({ ...current, settings: { ...current.settings, ...patch } }));
 
   return (
     <Page>
@@ -524,14 +533,14 @@ export default function KnowledgePage() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="kb-name">Name</Label>
-                    <Input id="kb-name" value={name} onChange={(e) => setName(e.target.value)} />
+                    <Input id="kb-name" value={name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="kb-description">Description</Label>
                     <Input
                       id="kb-description"
                       value={description}
-                      onChange={(e) => setDescription(e.target.value)}
+                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                     />
                   </div>
                 </div>
@@ -703,7 +712,11 @@ export default function KnowledgePage() {
                   className="mt-5 w-full sm:w-fit"
                   size="sm"
                   disabled={!name.trim() || saveMutation.isPending}
-                  onClick={() => saveMutation.mutate()}
+                  onClick={() => saveMutation.mutate({
+                    libraryId: selected.id,
+                    values: { name: name.trim(), description, settings },
+                    submittedDraft: draft,
+                  })}
                 >
                   {saveMutation.isPending ? "Saving…" : "Save settings"}
                 </Button>
