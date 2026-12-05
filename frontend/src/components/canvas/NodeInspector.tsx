@@ -133,10 +133,11 @@ function FieldError({ message }: { message?: string }) {
 }
 
 /**
- * The inspector's reference lists (credentials, eval rubrics, sub-workflows)
- * are plain fetches rather than queries. A failed load used to be swallowed,
- * leaving the picker silently empty — which a user reads as "I have none
- * saved". Say so, and offer a retry rather than forcing a page reload.
+ * The inspector's reference lists (credentials, eval rubrics, sub-workflows,
+ * knowledge libraries) are plain fetches rather than queries. A failed load
+ * used to be swallowed, leaving the picker silently empty — which a user reads
+ * as "I have none saved". Say so, and offer a retry rather than forcing a page
+ * reload.
  */
 function ReferenceLoadHint({ label, onRetry }: { label: string; onRetry: () => void }) {
   return (
@@ -1389,6 +1390,9 @@ export function NodeInspector({
   const [evalPresets, setEvalPresets] = useState<EvalPreset[]>([]);
   const [prompts, setPrompts] = useState<PromptSummary[]>([]);
   const [knowledgeBases, setKnowledgeBases] = useState<Array<{ id: string; name: string }>>([]);
+  const [knowledgeBasesStatus, setKnowledgeBasesStatus] = useState<"loading" | "loaded" | "error">("loading");
+  const [knowledgeBasesReloadKey, setKnowledgeBasesReloadKey] = useState(0);
+  const retryKnowledgeBasesLoad = () => setKnowledgeBasesReloadKey((key) => key + 1);
   const [schemaText, setSchemaText] = useState("");
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [promptDetails, setPromptDetails] = useState<Record<string, PromptDetail>>({});
@@ -1448,20 +1452,31 @@ export function NodeInspector({
       .catch(() => {
         /* prompt registry picker degrades to inline-only */
       });
-    api
-      .listKnowledgeBases()
-      .then((rows) => {
-        if (cancelled) return;
-        setKnowledgeBases(rows.map((row) => ({ id: row.id, name: row.name })));
-      })
-      .catch(() => {
-        /* library picker degrades to inline and workflow sources */
-      });
 
     return () => {
       cancelled = true;
     };
   }, [referenceReloadKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setKnowledgeBasesStatus("loading");
+    api
+      .listKnowledgeBases()
+      .then((rows) => {
+        if (cancelled) return;
+        setKnowledgeBases(rows.map((row) => ({ id: row.id, name: row.name })));
+        setKnowledgeBasesStatus("loaded");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setKnowledgeBasesStatus("error");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [knowledgeBasesReloadKey]);
 
   useEffect(() => {
     const schema = data?.outputSchema;
@@ -2235,29 +2250,66 @@ export function NodeInspector({
               </p>
             )}
           </div>
-          {data.kbSource === "library" && (
-            <div className="space-y-2">
-              <Label htmlFor={fieldId("kb-library")}>Library</Label>
-              <Select
-                value={data.knowledgeBaseId || undefined}
-                onValueChange={(value) => update({ knowledgeBaseId: value })}
-              >
-                <SelectTrigger id={fieldId("kb-library")} className="w-full">
-                  <SelectValue placeholder="Select a library…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {knowledgeBases.map((base) => (
-                    <SelectItem key={base.id} value={base.id}>
-                      {base.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {knowledgeBases.length === 0 && (
-                <p className="form-hint">No libraries yet. Create one on the Knowledge page.</p>
-              )}
-            </div>
-          )}
+          {data.kbSource === "library" && (() => {
+            const boundId = data.knowledgeBaseId;
+            const boundLibraryMissingFromList =
+              Boolean(boundId) && !knowledgeBases.some((base) => base.id === boundId);
+            const shortBoundId =
+              boundId && boundId.length > 8 ? `${boundId.slice(0, 8)}…` : boundId;
+            const fallbackLabel =
+              knowledgeBasesStatus === "loading"
+                ? "Loading library…"
+                : shortBoundId
+                  ? `Selected library (${shortBoundId})`
+                  : "";
+            const placeholder =
+              knowledgeBasesStatus === "loading"
+                ? "Loading libraries…"
+                : knowledgeBasesStatus === "error"
+                  ? "Couldn't load libraries"
+                  : "Select a library…";
+            return (
+              <div className="space-y-2">
+                <Label htmlFor={fieldId("kb-library")}>Library</Label>
+                <Select
+                  value={boundId || undefined}
+                  onValueChange={(value) => update({ knowledgeBaseId: value })}
+                  disabled={knowledgeBasesStatus !== "loaded" && knowledgeBases.length === 0}
+                >
+                  <SelectTrigger
+                    id={fieldId("kb-library")}
+                    className="w-full [&>span[data-slot=select-value]]:truncate"
+                  >
+                    <SelectValue placeholder={placeholder} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {boundId && boundLibraryMissingFromList && (
+                      <SelectItem value={boundId} disabled>
+                        {fallbackLabel}
+                      </SelectItem>
+                    )}
+                    {knowledgeBases.map((base) => (
+                      <SelectItem key={base.id} value={base.id}>
+                        {base.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {knowledgeBasesStatus === "loading" && knowledgeBases.length === 0 && (
+                  <p className="form-hint">Loading libraries…</p>
+                )}
+                {knowledgeBasesStatus === "error" && (
+                  <ReferenceLoadHint
+                    label="knowledge libraries"
+                    onRetry={retryKnowledgeBasesLoad}
+                  />
+                )}
+                {knowledgeBasesStatus === "loaded" && knowledgeBases.length === 0 && (
+                  <p className="form-hint">No libraries yet. Create one on the Knowledge page.</p>
+                )}
+              </div>
+            );
+          })()}
           <div className="group space-y-2">
             <FieldHeader
               htmlFor={fieldId("kb-query")}
