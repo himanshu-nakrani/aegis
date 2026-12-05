@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -126,7 +126,10 @@ function KnowledgeSourceForm({
             size="sm"
             variant={ingestMode === mode ? "outline" : "ghost"}
             aria-pressed={ingestMode === mode}
-            onClick={() => setIngestMode(mode)}
+            onClick={() => {
+              if (ingestMode === "file" && mode !== "file") setDocFile(null);
+              setIngestMode(mode);
+            }}
           >
             {mode === "paste" ? "Paste text" : mode === "file" ? "Upload file" : "Public URL"}
           </Button>
@@ -218,6 +221,9 @@ export default function KnowledgePage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDeleteFocusRef = useRef(false);
+  const libraryNavRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState<LibrarySettingsDraft>({ libraryId: null });
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
@@ -321,11 +327,13 @@ export default function KnowledgePage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteKnowledgeBase(id),
-    onSuccess: () => {
+    onSuccess: async (_, id) => {
       toast.success("Library deleted");
-      setDeleteTarget(null);
-      setSelectedId(null);
-      invalidate();
+      restoreDeleteFocusRef.current = false;
+      // Refetch before the dialog closes so focus lands on the updated list.
+      await queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
+      setDeleteTarget((target) => (target?.id === id ? null : target));
+      setSelectedId((current) => (current === id ? null : current));
     },
     onError: (error) => toast.error(error.message),
   });
@@ -434,7 +442,7 @@ export default function KnowledgePage() {
           <aside className="min-w-0 border-b border-border pb-4 lg:border-b-0 lg:border-r lg:pr-5">
             <div className="mb-1 text-sm font-semibold text-foreground">Libraries</div>
             <p className="text-xs leading-5 text-muted">Choose one to manage sources and retrieval.</p>
-            <nav aria-label="Knowledge libraries" className="mt-3">
+            <nav ref={libraryNavRef} aria-label="Knowledge libraries" className="mt-3">
               <ul className="space-y-1">
                 {bases.map((base) => (
                   <li key={base.id}>
@@ -528,7 +536,17 @@ export default function KnowledgePage() {
                     <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${reindexMutation.isPending ? "animate-spin" : ""}`} />
                     Reindex
                   </Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteTarget(selected)}>
+                  <Button
+                    ref={deleteButtonRef}
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => {
+                      restoreDeleteFocusRef.current = true;
+                      setDeleteTarget(selected);
+                    }}
+                  >
                     <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete
                   </Button>
               </div>
@@ -906,6 +924,16 @@ export default function KnowledgePage() {
         open={!!deleteTarget}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = restoreDeleteFocusRef.current ? deleteButtonRef.current : null;
+          const target =
+            opener ??
+            libraryNavRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]') ??
+            document.getElementById("kb-new-name");
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete library"
         description="Documents in this library are removed. Workflow knowledge bases are left as they are."

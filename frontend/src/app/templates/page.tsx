@@ -141,6 +141,7 @@ function PublishTemplateDialog() {
   const [open, setOpen] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
   const [name, setName] = useState("");
+  const [nameEdited, setNameEdited] = useState(false);
   const [description, setDescription] = useState("");
   const [publishing, setPublishing] = useState(false);
 
@@ -158,12 +159,12 @@ function PublishTemplateDialog() {
   });
   const workflowsLoadFailed = isError || (isPending && isFetched);
 
-  // Prefill the template name from the chosen workflow when name is untouched.
   const selected = workflows.find((w) => w.id === workflowId);
 
   const reset = () => {
     setWorkflowId("");
     setName("");
+    setNameEdited(false);
     setDescription("");
   };
 
@@ -208,7 +209,7 @@ function PublishTemplateDialog() {
           Publish a template
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="grid-cols-1">
         <DialogHeader>
           <DialogTitle>Publish a template</DialogTitle>
           <DialogDescription>
@@ -238,15 +239,25 @@ function PublishTemplateDialog() {
                 onValueChange={(id) => {
                   setWorkflowId(id);
                   const wf = workflows.find((w) => w.id === id);
-                  if (wf && !name.trim()) setName(wf.name);
+                  if (wf && (!nameEdited || !name.trim())) {
+                    setName(wf.name);
+                    setNameEdited(false);
+                  }
                 }}
               >
-                <SelectTrigger id="publish-workflow" className="w-full">
+                <SelectTrigger
+                  id="publish-workflow"
+                  title={selected?.name}
+                  className="w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+                >
                   <SelectValue placeholder="Select a workflow…" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent
+                  position="popper"
+                  className="w-[var(--radix-select-trigger-width)] min-w-0 [&>[data-position=popper]]:min-w-0"
+                >
                   {workflows.map((wf) => (
-                    <SelectItem key={wf.id} value={wf.id}>
+                    <SelectItem key={wf.id} value={wf.id} className="[overflow-wrap:anywhere]">
                       {wf.name}
                     </SelectItem>
                   ))}
@@ -262,7 +273,10 @@ function PublishTemplateDialog() {
             <Input
               id="publish-name"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setNameEdited(true);
+              }}
               placeholder={selected?.name ?? "Support triage starter"}
             />
           </div>
