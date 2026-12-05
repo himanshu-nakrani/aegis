@@ -64,20 +64,10 @@ const median = values => {
   return ((sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2).toFixed(1);
 };
 
-async function openAndMark(locator, input, isTab) {
-  if (input === "pointer" && isTab) {
-    await locator.hover();
-    await delay(120);
-  }
-  if (input === "keyboard" && !isTab) await locator.focus();
-  const event = input === "pointer" ? "mousedown" : isTab ? "focus" : "keydown";
+async function markActivation(locator, event) {
   await locator.evaluate((element, event) => {
     element.addEventListener(event, () => performance.mark("tools-open"), { once: true, capture: true });
   }, event);
-  if (input === "pointer") await locator.click();
-  // Radix automatically selects a tab on focus, including during arrow navigation.
-  else if (isTab) await locator.focus();
-  else await locator.press("Enter");
 }
 
 async function waitForPanel(page, panelId, tab) {
@@ -123,7 +113,8 @@ async function sample(browser, build, origin, width, tab, reducedMotion, inputMe
       await show.waitFor();
       await page.waitForLoadState("networkidle");
       assert.deepEqual(seen(), [], `${build}: hidden requests fired before tools opened`);
-      if (tab === "Nodes") await openAndMark(show, inputMethod, false);
+      if (tab === "Nodes") await markActivation(show, inputMethod === "keyboard" ? "keydown" : "mousedown");
+      if (inputMethod === "keyboard") await show.press("Enter");
       else await show.click();
     }
     const elapsed = (readyAt, paths = []) => page.evaluate(({ readyAt, paths, tab, width }) => {
@@ -146,11 +137,30 @@ async function sample(browser, build, origin, width, tab, reducedMotion, inputMe
       return { ms: await elapsed(nodesReadyAt), nodesGets, hiddenGets };
     }
 
-    const responses = build === "fix" ? endpoints[tab].map(name =>
-      page.waitForResponse(response => response.url() === api + urls[name] && response.request().method() === "GET")) : [];
     const trigger = selectTab(tab);
     const panelId = await trigger.getAttribute("aria-controls");
-    await openAndMark(trigger, inputMethod, true);
+    let previousTab = "Nodes";
+    if (inputMethod === "keyboard" && (tab === "Quality" || tab === "Versions")) {
+      previousTab = tab === "Quality" ? "Data" : "Compare";
+      const previousId = await selectTab(previousTab).getAttribute("aria-controls");
+      await selectTab("Nodes").press(tab === "Quality" ? "ArrowRight" : "End");
+      await waitForPanel(page, previousId, previousTab);
+    }
+    if (inputMethod === "pointer") {
+      await trigger.hover();
+      await delay(120);
+      if (build === "fix") assert.deepEqual(seen(), [], `${tab}: hovering fetched data before opening`);
+    }
+    const responses = build === "fix" ? endpoints[tab].map(name =>
+      page.waitForResponse(response => response.url() === api + urls[name] && response.request().method() === "GET")) : [];
+    // Radix activates on mousedown or on focus after the navigation key.
+    await markActivation(trigger, inputMethod === "keyboard" ? "focus" : "mousedown");
+    if (inputMethod === "keyboard") {
+      const key = tab === "Compare" ? "End" : tab === "Versions" ? "ArrowLeft" : "ArrowRight";
+      await selectTab(previousTab).press(key);
+    } else {
+      await trigger.click();
+    }
     const active = panel(tab);
     const [readyAt] = await Promise.all([waitForPanel(page, panelId, tab), ...responses.map(async pending => {
       const response = await pending;
@@ -173,7 +183,7 @@ async function sample(browser, build, origin, width, tab, reducedMotion, inputMe
       }, { panelId, readyAt, api });
       console.log(`${width}px ${build} ${tab} trace: ${JSON.stringify(trace)}`);
     }
-    if (build === "fix") assert.deepEqual(seen(), [...endpoints[tab]].sort(), `${tab}: wrong panels fetched`);
+    if (build === "fix") assert.deepEqual(seen(), [...endpoints[tab], ...endpoints[previousTab]].sort(), `${tab}: wrong panels fetched`);
 
     if (tab === "Data") {
       await active.getByText("Add documents", { exact: true }).click();
