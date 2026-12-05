@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { FilterChip } from "@/components/ui/filter-chip";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import {
   Dialog,
   DialogClose,
@@ -146,11 +147,15 @@ function PublishTemplateDialog() {
     data: workflows = [],
     isLoading,
     isError,
+    isFetched,
+    isPending,
+    refetch,
   } = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
     enabled: open,
   });
+  const workflowsLoadFailed = isError || (isPending && isFetched);
 
   // Prefill the template name from the chosen workflow when name is untouched.
   const selected = workflows.find((w) => w.id === workflowId);
@@ -215,10 +220,13 @@ function PublishTemplateDialog() {
             <Label htmlFor="publish-workflow" className="text-micro">
               Workflow
             </Label>
-            {isLoading ? (
+            {workflowsLoadFailed ? (
+              <InlineQueryError
+                message="Could not load workflows."
+                onRetry={() => refetch({ cancelRefetch: false })}
+              />
+            ) : isLoading ? (
               <div className="skeleton h-9 w-full rounded-md" />
-            ) : isError ? (
-              <p className="text-xs text-destructive">Could not load workflows.</p>
             ) : workflows.length === 0 ? (
               <p className="text-xs text-muted">
                 Create a workflow before publishing your first template.
