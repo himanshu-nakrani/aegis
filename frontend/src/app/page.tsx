@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { LayoutTemplate, Plus, Workflow } from "lucide-react";
@@ -47,6 +47,7 @@ export default function HomePage() {
   useDocumentTitle("Workflows");
   const { toggle, isPinned } = usePinnedWorkflows();
   const now = useNow();
+  const newWorkflowLinkRef = useRef<HTMLAnchorElement>(null);
   const {
     data: workflows = [],
     isLoading,
@@ -152,7 +153,7 @@ export default function HomePage() {
               variant={isEmptyLibrary ? "outline" : "default"}
               className="w-full sm:w-auto"
             >
-              <Link href="/workflows/new">
+              <Link href="/workflows/new" ref={newWorkflowLinkRef}>
                 <Plus className="h-4 w-4" />
                 New workflow
               </Link>
@@ -196,7 +197,12 @@ export default function HomePage() {
               }}
             />
           )}
-          <WorkflowLibraryList workflows={workflows} onTogglePin={toggle} isPinned={isPinned} />
+          <WorkflowLibraryList
+            workflows={workflows}
+            onTogglePin={toggle}
+            isPinned={isPinned}
+            newWorkflowLinkRef={newWorkflowLinkRef}
+          />
           {(summaryQuery.data?.recent_runs.length ?? 0) > 0 && <RecentActivityRail />}
         </>
       )}

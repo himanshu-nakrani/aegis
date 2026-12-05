@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreVertical, Pin, Search, SearchX, Trash2, Workflow, X } from "lucide-react";
 import { toast } from "sonner";
@@ -42,11 +42,13 @@ export function WorkflowLibraryList({
   workflows,
   onTogglePin,
   isPinned,
+  newWorkflowLinkRef,
   initialStage = "all",
 }: {
   workflows: WorkflowListItem[];
   onTogglePin: (id: string) => void;
   isPinned: (id: string) => boolean;
+  newWorkflowLinkRef: RefObject<HTMLAnchorElement>;
   initialStage?: StageFilter;
 }) {
   const queryClient = useQueryClient();
@@ -55,6 +57,9 @@ export function WorkflowLibraryList({
   const [stage, setStage] = useState<StageFilter>(initialStage);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [deleteTarget, setDeleteTarget] = useState<WorkflowListItem | null>(null);
+  const actionButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const deleteTriggerRef = useRef<HTMLButtonElement>();
+  const deletePendingRef = useRef(false);
   // Input doesn't forward a DOM ref (plain function component), so the clear
   // button refocuses through the wrapper instead of getElementById.
   const searchWrapRef = useRef<HTMLDivElement>(null);
@@ -228,6 +233,10 @@ export function WorkflowLibraryList({
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
+                          ref={(button) => {
+                            if (button) actionButtonsRef.current.set(w.id, button);
+                            else actionButtonsRef.current.delete(w.id);
+                          }}
                           type="button"
                           aria-label={`Actions for ${w.name}`}
                           className="rounded-md p-2 text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-ring"
@@ -244,7 +253,10 @@ export function WorkflowLibraryList({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           variant="destructive"
-                          onSelect={() => setDeleteTarget(w)}
+                          onSelect={() => {
+                            deleteTriggerRef.current = actionButtonsRef.current.get(w.id);
+                            setDeleteTarget(w);
+                          }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Delete workflow
@@ -279,7 +291,15 @@ export function WorkflowLibraryList({
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const trigger = deleteTriggerRef.current;
+          deleteTriggerRef.current = undefined;
+          const target = trigger?.isConnected ? trigger : newWorkflowLinkRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete workflow?"
         description={
@@ -294,8 +314,10 @@ export function WorkflowLibraryList({
         variant="destructive"
         onConfirm={async () => {
           if (!deleteTarget) return;
+          deletePendingRef.current = true;
           try {
             await api.deleteWorkflow(deleteTarget.id);
+            deleteTriggerRef.current = undefined;
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
               queryClient.invalidateQueries({
@@ -307,6 +329,8 @@ export function WorkflowLibraryList({
             toast.error(
               error instanceof Error ? error.message : "Failed to delete workflow"
             );
+          } finally {
+            deletePendingRef.current = false;
           }
         }}
       />
