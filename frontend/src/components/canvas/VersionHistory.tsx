@@ -12,6 +12,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { LoadingState } from "@/components/ui/loading-state";
 import { api } from "@/lib/api";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
@@ -72,7 +73,7 @@ export function VersionHistory({
   const versions = versionsQuery.data;
   const snapshotCount = versionsQuery.isSuccess || versions?.length ? versions?.length : undefined;
 
-  const { data: diffPair, isLoading: diffLoading } = useQuery({
+  const diffQuery = useQuery({
     queryKey: ["version-diff", workflowId, currentVersionId, diffVersionId],
     queryFn: async () => {
       if (!currentVersionId || !diffVersionId || currentVersionId === diffVersionId) {
@@ -86,6 +87,8 @@ export function VersionHistory({
     },
     enabled: Boolean(currentVersionId && diffVersionId && currentVersionId !== diffVersionId),
   });
+  const diffPair = diffQuery.data;
+  const diffLoadFailed = diffQuery.isError || (diffQuery.isPending && diffQuery.isFetched);
 
   const handleSelect = async (version: WorkflowVersionListItem) => {
     if (loadingVersionId) return;
@@ -252,7 +255,12 @@ export function VersionHistory({
       {diffVersionId && currentVersionId && diffVersionId !== currentVersionId && (
         <div className="mt-3 pt-3">
           <InspectorSection title="Version diff">
-            {diffLoading && <LoadingState variant="inline" />}
+            {diffLoadFailed ? (
+              <InlineQueryError
+                message="Couldn't load version diff"
+                onRetry={() => void diffQuery.refetch({ cancelRefetch: false })}
+              />
+            ) : diffQuery.isLoading && <LoadingState variant="inline" />}
             {diffPair && (
               <VersionDiffView left={diffPair.selected} right={diffPair.current} />
             )}
