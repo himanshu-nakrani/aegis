@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -165,6 +165,18 @@ import {
 } from "@/components/layout/CommandPalette";
 
 const edgeTypes = { default: GradientEdge, smoothstep: GradientEdge };
+const desktopCanvasQuery = "(min-width: 640px)";
+const desktopMinZoom = 0.5;
+
+function subscribeToCanvasBreakpoint(onChange: () => void) {
+  const media = window.matchMedia(desktopCanvasQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function isDesktopCanvas() {
+  return window.matchMedia(desktopCanvasQuery).matches;
+}
 
 interface WorkflowCanvasProps {
   workflowId: string;
@@ -193,8 +205,10 @@ function WorkflowCanvasInner({
     fitView,
     deleteElements,
     getViewport,
+    getZoom,
     setViewport,
     setCenter,
+    zoomTo,
   } = useReactFlow();
 
   const initialNodes = useMemo<Node[]>(() => graphToNodes(initialGraph), [initialGraph]);
@@ -204,9 +218,8 @@ function WorkflowCanvasInner({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initialEdges);
 
   const [sidebarTab, setSidebarTab] = useState<CanvasSidebarTab>("nodes");
-  const [sidebarOpen, setSidebarOpen] = useState(
-    () => window.matchMedia("(min-width: 640px)").matches
-  );
+  const isDesktop = useSyncExternalStore(subscribeToCanvasBreakpoint, isDesktopCanvas);
+  const [sidebarOpen, setSidebarOpen] = useState(isDesktopCanvas);
   const [canvasMode, setCanvasMode] = useState<"compose" | "run">("compose");
   const isRunLens = canvasMode === "run";
   const [runLensNodeId, setRunLensNodeId] = useState<string | null>(null);
@@ -512,6 +525,12 @@ function WorkflowCanvasInner({
       if (nextFrame != null) window.cancelAnimationFrame(nextFrame);
     };
   }, [canvasMode, fitView, viewportAnimMs]);
+
+  useEffect(() => {
+    if (isDesktop && getZoom() < desktopMinZoom) {
+      void zoomTo(desktopMinZoom);
+    }
+  }, [getZoom, isDesktop, zoomTo]);
 
   // On opening replay, park the scrubber at the end (matches the final canvas)
   // so nothing jumps; the user scrubs back to watch. Reset when it closes.
@@ -3324,6 +3343,7 @@ function WorkflowCanvasInner({
             defaultEdgeOptions={{ type: "default" }}
             connectionLineComponent={ConnectionLine}
             onSelectionChange={handleSelectionChange}
+            minZoom={isDesktop ? desktopMinZoom : 0.2}
             fitView
             fitViewOptions={{ padding: 0.08, maxZoom: 1.35 }}
             className="canvas-flow bg-background"
