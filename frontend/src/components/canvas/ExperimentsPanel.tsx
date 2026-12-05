@@ -70,6 +70,7 @@ function AddTestInputForm({
         aria-label="Add test input"
         size="sm"
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
           if (e.key === "Enter") void addItem();
         }}
       />
