@@ -29,7 +29,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { InlineQueryError } from "@/components/ui/inline-error";
-import { isEditableTarget } from "@/lib/shortcuts";
+import { isEditableTarget, isInOverlay } from "@/lib/shortcuts";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { createWorkflowFromTemplate } from "@/lib/create-from-template";
@@ -225,7 +225,7 @@ export function CommandPalette() {
       if (e.key.toLowerCase() !== "n") return;
       if (e.repeat) return;
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (isEditableTarget(e.target)) return;
+      if (isEditableTarget(e.target) || isInOverlay(e.target)) return;
       e.preventDefault();
       setOpen(false);
       router.push("/workflows/new");
