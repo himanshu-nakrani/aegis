@@ -1392,6 +1392,9 @@ export function NodeInspector({
   const [schemaText, setSchemaText] = useState("");
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [promptDetails, setPromptDetails] = useState<Record<string, PromptDetail>>({});
+  const [promptDetailError, setPromptDetailError] = useState<Record<string, boolean>>({});
+  const [promptDetailReloadKey, setPromptDetailReloadKey] = useState(0);
+  const retryPromptDetail = () => setPromptDetailReloadKey((key) => key + 1);
   const [credentials, setCredentials] = useState<Array<{ id: string; name: string; type: string }>>([]);
   const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -1476,9 +1479,13 @@ export function NodeInspector({
 
   // Lazy-load a prompt's versions the first time a node binds to it.
   const promptRefId = data?.promptRef?.prompt_id;
+  const hasPromptDetail = Boolean(promptRefId && promptDetails[promptRefId]);
   useEffect(() => {
-    if (!promptRefId || promptDetails[promptRefId]) return;
+    if (!promptRefId || hasPromptDetail) return;
     let cancelled = false;
+    setPromptDetailError((prev) =>
+      prev[promptRefId] ? { ...prev, [promptRefId]: false } : prev
+    );
     api
       .getPrompt(promptRefId)
       .then((detail) => {
@@ -1486,12 +1493,15 @@ export function NodeInspector({
         setPromptDetails((prev) => ({ ...prev, [promptRefId]: detail }));
       })
       .catch(() => {
-        /* leave the picker on the summary row */
+        if (cancelled) return;
+        setPromptDetailError((prev) =>
+          prev[promptRefId] ? prev : { ...prev, [promptRefId]: true }
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [promptRefId, promptDetails]);
+  }, [promptRefId, hasPromptDetail, promptDetailReloadKey]);
 
   const ICON_BY_CAT = {
     trigger: Zap,
@@ -2675,7 +2685,7 @@ export function NodeInspector({
         />
       )}
 
-      {data.nodeType === "agent" && prompts.length > 0 && (
+      {data.nodeType === "agent" && (prompts.length > 0 || Boolean(data.promptRef?.prompt_id)) && (
         <div className="space-y-2">
           <Label htmlFor={fieldId("prompt-ref")}>Registry prompt</Label>
           <Select
@@ -2693,6 +2703,13 @@ export function NodeInspector({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="inline">Inline instruction</SelectItem>
+              {data.promptRef?.prompt_id &&
+                !prompts.some((p) => p.id === data.promptRef?.prompt_id) && (
+                  <SelectItem value={data.promptRef.prompt_id}>
+                    {promptDetails[data.promptRef.prompt_id]?.name ??
+                      `Bound prompt (${data.promptRef.prompt_id.slice(0, 8)})`}
+                  </SelectItem>
+                )}
               {prompts.map((prompt) => (
                 <SelectItem key={prompt.id} value={prompt.id}>
                   {prompt.name} (v{prompt.current_version})
@@ -2725,16 +2742,30 @@ export function NodeInspector({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="current">Current (follows registry)</SelectItem>
-                  {(
-                    promptDetails[data.promptRef.prompt_id]?.versions ?? []
-                  ).map((v) => (
-                    <SelectItem key={v.version} value={String(v.version)}>
-                      v{v.version}
-                    </SelectItem>
-                  ))}
+                  {(() => {
+                    const versions = promptDetails[data.promptRef.prompt_id]?.versions ?? [];
+                    const pinned = data.promptRef.version;
+                    const missingPinned =
+                      pinned !== undefined && !versions.some((v) => v.version === pinned);
+                    return (
+                      <>
+                        {missingPinned && (
+                          <SelectItem value={String(pinned)}>v{pinned}</SelectItem>
+                        )}
+                        {versions.map((v) => (
+                          <SelectItem key={v.version} value={String(v.version)}>
+                            v{v.version}
+                          </SelectItem>
+                        ))}
+                      </>
+                    );
+                  })()}
                 </SelectContent>
               </Select>
             </div>
+          )}
+          {data.promptRef?.prompt_id && promptDetailError[data.promptRef.prompt_id] && (
+            <ReferenceLoadHint label="prompt versions" onRetry={retryPromptDetail} />
           )}
           {data.promptRef?.prompt_id && (
             <p className="form-hint">
