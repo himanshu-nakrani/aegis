@@ -163,6 +163,7 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
                 placeholder="pii_output_block"
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
+                    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                     e.preventDefault();
                     void handleSave();
                   }
