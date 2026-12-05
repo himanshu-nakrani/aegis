@@ -32,6 +32,7 @@ export const queryKeys = {
   repairContext: (repairId: string, selections: string[]) => ["repair-context", repairId, selections] as const,
   repairValidationContext: (repairId: string) => ["repair-validation-context", repairId] as const,
   runLlmCalls: (runId: string) => ["run-llm-calls", runId] as const,
+  runRating: (runId: string) => ["run-rating", runId] as const,
   tracingConfig: ["tracing-config"] as const,
   deployDescriptor: (workflowId: string) => ["deploy-descriptor", workflowId] as const,
   observabilityDashboards: (filtersHash: string) =>
