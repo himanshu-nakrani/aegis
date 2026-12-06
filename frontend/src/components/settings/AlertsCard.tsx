@@ -35,6 +35,13 @@ const METRICS = [
   { value: "latency_p95", label: "Latency p95 (ms)", hint: "95th pct over window" },
   { value: "latency_p99", label: "Latency p99 (ms)", hint: "99th pct over window" },
 ];
+const WINDOW_RANGE = [5, 1440] as const;
+const BASELINE_WINDOW_RANGE = [10, 10080] as const;
+
+function parseWindowMinutes(input: string, [min, max]: readonly [number, number]) {
+  const minutes = Number(input);
+  return Number.isInteger(minutes) && minutes >= min && minutes <= max ? minutes : null;
+}
 
 /** Alert rules: evaluated every scheduler tick; breaches fire the webhook. */
 export function AlertsCard() {
@@ -81,6 +88,9 @@ export function AlertsCard() {
   const trimmedThreshold = threshold.trim();
   const thresholdValue = trimmedThreshold === "" ? NaN : Number(trimmedThreshold);
   const thresholdIsValid = Number.isFinite(thresholdValue);
+  const windowValue = parseWindowMinutes(windowMinutes, WINDOW_RANGE);
+  const baselineValue = parseWindowMinutes(baselineWindow, BASELINE_WINDOW_RANGE);
+  const baselineIsInvalid = comparison === "baseline" && baselineValue === null;
 
   // An identical rule would page twice for one breach — block the duplicate at
   // the form instead of letting the list fill with twins.
@@ -91,12 +101,12 @@ export function AlertsCard() {
           rule.metric === metric &&
           rule.operator === operator &&
           rule.threshold === thresholdValue &&
-          rule.window_minutes === (Number(windowMinutes) || 60) &&
+          rule.window_minutes === windowValue &&
           rule.comparison === comparison &&
           (rule.baseline_window_minutes ?? null) ===
-            (comparison === "baseline" ? Number(baselineWindow) || 360 : null)
+            (comparison === "baseline" ? baselineValue : null)
       ),
-    [rules, metric, operator, thresholdValue, windowMinutes, comparison, baselineWindow]
+    [rules, metric, operator, thresholdValue, windowValue, comparison, baselineValue]
   );
 
   const create = async () => {
@@ -105,21 +115,7 @@ export function AlertsCard() {
       toast.error("Threshold must be a number");
       return;
     }
-    // P7c: validate window bounds client-side — the server rejects out-of-range
-    // values anyway; a clear toast beats a generic 422.
-    const window = Number(windowMinutes);
-    if (!Number.isFinite(window) || window < 5 || window > 1440) {
-      toast.error("Evaluation window must be between 5 and 1440 minutes");
-      return;
-    }
-    const baseline = Number(baselineWindow);
-    if (
-      comparison === "baseline" &&
-      (!Number.isFinite(baseline) || baseline < 10 || baseline > 10080)
-    ) {
-      toast.error("Baseline window must be between 10 and 10080 minutes");
-      return;
-    }
+    if (windowValue === null || baselineIsInvalid) return;
     setSaving(true);
     try {
       await api.createAlertRule({
@@ -127,10 +123,9 @@ export function AlertsCard() {
         metric,
         operator,
         threshold: thresholdValue,
-        window_minutes: Number(windowMinutes) || 60,
+        window_minutes: windowValue,
         comparison,
-        baseline_window_minutes:
-          comparison === "baseline" ? Number(baselineWindow) || 360 : null,
+        baseline_window_minutes: comparison === "baseline" ? baselineValue : null,
         channel_url: channelUrl.trim() || null,
         enabled: true,
       });
@@ -220,7 +215,15 @@ export function AlertsCard() {
               onChange={(e) => setWindowMinutes(e.target.value)}
               placeholder="60"
               aria-label="Window minutes"
+              aria-invalid={windowValue === null}
+              aria-describedby={windowValue === null ? fieldId("window-error") : undefined}
+              className="aria-[invalid=true]:border-destructive"
             />
+            {windowValue === null && (
+              <p id={fieldId("window-error")} role="alert" className="text-xs text-destructive">
+                Enter a whole number from {WINDOW_RANGE[0]} to {WINDOW_RANGE[1]}.
+              </p>
+            )}
           </div>
         </div>
         <details className="rounded-md border border-border bg-surface-input px-3 py-2">
@@ -257,7 +260,15 @@ export function AlertsCard() {
                 onChange={(e) => setBaselineWindow(e.target.value)}
                 placeholder="360"
                 aria-label="Baseline window minutes"
+                aria-invalid={baselineIsInvalid}
+                aria-describedby={baselineIsInvalid ? fieldId("baseline-window-error") : undefined}
+                className="aria-[invalid=true]:border-destructive"
               />
+              {baselineIsInvalid && (
+                <p id={fieldId("baseline-window-error")} role="alert" className="text-xs text-destructive">
+                  Enter a whole number from {BASELINE_WINDOW_RANGE[0]} to {BASELINE_WINDOW_RANGE[1]}.
+                </p>
+              )}
             </div>
           )}
           {/* Full width so the longer baseline copy isn't squeezed into a 1/5 column. */}
@@ -282,7 +293,7 @@ export function AlertsCard() {
         <div className="flex justify-end">
           <Button
             type="submit"
-            disabled={saving || !thresholdIsValid || draftIsDuplicate}
+            disabled={saving || !thresholdIsValid || windowValue === null || baselineIsInvalid || draftIsDuplicate}
             title={
               draftIsDuplicate
                 ? "An identical rule already exists in the list below"
