@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Activity, ArrowRight, GitCompare } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
+import { LoadingState } from "@/components/ui/loading-state";
 
 import { formatRelativeTime } from "@/lib/format-date";
 import { EvalScoresChart } from "@/components/results/EvalScoresChart";
@@ -20,50 +22,34 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 import type { EvalHistoryEntry } from "@/types/workflow";
+
+const emptyHistory: EvalHistoryEntry[] = [];
 
 interface RunComparisonProps {
   workflowId: string;
   embedded?: boolean;
+  active?: boolean;
 }
 
-export function RunComparison({ workflowId, embedded = false }: RunComparisonProps) {
+export function RunComparison({ workflowId, embedded = false, active = true }: RunComparisonProps) {
   const runAId = useId();
   const runBId = useId();
-  const [history, setHistory] = useState<EvalHistoryEntry[]>([]);
   const [runA, setRunA] = useState("");
   const [runB, setRunB] = useState("");
-  const [historyError, setHistoryError] = useState<string | null>(null);
+  const historyQuery = useQuery({
+    queryKey: queryKeys.workflowEvalHistory(workflowId),
+    queryFn: () => api.getEvalHistory(workflowId),
+    enabled: active,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+  const history = historyQuery.data ?? emptyHistory;
   const compareMutation = useMutation({
     mutationFn: ({ workflowId, runA, runB }: { workflowId: string; runA: string; runB: string }) =>
       api.compareRuns(workflowId, runA, runB),
   });
-  const submittedPair = compareMutation.variables;
-  const matchesSelection =
-    submittedPair?.workflowId === workflowId && submittedPair.runA === runA && submittedPair.runB === runB;
-  const comparison = matchesSelection ? compareMutation.data : undefined;
-  const comparisonError = matchesSelection && compareMutation.isError
-    ? compareMutation.error.message
-    : null;
-  const loading = matchesSelection && compareMutation.isPending;
-
-  useEffect(() => {
-    api
-      .getEvalHistory(workflowId)
-      .then(setHistory)
-      .catch((err) => {
-        setHistoryError(err instanceof Error ? err.message : "Failed to load eval history");
-        setHistory([]);
-      });
-  }, [workflowId]);
-
-  useEffect(() => {
-    if (history.length >= 2 && !runA && !runB) {
-      setRunA(history[1].run_id);
-      setRunB(history[0].run_id);
-    }
-  }, [history, runA, runB]);
-
   const selectedA = useMemo(
     () => history.find((entry) => entry.run_id === runA),
     [history, runA]
@@ -72,31 +58,52 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
     () => history.find((entry) => entry.run_id === runB),
     [history, runB]
   );
+  useEffect(() => {
+    if (history.length < 2) return;
+    if (!selectedA && !selectedB) {
+      setRunA(history[1].run_id);
+      setRunB(history[0].run_id);
+    } else if (!selectedA) {
+      setRunA((history[0].run_id === runB ? history[1] : history[0]).run_id);
+    } else if (!selectedB) {
+      setRunB((history[0].run_id === runA ? history[1] : history[0]).run_id);
+    }
+  }, [history, runA, runB, selectedA, selectedB]);
+  const canCompare = !!selectedA && !!selectedB && runA !== runB;
+  const submittedPair = compareMutation.variables;
+  const matchesSelection = canCompare &&
+    submittedPair?.workflowId === workflowId && submittedPair.runA === runA && submittedPair.runB === runB;
+  const comparison = matchesSelection ? compareMutation.data : undefined;
+  const comparisonError = matchesSelection && compareMutation.isError
+    ? compareMutation.error.message
+    : null;
+  const loading = matchesSelection && compareMutation.isPending;
   const deltaScore =
     selectedA?.scores.aggregate_score != null && selectedB?.scores.aggregate_score != null
       ? selectedB.scores.aggregate_score - selectedA.scores.aggregate_score
       : null;
 
   const handleCompare = () => {
-    if (!runA || !runB || runA === runB) return;
+    if (!canCompare) return;
     compareMutation.mutate({ workflowId, runA, runB });
   };
 
-  if (historyError && history.length < 2) {
-    return (
-      <EmptyState
-        compact
-        variant="error"
-        icon={GitCompare}
-        title="Couldn't load eval history"
-        description={historyError}
-        className={embedded ? "py-6" : undefined}
-      />
-    );
+  if (historyQuery.isPending && !historyQuery.isFetched) {
+    return <LoadingState variant="inline" label="Loading eval history…" />;
   }
 
+  const historyError = (historyQuery.isError || historyQuery.isPending)
+    ? (
+      <InlineQueryError
+        message={historyQuery.data ? "Couldn't refresh eval history" : "Couldn't load eval history"}
+        detail={historyQuery.error?.message}
+        onRetry={() => void historyQuery.refetch({ cancelRefetch: false })}
+      />
+    )
+    : null;
+
   if (history.length < 2) {
-    return (
+    return historyError ?? (
       <EmptyState
         compact
         icon={GitCompare}
@@ -123,11 +130,12 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
         </div>
       )}
 
+      {historyError}
       <InspectorSection title="Select runs">
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2 rounded-xl border border-border bg-surface p-3">
         <div className="min-w-0 space-y-2">
           <Label htmlFor={runAId}>Baseline</Label>
-          <Select value={runA || undefined} onValueChange={setRunA}>
+          <Select value={selectedA?.run_id ?? ""} onValueChange={setRunA}>
             <SelectTrigger id={runAId} className="text-xs">
               <SelectValue placeholder="Select run…" />
             </SelectTrigger>
@@ -148,7 +156,7 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
 
         <div className="min-w-0 space-y-2">
           <Label htmlFor={runBId}>Compare</Label>
-          <Select value={runB || undefined} onValueChange={setRunB}>
+          <Select value={selectedB?.run_id ?? ""} onValueChange={setRunB}>
             <SelectTrigger id={runBId} className="text-xs">
               <SelectValue placeholder="Select run…" />
             </SelectTrigger>
@@ -175,7 +183,7 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
       </PanelStatGrid>
       </InspectorSection>
 
-      <Button size="sm" className="w-full justify-center" onClick={handleCompare} disabled={loading || !runA || !runB || runA === runB}>
+      <Button size="sm" className="w-full justify-center" onClick={handleCompare} disabled={loading || !canCompare}>
         <Activity className="h-3.5 w-3.5" />
         {loading ? "Comparing…" : "Compare"}
       </Button>

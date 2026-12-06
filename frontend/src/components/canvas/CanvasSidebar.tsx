@@ -214,7 +214,7 @@ export function CanvasSidebar({
           >
             {mountedTabs.has("quality") && (
               <TabPanelFade active={activeTab === "quality"}>
-                <quality.Panel workflowId={workflowId} currentVersionId={currentVersionId} />
+                <quality.Panel workflowId={workflowId} currentVersionId={currentVersionId} active={activeTab === "quality"} />
               </TabPanelFade>
             )}
           </div>
@@ -246,7 +246,7 @@ export function CanvasSidebar({
           >
             {mountedTabs.has("compare") && (
               <TabPanelFade active={activeTab === "compare"}>
-                <compare.Panel embedded workflowId={workflowId} />
+                <compare.Panel embedded workflowId={workflowId} active={activeTab === "compare"} />
               </TabPanelFade>
             )}
           </div>

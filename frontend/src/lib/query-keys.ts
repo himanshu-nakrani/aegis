@@ -3,6 +3,7 @@ export const queryKeys = {
   workflow: (id: string) => ["workflow", id] as const,
   workflowVersions: (id: string) => ["workflow-versions", id] as const,
   workflowQuality: (id: string) => ["workflow-quality", id] as const,
+  workflowEvalHistory: (id: string) => ["workflow-eval-history", id] as const,
   workflowKnowledge: (id: string) => ["workflow-knowledge", id] as const,
   workflowMemory: (id: string) => ["workflow-memory", id] as const,
   datasets: (workflowId: string) => ["datasets", workflowId] as const,
