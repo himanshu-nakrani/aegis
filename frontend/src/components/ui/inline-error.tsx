@@ -22,7 +22,7 @@ export function InlineQueryError({
       <p className="text-xs text-destructive" title={detail}>
         {message}
       </p>
-      <Button variant="ghost" size="xs" onClick={onRetry}>
+      <Button type="button" variant="ghost" size="xs" onClick={onRetry}>
         Retry
       </Button>
     </div>
