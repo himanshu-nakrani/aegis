@@ -227,13 +227,21 @@ export function TraceSearch() {
           value={draft.workflowId}
           onValueChange={(v) => set({ workflowId: v })}
         >
-          <SelectTrigger size="sm" className="w-44" aria-label="Workflow">
+          <SelectTrigger
+            size="sm"
+            className="w-44 max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+            aria-label="Workflow"
+          >
             <SelectValue placeholder="All workflows" />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent
+            position="popper"
+            align="start"
+            className="w-max min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] max-w-[min(28rem,var(--radix-select-content-available-width))] [&>[data-position=popper]]:min-w-0"
+          >
             <SelectItem value="all">All workflows</SelectItem>
             {(workflowsQuery.data ?? []).map((wf) => (
-              <SelectItem key={wf.id} value={wf.id}>
+              <SelectItem key={wf.id} value={wf.id} className="[overflow-wrap:anywhere]">
                 {wf.name}
               </SelectItem>
             ))}
