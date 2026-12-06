@@ -73,6 +73,7 @@ export function TriageStream({ runs, filter, onFilterChange }: TriageStreamProps
         items={items}
         itemHeight={48}
         maxHeight={320}
+        resetKey={filter}
         getItemKey={(run) => run.run_id}
         emptyState={
           <EmptyState compact icon={Activity} title={emptyTitle} description={emptyDescription} />

@@ -65,7 +65,7 @@ export function RunsTable({ runs, search, onSearchChange, isSearchResults, total
         <div className="overflow-hidden rounded-lg border border-border bg-surface">
           <RunColumnHeader runs={loading ? undefined : items} />
           {loading ? <TableSkeleton rows={6} rowHeight={ROW_HEIGHT} label="Loading runs…" /> : (
-            <VirtualList items={items} itemHeight={ROW_HEIGHT} maxHeight={480} getItemKey={(run) => run.run_id} renderItem={(run) => <StreamRunRow run={run} />} emptyState={
+            <VirtualList items={items} itemHeight={ROW_HEIGHT} maxHeight={480} resetKey={`${filter}:${search.trim()}`} getItemKey={(run) => run.run_id} renderItem={(run) => <StreamRunRow run={run} />} emptyState={
               <div className="px-6 py-14 text-center">
                 <p className="text-sm font-medium text-foreground">{isSearchResults ? "No matching runs" : filter === "failed" ? "No issues in recent runs" : filter === "running" ? "No active runs" : "No runs recorded"}</p>
                 <p className="mt-2 text-xs text-muted">{isSearchResults ? "Try another search or switch the status filter." : filter === "failed" ? "Failed, blocked, and unsuccessful evaluations appear here." : filter === "running" ? "In-progress runs and pending approvals appear here." : "Run a workflow to start recording activity."}</p>
