@@ -163,7 +163,10 @@ async function verify(viewport, browser) {
       check(await openDialog.isVisible(), "Immediate Escape dismissed the pending dialog before the failed response");
       assert.equal((await release()).status(), 422, "Expected real backend validation failure");
       await page.locator('[data-sonner-toast][data-type="error"]').waitFor();
-      if (!await openDialog.isVisible()) return;
+      if (!await openDialog.isVisible()) {
+        issues.push("HTTP 422 closed the dialog instead of preserving the submitted draft");
+        return;
+      }
       assert.equal(await name.inputValue(), rejectedName);
       assert.equal(await description.inputValue(), rejectedDescription);
       assert.equal(await workflow.textContent(), workflowName);
