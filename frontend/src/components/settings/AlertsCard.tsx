@@ -58,6 +58,11 @@ export function AlertsCard() {
     isError: rulesError,
     refetch: refetchRules,
   } = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
+  const { data: workflows = [] } = useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: api.listWorkflows,
+    enabled: rules.some((rule) => rule.workflow_id !== null),
+  });
   const ALERT_PAGE = 50;
   const eventsQuery = useInfiniteQuery({
     queryKey: [...queryKeys.alertEvents, "paged"],
@@ -298,71 +303,84 @@ export function AlertsCard() {
       </details>
 
         <div className="space-y-1.5">
-          {rules.map((rule) => (
-            <div
-              key={rule.id}
-              className="group flex flex-col gap-2 rounded-md border border-border bg-surface-input px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <span
-                className={cn(
-                  "break-words font-mono text-xs text-foreground",
-                  !rule.enabled && "text-muted line-through"
-                )}
+          {rules.map((rule) => {
+            const isBaseline = rule.comparison === "baseline";
+            const operator = rule.operator === "gt" ? ">" : "<";
+            const threshold = `${rule.threshold}${isBaseline ? "× baseline" : ""}`;
+            const baseline = isBaseline && rule.baseline_window_minutes
+              ? ` / ${rule.baseline_window_minutes}m`
+              : "";
+            const condition = `${rule.metric} ${operator} ${threshold} · ${rule.window_minutes}m${baseline}`;
+            const workflowId = rule.workflow_id;
+            const workflowName = workflows.find((workflow) => workflow.id === workflowId)?.name.trim();
+            const hasSharedName = workflowName && workflows.some(
+              (workflow) => workflow.id !== workflowId && workflow.name.trim() === workflowName
+            );
+            const scope = hasSharedName ? `${workflowName} (${workflowId})` : workflowName || workflowId;
+            const controlName = scope ? `${condition} · workflow ${scope}` : condition;
+
+            return (
+              <div
+                key={rule.id}
+                className="group flex flex-col gap-2 rounded-md border border-border bg-surface-input px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
               >
-                {rule.metric} {rule.operator === "gt" ? ">" : "<"} {rule.threshold}
-                {rule.comparison === "baseline" ? "× baseline" : ""} · {rule.window_minutes}m
-                {rule.comparison === "baseline" && rule.baseline_window_minutes
-                  ? ` / ${rule.baseline_window_minutes}m`
-                  : ""}
-                {rule.channel_url ? " · webhook" : ""}
-              </span>
-              <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
-                {rule.last_fired_at && (
-                  <Badge variant="warning" title={formatFullTimestamp(rule.last_fired_at)}>
-                    fired{" "}
-                    <span className="font-mono tabular-nums">
-                      {formatRelativeTime(rule.last_fired_at)}
-                    </span>
-                  </Badge>
-                )}
-                <Switch
-                  size="sm"
-                  checked={rule.enabled}
-                  disabled={togglingId === rule.id}
-                  aria-label={rule.enabled ? "Disable rule" : "Enable rule"}
-                  onCheckedChange={async (next) => {
-                    setTogglingId(rule.id);
-                    try {
-                      await api.updateAlertRule(rule.id, { enabled: next });
-                      refresh();
-                    } catch (error) {
-                      toast.error(
-                        error instanceof Error ? error.message : "Failed to update rule"
-                      );
-                    } finally {
-                      setTogglingId(null);
-                    }
-                  }}
-                />
-                <RowDeleteButton
-                  aria-label={`Delete rule ${rule.metric}`}
-                  disabled={deletingId === rule.id}
-                  onClick={async () => {
-                    setDeletingId(rule.id);
-                    try {
-                      await api.deleteAlertRule(rule.id);
-                      refresh();
-                      toast.success("Rule deleted");
-                    } catch (error) {
-                      toast.error(error instanceof Error ? error.message : "Failed to delete rule");
-                    } finally {
-                      setDeletingId(null);
-                    }
-                  }}
-                />
+                <span
+                  className={cn(
+                    "break-words font-mono text-xs text-foreground",
+                    !rule.enabled && "text-muted line-through"
+                  )}
+                >
+                  {condition}
+                  {rule.channel_url ? " · webhook" : ""}
+                </span>
+                <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
+                  {rule.last_fired_at && (
+                    <Badge variant="warning" title={formatFullTimestamp(rule.last_fired_at)}>
+                      fired{" "}
+                      <span className="font-mono tabular-nums">
+                        {formatRelativeTime(rule.last_fired_at)}
+                      </span>
+                    </Badge>
+                  )}
+                  <Switch
+                    size="sm"
+                    checked={rule.enabled}
+                    disabled={togglingId === rule.id}
+                    aria-label={controlName}
+                    onCheckedChange={async (next) => {
+                      setTogglingId(rule.id);
+                      try {
+                        await api.updateAlertRule(rule.id, { enabled: next });
+                        refresh();
+                      } catch (error) {
+                        toast.error(
+                          error instanceof Error ? error.message : "Failed to update rule"
+                        );
+                      } finally {
+                        setTogglingId(null);
+                      }
+                    }}
+                  />
+                  <RowDeleteButton
+                    aria-label={`Delete rule ${controlName}`}
+                    disabled={deletingId === rule.id}
+                    onClick={async () => {
+                      setDeletingId(rule.id);
+                      try {
+                        await api.deleteAlertRule(rule.id);
+                        refresh();
+                        toast.success("Rule deleted");
+                      } catch (error) {
+                        toast.error(error instanceof Error ? error.message : "Failed to delete rule");
+                      } finally {
+                        setDeletingId(null);
+                      }
+                    }}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           {rulesLoading ? (
             <LoadingState variant="list" label="Loading alert rules…" />
           ) : rulesError ? (
