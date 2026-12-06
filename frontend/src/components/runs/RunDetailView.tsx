@@ -27,7 +27,7 @@ import { FixThisRun } from "@/components/runs/FixThisRun";
 import { ApprovalMetadata, type PendingApprovalMetadata } from "@/components/runs/ApprovalMetadata";
 import { DatasetExamples } from "@/components/runs/DatasetExamples";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api, ApiRequestError } from "@/lib/api";
+import { api, ApiRequestError, type AnnotationTask } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatCostUsd, formatDurationMs } from "@/lib/format";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
@@ -72,6 +72,12 @@ function traceAttemptCount(metrics?: Record<string, unknown> | null): number {
   const window = metrics?.trace_attempts;
   return Array.isArray(window) ? window.length : 0;
 }
+
+const REVIEW_STATUS_LABELS: Record<AnnotationTask["status"], string> = {
+  pending: "Queued for review",
+  labeled: "Reviewed",
+  skipped: "Review skipped",
+};
 
 export function RunDetailView({ runId }: { runId: string }) {
   const queryClient = useQueryClient();
@@ -124,10 +130,13 @@ export function RunDetailView({ runId }: { runId: string }) {
   const feedbackMutation = useMutation({
     mutationKey: SUBMIT_FEEDBACK_KEY,
     mutationFn: api.submitFeedback,
-    onSuccess: async (_, { run_id, rating }) => {
+    onSuccess: async (result, { run_id, rating }) => {
       const queryKey = queryKeys.runRating(run_id);
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, rating);
+      if (result.annotation) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.runReviewTask(run_id), exact: true });
+      }
     },
     onError: (_, { run_id }) =>
       queryClient.invalidateQueries({
@@ -148,11 +157,19 @@ export function RunDetailView({ runId }: { runId: string }) {
   const [copiedDataset, setCopiedDataset] = useState("");
   const [addingRun, setAddingRun] = useState(false);
   const [queueingReview, setQueueingReview] = useState(false);
-  const [queuedForReview, setQueuedForReview] = useState(false);
+  // Enqueue is deduped per run whatever the task status, so any existing task
+  // means the run has already been sent to review.
+  const reviewTaskQuery = useQuery({
+    queryKey: queryKeys.runReviewTask(runId),
+    queryFn: async ({ signal }) =>
+      (await api.listAnnotationQueue({ run_id: runId, limit: 1 }, { signal })).items[0] ?? null,
+    enabled: Boolean(run),
+    staleTime: 0,
+  });
+  const reviewStatus = reviewTaskQuery.data?.status ?? null;
   useEffect(() => {
     setSelectedDataset("");
     setCopiedDataset("");
-    setQueuedForReview(false);
   }, [runId]);
   // In-flight approval decision — gates BOTH buttons so a double-click (or an
   // Approve-then-Reject) can't race two contradictory decisions on the gate.
@@ -432,11 +449,11 @@ export function RunDetailView({ runId }: { runId: string }) {
   };
 
   const queueForReview = async () => {
-    if (queueingReview || queuedForReview) return;
+    if (queueingReview || reviewStatus) return;
     setQueueingReview(true);
     try {
       const result = await api.enqueueAnnotation({ run_id: run.id });
-      setQueuedForReview(true);
+      if ("task" in result) queryClient.setQueryData(queryKeys.runReviewTask(run.id), result.task);
       void queryClient.invalidateQueries({ queryKey: ["annotation-queue"] });
       toast.success("created" in result && result.created ? "Run queued for review" : "Run already in review queue");
     } catch (error) {
@@ -636,11 +653,11 @@ export function RunDetailView({ runId }: { runId: string }) {
             <Button
               variant="outline"
               size="sm"
-              disabled={queueingReview || queuedForReview}
+              disabled={queueingReview || reviewTaskQuery.isLoading || reviewStatus !== null}
               onClick={() => void queueForReview()}
             >
               <ClipboardList className="h-4 w-4" />
-              {queuedForReview ? "Queued for review" : "Queue for review"}
+              {reviewStatus ? REVIEW_STATUS_LABELS[reviewStatus] : "Queue for review"}
             </Button>
           </span>
         </div>

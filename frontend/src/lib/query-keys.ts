@@ -50,6 +50,8 @@ export const queryKeys = {
     ["guardrail-violations", filtersHash] as const,
   trustDashboard: (filtersHash: string) => ["trust-dashboard", filtersHash] as const,
   annotationQueue: (filtersHash: string) => ["annotation-queue", filtersHash] as const,
+  /** The current user's review task for one run; under the queue prefix so queue invalidations refresh it. */
+  runReviewTask: (runId: string) => ["annotation-queue", "run", runId] as const,
   knowledgeBases: ["knowledge-bases"] as const,
   knowledgeDocuments: (id: string) => ["knowledge-documents", id] as const,
   playgroundRuns: ["playground-runs"] as const,
