@@ -58,6 +58,11 @@ export function AlertsCard() {
     isError: rulesError,
     refetch: refetchRules,
   } = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
+  const { data: workflows = [] } = useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: api.listWorkflows,
+    enabled: rules.some((rule) => rule.workflow_id !== null),
+  });
   const ALERT_PAGE = 50;
   const eventsQuery = useInfiniteQuery({
     queryKey: [...queryKeys.alertEvents, "paged"],
@@ -306,6 +311,13 @@ export function AlertsCard() {
               ? ` / ${rule.baseline_window_minutes}m`
               : "";
             const condition = `${rule.metric} ${operator} ${threshold} · ${rule.window_minutes}m${baseline}`;
+            const workflowId = rule.workflow_id;
+            const workflowName = workflows.find((workflow) => workflow.id === workflowId)?.name.trim();
+            const hasSharedName = workflowName && workflows.some(
+              (workflow) => workflow.id !== workflowId && workflow.name.trim() === workflowName
+            );
+            const scope = hasSharedName ? `${workflowName} (${workflowId})` : workflowName || workflowId;
+            const controlName = scope ? `${condition} · workflow ${scope}` : condition;
 
             return (
               <div
@@ -334,7 +346,7 @@ export function AlertsCard() {
                     size="sm"
                     checked={rule.enabled}
                     disabled={togglingId === rule.id}
-                    aria-label={condition}
+                    aria-label={controlName}
                     onCheckedChange={async (next) => {
                       setTogglingId(rule.id);
                       try {
@@ -350,7 +362,7 @@ export function AlertsCard() {
                     }}
                   />
                   <RowDeleteButton
-                    aria-label={`Delete rule ${condition}`}
+                    aria-label={`Delete rule ${controlName}`}
                     disabled={deletingId === rule.id}
                     onClick={async () => {
                       setDeletingId(rule.id);
