@@ -55,6 +55,7 @@ export function VersionHistory({
       void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
       toast.success(`v${versionNumber} published — the invoke API now serves it`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Publish failed");
