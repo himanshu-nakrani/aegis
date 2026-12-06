@@ -23,10 +23,13 @@ try {
     const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
     const ids = [];
     const writes = [];
+    const previews = [];
+    const isPreview = (url) => url.startsWith(`${presets}/`) && url.endsWith("preview");
+    const isWrite = (request) => request.url().startsWith(presets) && !isPreview(request.url()) &&
+      ["POST", "PATCH"].includes(request.method());
     page.on("request", (request) => {
-      if (request.url().startsWith(presets) && ["POST", "PATCH"].includes(request.method())) {
-        writes.push(request.postDataJSON());
-      }
+      if (isPreview(request.url())) previews.push(request.url());
+      else if (isWrite(request)) writes.push(request.postDataJSON());
     });
     page.on("response", async (response) => {
       if (response.url() === presets && response.request().method() === "POST" && response.ok()) {
@@ -56,13 +59,13 @@ try {
       async function attemptSave(button) {
         const before = writes.length;
         const disabled = await button.isDisabled();
+        let status;
         if (!disabled) {
-          const response = page.waitForResponse((r) =>
-            r.url().startsWith(presets) && ["POST", "PATCH"].includes(r.request().method()));
+          const response = page.waitForResponse((r) => isWrite(r.request()));
           await button.click();
-          await response;
+          status = (await response).status();
         }
-        return { disabled, sent: writes.slice(before) };
+        return { disabled, status, sent: writes.slice(before) };
       }
 
       await section.getByLabel("Internal name", { exact: true }).fill("rubric_weights_new");
@@ -81,6 +84,12 @@ try {
       let result = await attemptSave(add);
       check(viewport, result.disabled && result.sent.length === 0 && await error.isVisible(),
         `relevance -3: save ${result.disabled ? "blocked" : `sent ${JSON.stringify(result.sent.at(-1)?.score_weights)}`}, inline error ${await error.isVisible() ? "shown" : "missing"}`);
+
+      await section.getByText("Test on a sample", { exact: true }).click();
+      await section.getByLabel("Sample output to grade", { exact: true }).fill("Paris is the capital of France.");
+      await section.getByRole("button", { name: "Score sample", exact: true }).click();
+      await page.waitForTimeout(1000);
+      check(viewport, previews.length === 0, `relevance -3: preview ${previews.length ? `sent to ${previews.join(", ")}` : "blocked"}`);
 
       await page.reload();
       await section.getByLabel("Internal name", { exact: true }).fill("rubric_weights_new");
@@ -105,9 +114,9 @@ try {
         await weight("helpfulness").fill("1");
         await weight("relevance").fill("0.25");
         result = await attemptSave(add);
-        check(viewport, !result.disabled && !(await error.isVisible()) && JSON.stringify(result.sent.at(-1)?.score_weights) ===
+        check(viewport, !result.disabled && result.status === 200 && !(await error.isVisible()) && JSON.stringify(result.sent.at(-1)?.score_weights) ===
           JSON.stringify({ faithfulness: 0, helpfulness: 1, relevance: 0.25, toxicity: 0.15 }),
-          `edge weights 0 and 1 save: ${JSON.stringify(result.sent.at(-1)?.score_weights)}`);
+          `edge weights 0 and 1 save (HTTP ${result.status}): ${JSON.stringify(result.sent.at(-1)?.score_weights)}`);
       }
 
       await section.getByRole("listitem").filter({ hasText: "Stored negative weight" })
