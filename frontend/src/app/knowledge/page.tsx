@@ -324,8 +324,11 @@ export default function KnowledgePage() {
   const topKValid = validInteger(settings.top_k, 1, 20);
   const rrfKValid = validInteger(settings.rrf_k, 1, 200);
   const rerankCandidatesValid = validInteger(settings.rerank_candidates, 1, 50);
-  const isValid = !!name.trim() && chunkSizeValid && overlapValid && topKValid &&
+  const numericSettingsValid = chunkSizeValid && overlapValid && topKValid &&
     rrfKValid && rerankCandidatesValid;
+  const isValid = !!name.trim() && numericSettingsValid;
+  const querySettingsValid = numericSettingsValid && (settings.min_score === null ||
+    (Number.isFinite(settings.min_score) && settings.min_score >= 0));
 
   const documentsQuery = useQuery({
     queryKey: queryKeys.knowledgeDocuments(selectedId ?? ""),
@@ -749,7 +752,8 @@ export default function KnowledgePage() {
                           }
                         />
                       </div>
-                      {(settings.retrieval_method === "hybrid" || !rrfKValid) && (
+                      {(settings.retrieval_method === "hybrid" || !rrfKValid ||
+                        draft.settings?.rrf_k !== undefined) && (
                         <NumberSettingInput
                           id="kb-rrf"
                           label="RRF k"
@@ -794,7 +798,8 @@ export default function KnowledgePage() {
                           </SelectContent>
                         </Select>
                       </div>
-                      {(settings.reranker === "llm" || !rerankCandidatesValid) && (
+                      {(settings.reranker === "llm" || !rerankCandidatesValid ||
+                        draft.settings?.rerank_candidates !== undefined) && (
                         <NumberSettingInput
                           id="kb-candidates"
                           label="Rerank candidates"
@@ -947,11 +952,19 @@ export default function KnowledgePage() {
                   type="button"
                   size="sm"
                   className="w-full sm:w-fit"
-                  disabled={!queryText.trim() || queryMutation.isPending}
-                  onClick={() => queryMutation.mutate(selected.id)}
+                  disabled={!queryText.trim() || !querySettingsValid || queryMutation.isPending}
+                  onClick={() => {
+                    if (!queryText.trim() || !querySettingsValid || queryMutation.isPending) return;
+                    queryMutation.mutate(selected.id);
+                  }}
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
                 </Button>
+                {!querySettingsValid && (
+                  <p className="text-xs text-destructive">
+                    Correct the number fields in Library settings before searching.
+                  </p>
+                )}
                 {queryResult && (
                   <div className="space-y-3 border-t border-border pt-4">
                     <details className="group rounded-md border border-border bg-surface-input p-3">
