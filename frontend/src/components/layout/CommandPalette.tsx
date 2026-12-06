@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { WorkflowListItem } from "@/types/workflow";
+import type { WorkflowListItem, WorkflowTemplate } from "@/types/workflow";
 import {
   ArrowLeft,
   Download,
@@ -46,6 +46,7 @@ const MAX_RECENTS = 5;
 const OPEN_EVENT = "aegis:open-command-palette";
 const MAX_WORKFLOW_RESULTS = 30;
 const NO_WORKFLOWS: WorkflowListItem[] = [];
+const NO_TEMPLATES: WorkflowTemplate[] = [];
 const MAX_CANVAS_NODES = 30;
 
 /* ---------------------------------------------------------------------------
@@ -174,13 +175,18 @@ export function CommandPalette() {
     staleTime: 30_000,
   });
   const workflows = workflowsQuery.data ?? NO_WORKFLOWS;
+  const workflowsLoadFailed =
+    workflowsQuery.isError || (workflowsQuery.isPending && workflowsQuery.isFetched);
 
-  const { data: templates = [] } = useQuery({
+  const templatesQuery = useQuery({
     queryKey: queryKeys.templates,
     queryFn: api.listTemplates,
     enabled: open && mode === "root" && hasQuery,
     staleTime: 30_000,
   });
+  const templates = templatesQuery.data ?? NO_TEMPLATES;
+  const templatesLoadFailed =
+    templatesQuery.isError || (templatesQuery.isPending && templatesQuery.isFetched);
 
   useEffect(() => {
     try {
@@ -460,6 +466,9 @@ export function CommandPalette() {
       ? { kicker: "Add node", sub: "Pick a node type to drop onto the canvas." }
       : { kicker: "Command", sub: "Jump across the workbench or start a new workflow." };
 
+  const showEmpty =
+    mode !== "root" || !hasQuery || (!workflowsLoadFailed && !templatesLoadFailed);
+
   return (
     <CommandDialog open={open} onOpenChange={setOpen} title="Aegis command center">
       <Command>
@@ -496,7 +505,7 @@ export function CommandPalette() {
           }}
         />
         <CommandList className="max-h-[420px]">
-          <CommandEmpty>No matches. Try a different search.</CommandEmpty>
+          {showEmpty && <CommandEmpty>No matches. Try a different search.</CommandEmpty>}
 
           {mode === "add-node" ? (
             nodeGroups.map((group) => (
@@ -607,12 +616,12 @@ export function CommandPalette() {
                 </CommandGroup>
               ))}
 
-              {hasQuery && workflowsQuery.isError && (
+              {hasQuery && workflowsLoadFailed && (
                 <div className="py-1.5">
                   <InlineQueryError
                     message="Workflows could not be loaded."
-                    detail={workflowsQuery.error.message}
-                    onRetry={() => void workflowsQuery.refetch()}
+                    detail={workflowsQuery.error?.message}
+                    onRetry={() => void workflowsQuery.refetch({ cancelRefetch: false })}
                   />
                 </div>
               )}
@@ -638,6 +647,16 @@ export function CommandPalette() {
                     );
                   })}
                 </CommandGroup>
+              )}
+
+              {hasQuery && templatesLoadFailed && (
+                <div className="py-1.5">
+                  <InlineQueryError
+                    message="Templates could not be loaded."
+                    detail={templatesQuery.error?.message}
+                    onRetry={() => void templatesQuery.refetch({ cancelRefetch: false })}
+                  />
+                </div>
               )}
 
               {hasQuery && templates.length > 0 && (
