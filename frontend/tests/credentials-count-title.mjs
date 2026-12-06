@@ -7,7 +7,6 @@ import { chromium } from "playwright-core";
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const evidence = process.env.EVIDENCE_DIR;
-const credentialName = "Notifications";
 const failures = [];
 
 async function request(path = "", options) {
@@ -18,6 +17,11 @@ async function request(path = "", options) {
 
 const credentials = await (await request()).json();
 assert(credentials.every(({ type }) => type === "mcp"), "Use an API with no saved provider or integration credentials");
+const existingNames = new Set(credentials.map(({ name }) => name));
+let credentialName = "Notifications";
+for (let suffix = 2; existingNames.has(credentialName); suffix++) {
+  credentialName = `Notifications ${suffix}`;
+}
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
 let credential;
