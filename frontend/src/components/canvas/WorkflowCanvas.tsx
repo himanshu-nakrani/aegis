@@ -3368,7 +3368,7 @@ function WorkflowCanvasInner({
               size={1.25}
               color="var(--canvas-grid)"
             />
-            {!isRunLens && (
+            {!isRunLens && isDesktop && (
               <MiniMap
                 nodeColor={minimapNodeColor}
                 nodeStrokeWidth={0}
