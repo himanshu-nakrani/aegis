@@ -122,6 +122,7 @@ export default function PromptsPage() {
     ? detail.versions.find((version) => version.version === detail.current_version)
     : undefined;
   const editorTemplate = versionDraft?.template ?? currentVersion?.template ?? "";
+  const isEditorTemplateBlank = editorTemplate.trim() === "";
   const olderVersions = detail
     ? detail.versions.filter((version) => version.version !== detail.current_version)
     : [];
@@ -363,10 +364,17 @@ export default function PromptsPage() {
                   <Textarea
                     id="new-prompt-version"
                     rows={14}
-                    className="font-mono text-sm leading-6"
+                    className="font-mono text-sm leading-6 aria-[invalid=true]:border-destructive"
                     value={editorTemplate}
                     onChange={(e) => setVersionDraft({ template: e.target.value })}
+                    aria-invalid={isEditorTemplateBlank || undefined}
+                    aria-describedby={isEditorTemplateBlank ? "new-prompt-version-error" : undefined}
                   />
+                  {isEditorTemplateBlank && (
+                    <p id="new-prompt-version-error" role="alert" className="text-xs text-destructive">
+                      Enter a template before publishing.
+                    </p>
+                  )}
                 </div>
                 {currentVersion &&
                   (currentVersion.variables.length > 0 || currentVersion.notes) && (
@@ -384,14 +392,15 @@ export default function PromptsPage() {
                   </p>
                   <Button
                     className="w-full sm:w-auto"
-                    onClick={() =>
+                    onClick={() => {
+                      if (isEditorTemplateBlank) return;
                       versionMutation.mutate({
                         promptId: detail.id,
                         template: editorTemplate,
                         draft: versionDraft,
-                      })
-                    }
-                    disabled={versionMutation.isPending}
+                      });
+                    }}
+                    disabled={isEditorTemplateBlank || versionMutation.isPending}
                   >
                     Publish version {detail.versions.length + 1}
                   </Button>
