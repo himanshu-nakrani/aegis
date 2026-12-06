@@ -204,6 +204,7 @@ if (evidence) await mkdir(evidence, { recursive: true });
 const results = [];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
 const createdWorkflows = [];
+let runError;
 try {
   const passWarnWf = await (
     await request("/api/workflows", "POST", { name: `Badge tint pass-warn ${suffix}`, graph_json: passWarnGraph })
@@ -235,11 +236,16 @@ try {
       results.push(...(await verifyRun(browser, build, origin, viewport, blockRun.id, blockChecks, "block")));
     }
   }
+} catch (error) {
+  runError = error;
+  throw error;
 } finally {
   try {
-    for (const id of createdWorkflows) {
-      await fetch(`${api}/api/workflows/${id}`, { method: "DELETE" });
-    }
+    const cleanup = await Promise.allSettled(
+      createdWorkflows.map((id) => request(`/api/workflows/${id}`, "DELETE"))
+    );
+    const failed = cleanup.find((entry) => entry.status === "rejected");
+    if (failed && !runError) throw failed.reason;
   } finally {
     await browser.close();
   }
