@@ -467,7 +467,12 @@ export function CommandPalette() {
       : { kicker: "Command", sub: "Jump across the workbench or start a new workflow." };
 
   const showEmpty =
-    mode !== "root" || !hasQuery || (!workflowsLoadFailed && !templatesLoadFailed);
+    mode !== "root" ||
+    !hasQuery ||
+    (!workflowsLoadFailed &&
+      !templatesLoadFailed &&
+      !workflowsQuery.isPending &&
+      !templatesQuery.isPending);
 
   return (
     <CommandDialog open={open} onOpenChange={setOpen} title="Aegis command center">

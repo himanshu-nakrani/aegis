@@ -58,15 +58,23 @@ try {
     });
     page.setDefaultTimeout(15_000);
     try {
-      await page.route(templatesUrl, (route) =>
-        route.request().method() === "GET"
-          ? route.fulfill({
-              status: 503,
-              headers: { "Access-Control-Allow-Origin": new URL(frontend).origin },
-              json: { detail: "Templates temporarily unavailable" },
-            })
-          : route.continue(),
-      );
+      let releaseFirstAttempt;
+      const firstAttemptGate = new Promise((resolve) => {
+        releaseFirstAttempt = resolve;
+      });
+      let requestCount = 0;
+      await page.route(templatesUrl, async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        if (++requestCount === 1) await firstAttemptGate;
+        await route.fulfill({
+          status: 503,
+          headers: { "Access-Control-Allow-Origin": new URL(frontend).origin },
+          json: { detail: "Templates temporarily unavailable" },
+        });
+      });
 
       await page.goto(frontend);
       await page.getByRole("link", { name: new RegExp(workflow.name) }).first().waitFor();
@@ -76,26 +84,44 @@ try {
       const input = palette.getByPlaceholder("Search navigation, workflows, templates…");
       await input.waitFor();
 
-      let failedAttempts = 0;
-      await Promise.all([
-        page.waitForResponse(
-          (response) =>
-            response.url() === templatesUrl &&
-            response.status() === 503 &&
-            ++failedAttempts === 3,
-        ),
-        input.fill("Research Agent"),
-      ]);
-
-      // Let TanStack Query settle the failed state after the final 503.
-      await page.evaluate(() => new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ));
-
       const errorText = palette.getByText("Templates could not be loaded.", { exact: true });
       const retry = palette.getByRole("button", { name: "Retry", exact: true });
       const emptyText = palette.getByText("No matches. Try a different search.", { exact: true });
       const templateOption = palette.getByRole("option", { name: /Use template: Research Agent/ });
+
+      let failedAttempts = 0;
+      const allFailed = page.waitForResponse(
+        (response) =>
+          response.url() === templatesUrl &&
+          response.status() === 503 &&
+          ++failedAttempts === 3,
+      );
+
+      let pendingNoMatches = false;
+      try {
+        await Promise.all([
+          page.waitForRequest((req) => req.url() === templatesUrl && req.method() === "GET"),
+          input.fill("Research Agent"),
+        ]);
+        await page.evaluate(() => new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ));
+        pendingNoMatches = await emptyText.isVisible();
+      } finally {
+        releaseFirstAttempt();
+      }
+
+      await allFailed;
+
+      let settledError = true;
+      try {
+        await Promise.all([
+          errorText.waitFor({ state: "visible", timeout: 3_000 }),
+          retry.waitFor({ state: "visible", timeout: 3_000 }),
+        ]);
+      } catch {
+        settledError = false;
+      }
 
       if (evidence) {
         await page.screenshot({
@@ -107,8 +133,8 @@ try {
       const hasError = await errorText.isVisible();
       const hasRetry = await retry.isVisible();
       const hasEmpty = await emptyText.isVisible();
-      if (!hasError || !hasRetry || hasEmpty) {
-        const result = `${viewport.width}px FAIL — after ${failedAttempts} HTTP 503s: error=${hasError}, retry=${hasRetry}, noMatches=${hasEmpty}`;
+      if (!settledError || !hasError || !hasRetry || hasEmpty || pendingNoMatches) {
+        const result = `${viewport.width}px FAIL — after ${failedAttempts} HTTP 503s: pendingNoMatches=${pendingNoMatches}, error=${hasError}, retry=${hasRetry}, noMatches=${hasEmpty}`;
         console.log(result);
         failures.push(result);
         continue;
