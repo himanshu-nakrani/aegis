@@ -20,9 +20,10 @@ import { queryKeys } from "@/lib/query-keys";
 interface WorkflowQualityPanelProps {
   workflowId: string;
   currentVersionId?: string;
+  active: boolean;
 }
 
-export function WorkflowQualityPanel({ workflowId, currentVersionId }: WorkflowQualityPanelProps) {
+export function WorkflowQualityPanel({ workflowId, currentVersionId, active }: WorkflowQualityPanelProps) {
   const {
     data: quality,
     isLoading: loading,
@@ -31,6 +32,9 @@ export function WorkflowQualityPanel({ workflowId, currentVersionId }: WorkflowQ
   } = useQuery({
     queryKey: queryKeys.workflowQuality(workflowId),
     queryFn: () => api.getWorkflowQuality(workflowId),
+    enabled: active,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
 
   if (loading) {

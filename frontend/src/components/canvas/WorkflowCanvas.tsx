@@ -282,6 +282,12 @@ function WorkflowCanvasInner({
   // active streaming only; this predicate protects the underlying graph for
   // the complete lifetime of a non-terminal run.
   const isRunLocked = isRunning || (!!run && !isTerminalRunStatus(run.status));
+  const terminalRunId = run && isTerminalRunStatus(run.status) ? run.id : null;
+  useEffect(() => {
+    if (!terminalRunId) return;
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workflowEvalHistory(workflowId), exact: true });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workflowQuality(workflowId), exact: true });
+  }, [queryClient, terminalRunId, workflowId]);
   const isCanvasReadOnly = isRunLens || isRunLocked;
   const [deleteConfirm, setDeleteConfirm] = useState<{ nodeIds: string[]; edgeIds: string[] } | null>(
     null

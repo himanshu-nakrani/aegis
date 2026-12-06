@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Activity, ArrowRight, GitCompare } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
+import { LoadingState } from "@/components/ui/loading-state";
 
 import { formatRelativeTime } from "@/lib/format-date";
 import { EvalScoresChart } from "@/components/results/EvalScoresChart";
@@ -20,20 +22,30 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 import type { EvalHistoryEntry } from "@/types/workflow";
+
+const emptyHistory: EvalHistoryEntry[] = [];
 
 interface RunComparisonProps {
   workflowId: string;
   embedded?: boolean;
+  active?: boolean;
 }
 
-export function RunComparison({ workflowId, embedded = false }: RunComparisonProps) {
+export function RunComparison({ workflowId, embedded = false, active = true }: RunComparisonProps) {
   const runAId = useId();
   const runBId = useId();
-  const [history, setHistory] = useState<EvalHistoryEntry[]>([]);
   const [runA, setRunA] = useState("");
   const [runB, setRunB] = useState("");
-  const [historyError, setHistoryError] = useState<string | null>(null);
+  const historyQuery = useQuery({
+    queryKey: queryKeys.workflowEvalHistory(workflowId),
+    queryFn: () => api.getEvalHistory(workflowId),
+    enabled: active,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+  const history = historyQuery.data ?? emptyHistory;
   const compareMutation = useMutation({
     mutationFn: ({ workflowId, runA, runB }: { workflowId: string; runA: string; runB: string }) =>
       api.compareRuns(workflowId, runA, runB),
@@ -46,16 +58,6 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
     ? compareMutation.error.message
     : null;
   const loading = matchesSelection && compareMutation.isPending;
-
-  useEffect(() => {
-    api
-      .getEvalHistory(workflowId)
-      .then(setHistory)
-      .catch((err) => {
-        setHistoryError(err instanceof Error ? err.message : "Failed to load eval history");
-        setHistory([]);
-      });
-  }, [workflowId]);
 
   useEffect(() => {
     if (history.length >= 2 && !runA && !runB) {
@@ -82,15 +84,16 @@ export function RunComparison({ workflowId, embedded = false }: RunComparisonPro
     compareMutation.mutate({ workflowId, runA, runB });
   };
 
-  if (historyError && history.length < 2) {
+  if (historyQuery.isPending && !historyQuery.isFetched) {
+    return <LoadingState variant="inline" label="Loading eval history…" />;
+  }
+
+  if (history.length < 2 && (historyQuery.isError || historyQuery.isPending)) {
     return (
-      <EmptyState
-        compact
-        variant="error"
-        icon={GitCompare}
-        title="Couldn't load eval history"
-        description={historyError}
-        className={embedded ? "py-6" : undefined}
+      <InlineQueryError
+        message="Couldn't load eval history"
+        detail={historyQuery.error?.message}
+        onRetry={() => void historyQuery.refetch({ cancelRefetch: false })}
       />
     );
   }
