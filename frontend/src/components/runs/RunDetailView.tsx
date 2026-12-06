@@ -159,7 +159,7 @@ export function RunDetailView({ runId }: { runId: string }) {
   const [queueingReview, setQueueingReview] = useState(false);
   // Enqueue is deduped per run whatever the task status, so any existing task
   // means the run has already been sent to review.
-  const reviewTaskQuery = useQuery({
+  const reviewTaskQuery = useQuery<AnnotationTask | null>({
     queryKey: queryKeys.runReviewTask(runId),
     queryFn: async ({ signal }) =>
       (await api.listAnnotationQueue({ run_id: runId, limit: 1 }, { signal })).items[0] ?? null,
@@ -167,8 +167,9 @@ export function RunDetailView({ runId }: { runId: string }) {
     staleTime: 0,
   });
   const reviewStatus = reviewTaskQuery.data?.status;
-  const canQueueForReview = !queueingReview && reviewTaskQuery.data === null;
-  const reviewStatusLoadFailed = reviewTaskQuery.data === undefined &&
+  const canQueueForReview = !queueingReview && reviewTaskQuery.data === null &&
+    reviewTaskQuery.isSuccess && !reviewTaskQuery.isFetching;
+  const reviewStatusLoadFailed = reviewTaskQuery.data == null &&
     (reviewTaskQuery.isError || (reviewTaskQuery.isPending && reviewTaskQuery.isFetched));
   useEffect(() => {
     setSelectedDataset("");

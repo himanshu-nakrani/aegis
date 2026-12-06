@@ -56,7 +56,7 @@ try {
     workflows.push(workflow.id);
     const run = await completedRun(workflow.id);
     const lookupPath = `/api/annotation/queue?run_id=${run.id}&limit=1`;
-    const lookupUrl = api + lookupPath;
+    let lookupUrl = api + lookupPath;
     const page = await browser.newPage({
       viewport: { width, height: width === 390 ? 844 : 900 },
       hasTouch: width === 390,
@@ -81,7 +81,7 @@ try {
       });
       let fault = false;
       let retryGate;
-      await page.route(lookupUrl, async (route) => {
+      const interceptLookup = async (route) => {
         if (route.request().method() === "GET") {
           if (fault) {
             return route.fulfill({
@@ -93,7 +93,35 @@ try {
           if (retryGate) await retryGate;
         }
         await route.continue();
-      });
+      };
+      const report = (passed, result) => {
+        if (!passed) failures.push(result);
+        console.log(`${passed ? "PASS" : "FAIL"} ${width}px ${result}`);
+      };
+      const recoverWithRetry = async (postsBeforeRetry) => {
+        fault = false;
+        let releaseRetry;
+        retryGate = new Promise((resolve) => { releaseRetry = resolve; });
+        const recovered = waitForLookup(200);
+        try {
+          await Promise.all([
+            page.waitForRequest((req) => req.method() === "GET" && req.url() === lookupUrl),
+            retry.click(),
+          ]);
+          await render();
+          assert(await retry.isVisible(), "Retry must remain visible while the lookup is in flight");
+          assert(await queue.isDisabled(), "Enqueue must remain disabled while the lookup is in flight");
+        } finally {
+          releaseRetry();
+          retryGate = undefined;
+        }
+        await recovered;
+        await queued.waitFor();
+        assert(await queued.isDisabled());
+        assert.equal(await error.count(), 0);
+        assert.equal(enqueuePosts, postsBeforeRetry, "Retry must not enqueue");
+      };
+      await page.route(lookupUrl, interceptLookup);
 
       const [empty] = await Promise.all([waitForLookup(200), page.goto(`${frontend}/runs/${run.id}`)]);
       assert.deepEqual((await empty.json()).items, []);
@@ -128,32 +156,11 @@ try {
       await queue.evaluate((button) => button.click());
       await render();
       const faultPosts = enqueuePosts - postsBeforeFaultClick;
-      const faultResult = `${width}px three lookup 503s, real task pending: Queue for review ${disabled ? "disabled" : "enabled"}, Retry ${retryVisible ? "visible" : "missing"}, ${faultPosts} enqueue POST(s)`;
-      const faultPassed = disabled && retryVisible && faultPosts === 0;
-      if (!faultPassed) failures.push(faultResult);
-      console.log(`${faultPassed ? "PASS" : "FAIL"} ${faultResult}`);
-
+      report(disabled && retryVisible && faultPosts === 0,
+        `three lookup 503s, real task pending: Queue for review ${disabled ? "disabled" : "enabled"}, Retry ${retryVisible ? "visible" : "missing"}, ${faultPosts} enqueue POST(s)`);
       fault = false;
       if (retryVisible) {
-        let releaseRetry;
-        retryGate = new Promise((resolve) => { releaseRetry = resolve; });
-        const recovered = waitForLookup(200);
-        try {
-          await Promise.all([
-            page.waitForRequest((req) => req.method() === "GET" && req.url() === lookupUrl),
-            retry.click(),
-          ]);
-          await render();
-          assert(await retry.isVisible(), "Retry must remain visible while the lookup is in flight");
-          assert(await queue.isDisabled(), "Enqueue must remain disabled while the lookup is in flight");
-        } finally {
-          releaseRetry();
-        }
-        await recovered;
-        await queued.waitFor();
-        assert(await queued.isDisabled());
-        assert.equal(await error.count(), 0);
-        assert.equal(enqueuePosts, postsBeforeFaultClick, "Retry must not enqueue");
+        await recoverWithRetry(postsBeforeFaultClick);
         console.log(`PASS ${width}px Retry stayed visible in flight, then restored disabled Queued for review without reload or POST`);
       }
 
@@ -163,6 +170,39 @@ try {
       assert.equal(await error.count(), 0);
       console.log(`PASS ${width}px healthy reload shows disabled Queued for review`);
       if (shots) await page.screenshot({ path: `${shots}/review-status-lookup-control-${width}.png`, animations: "disabled" });
+
+      const downvoted = await completedRun(workflow.id);
+      await page.unroute(lookupUrl, interceptLookup);
+      const downvotedLookupPath = `/api/annotation/queue?run_id=${downvoted.id}&limit=1`;
+      lookupUrl = api + downvotedLookupPath;
+      await page.route(lookupUrl, interceptLookup);
+      const [initial] = await Promise.all([waitForLookup(200), page.goto(`${frontend}/runs/${downvoted.id}`)]);
+      assert.deepEqual((await initial.json()).items, []);
+      await queue.click({ trial: true });
+
+      fault = true;
+      const failuresExhausted = waitForLookup(503, 3);
+      const feedback = page.waitForResponse((response) =>
+        response.url() === `${api}/api/feedback` && response.request().method() === "POST" && response.ok(),
+      );
+      const [vote] = await Promise.all([
+        feedback, waitForLookup(503), page.getByRole("button", { name: "Bad result", exact: true }).click(),
+      ]);
+      assert((await vote.json()).annotation, "Thumbs-down must auto-enqueue the run");
+      await render();
+      const disabledWhileFetching = await queue.isDisabled();
+      await failuresExhausted;
+      await render();
+      const { items: autoEnqueued } = await request(downvotedLookupPath);
+      assert.equal(autoEnqueued[0]?.status, "pending");
+      const disabledAfterFailure = await queue.isDisabled();
+      const emptyCacheRetry = await retry.isVisible();
+      report(disabledWhileFetching && disabledAfterFailure && emptyCacheRetry,
+        `cached empty, then thumbs-down auto-enqueued: Queue for review ${disabledWhileFetching ? "disabled" : "enabled"} during refresh and ${disabledAfterFailure ? "disabled" : "enabled"} after three 503s, Retry ${emptyCacheRetry ? "visible" : "missing"}`);
+      if (emptyCacheRetry) {
+        await recoverWithRetry(enqueuePosts);
+        console.log(`PASS ${width}px Retry after cached-empty failure restored Queued for review`);
+      }
     } finally {
       await page.close();
     }
