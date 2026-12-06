@@ -186,27 +186,31 @@ export function CredentialsPanel() {
   return (
     <div className="space-y-6">
       <SectionCard
-        title="Saved credentials"
+        title={
+          <>
+            Saved credentials
+            {!isLoading && (
+              <span className="font-normal text-muted tabular-nums">
+                {` · ${providerAndIntegrationCredentials.length}`}
+              </span>
+            )}
+          </>
+        }
         description="Credentials for integration and provider steps."
         flush
         actions={
-          <>
-            <span className="font-mono text-2xs text-muted tabular-nums">
-              {providerAndIntegrationCredentials.length}
-            </span>
-            <Button
-              ref={addCredentialButtonRef}
-              type="button"
-              size="sm"
-              aria-expanded={credentialFormOpen}
-              aria-controls={fieldId("create-credential")}
-              onClick={() => setCredentialFormOpen((open) => !open)}
-              className="gap-1.5"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-              {credentialFormOpen ? "Cancel" : "Add credential"}
-            </Button>
-          </>
+          <Button
+            ref={addCredentialButtonRef}
+            type="button"
+            size="sm"
+            aria-expanded={credentialFormOpen}
+            aria-controls={fieldId("create-credential")}
+            onClick={() => setCredentialFormOpen((open) => !open)}
+            className="gap-1.5"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            {credentialFormOpen ? "Cancel" : "Add credential"}
+          </Button>
         }
       >
         {isLoading ? (
