@@ -83,11 +83,16 @@ export default function PromptsPage() {
   });
 
   const rollbackMutation = useMutation({
-    mutationFn: (version: number) =>
-      api.rollbackPromptVersion(selectedId!, version),
-    onSuccess: () => {
+    mutationFn: ({ promptId, version }: {
+      promptId: string;
+      version: number;
+      draft: VersionDraft | null;
+    }) => api.rollbackPromptVersion(promptId, version),
+    onSuccess: (updated, { promptId, draft }) => {
       toast.success("Rolled back");
-      invalidate();
+      queryClient.setQueryData(queryKeys.prompt(promptId), updated);
+      setVersionDraft((current) => (current === draft ? null : current));
+      invalidate(promptId);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -411,7 +416,13 @@ export default function PromptsPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => rollbackMutation.mutate(version.version)}
+                            onClick={() =>
+                              rollbackMutation.mutate({
+                                promptId: detail.id,
+                                version: version.version,
+                                draft: versionDraft,
+                              })
+                            }
                             disabled={rollbackMutation.isPending}
                           >
                             Restore this version
