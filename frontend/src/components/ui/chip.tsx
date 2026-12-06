@@ -9,9 +9,9 @@ export type ChipTone = "outline" | "success" | "warning" | "destructive" | "acce
 
 const CHIP_TONES: Record<ChipTone, string> = {
   outline: "border-border bg-surface-input text-muted",
-  success: "border-success/25 bg-success/12 text-success",
-  warning: "border-warning/25 bg-warning/12 text-warning",
-  destructive: "border-destructive/25 bg-destructive/12 text-destructive",
+  success: "border-success/25 bg-success/[0.12] text-success",
+  warning: "border-warning/25 bg-warning/[0.12] text-warning",
+  destructive: "border-destructive/25 bg-destructive/[0.12] text-destructive",
   accent: "border-accent/25 bg-accent-muted text-accent",
 };
 
