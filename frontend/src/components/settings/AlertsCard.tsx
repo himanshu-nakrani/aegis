@@ -226,7 +226,7 @@ export function AlertsCard() {
             )}
           </div>
         </div>
-        <details className="rounded-md border border-border bg-surface-input px-3 py-2">
+        <details className="peer rounded-md border border-border bg-surface-input px-3 py-2">
           <summary className="focus-ring cursor-pointer text-xs font-medium text-foreground">
             Advanced options
           </summary>
@@ -290,6 +290,11 @@ export function AlertsCard() {
         </div>
           </div>
         </details>
+        {baselineIsInvalid && (
+          <p role="alert" className="text-xs text-destructive peer-open:hidden">
+            Check the baseline window in Advanced options.
+          </p>
+        )}
         <div className="flex justify-end">
           <Button
             type="submit"

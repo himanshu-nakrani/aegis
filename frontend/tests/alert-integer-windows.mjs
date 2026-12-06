@@ -39,6 +39,10 @@ try {
       const baseline = section.getByLabel("Baseline window minutes", { exact: true });
       const add = section.getByRole("button", { name: "Add rule", exact: true });
       const mode = section.getByRole("combobox", { name: "Comparison mode" });
+      const advanced = section.getByText("Advanced options", { exact: true });
+      const collapsedError = section.getByRole("alert").filter({
+        hasText: "Check the baseline window in Advanced options.",
+      });
 
       async function expectFractionBlocked(field, fieldName, value, message, screenshot = false) {
         await field.fill(value);
@@ -90,11 +94,23 @@ try {
         "Enter a whole number from 5 to 1440.", true);
 
       await window.fill("10");
-      await section.getByText("Advanced options", { exact: true }).click();
+      await advanced.click();
       await mode.click();
       await page.getByRole("option", { name: "Anomaly (vs baseline ×)" }).click();
       await expectFractionBlocked(baseline, "baseline_window_minutes", "360.5",
         "Enter a whole number from 10 to 10080.");
+      if (await add.isDisabled()) {
+        assert(await collapsedError.isHidden(), "the inline error is enough when Advanced options is open");
+        await advanced.click();
+        const explained = await baseline.isHidden() && await add.isDisabled() &&
+          await collapsedError.isVisible();
+        console[explained ? "log" : "error"](
+          `${explained ? "PASS" : "FAIL"} ${width}px collapsed Advanced options: baseline error ${explained ? "visible" : "not shown while Add rule is disabled"}`,
+        );
+        if (!explained) process.exitCode = 1;
+        await advanced.click();
+        assert(await collapsedError.isHidden(), "hide the summary error when the inline error is visible again");
+      }
       await mode.click();
       await page.getByRole("option", { name: "Absolute threshold" }).click();
       assert(await add.isEnabled(), "an inactive baseline window must not block submission");
