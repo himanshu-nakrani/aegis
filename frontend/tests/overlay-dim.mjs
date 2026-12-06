@@ -15,6 +15,7 @@ const builds = [
   ["fix", process.env.FRONTEND_ORIGIN ?? "http://localhost:3000"],
 ];
 const evidence = process.env.EVIDENCE_DIR;
+const scrimAlpha = Math.round(0.72 * 255);
 const workflowName = `Intake review ${randomUUID().slice(0, 8)}`;
 const workflows = "/api/workflows";
 const graph = {
@@ -78,14 +79,14 @@ async function verify(browser, build, origin, viewport, scenario) {
 
     const overlay = page.locator(`[data-slot="${scenario.slot}"]`);
     await overlay.waitFor();
-    const { color, visible } = await overlay.evaluate((element) => {
+    const { color, alpha } = await overlay.evaluate((element) => {
       const color = getComputedStyle(element).backgroundColor;
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 1;
       const context = canvas.getContext("2d");
       context.fillStyle = color;
       context.fillRect(0, 0, 1, 1);
-      return { color, visible: context.getImageData(0, 0, 1, 1).data[3] > 0 };
+      return { color, alpha: context.getImageData(0, 0, 1, 1).data[3] };
     });
 
     if (evidence) {
@@ -96,7 +97,8 @@ async function verify(browser, build, origin, viewport, scenario) {
       });
     }
 
-    return { build, scenario: scenario.name, width: viewport.width, color, result: visible ? "PASS" : "FAIL" };
+    const matchesScrim = Math.abs(alpha - scrimAlpha) <= 1;
+    return { build, scenario: scenario.name, width: viewport.width, color, alpha, result: matchesScrim ? "PASS" : "FAIL" };
   } finally {
     await page.close();
   }
@@ -125,6 +127,11 @@ try {
 }
 
 console.table(results);
-for (const { build, scenario, width, color, result } of results) {
-  assert.equal(result, build === "main" ? "FAIL" : "PASS", `${build}: ${scenario} at ${width}px (${color})`);
+for (const { build, scenario, width, color, alpha, result } of results) {
+  const description = `${build}: ${scenario} at ${width}px (${color})`;
+  if (build === "main") {
+    assert.equal(alpha, 0, `${description} should be transparent`);
+  } else {
+    assert.equal(result, "PASS", `${description} should be approximately 72% opaque`);
+  }
 }
