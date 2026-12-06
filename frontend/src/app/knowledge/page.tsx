@@ -44,12 +44,66 @@ const EMPTY_SETTINGS: KnowledgeSettings = {
   query_rewrite: "none",
 };
 
+type NumberSetting = "chunk_size" | "chunk_overlap" | "top_k" | "rrf_k" | "rerank_candidates";
+type SettingsDraft = Partial<Omit<KnowledgeSettings, NumberSetting> & Record<NumberSetting, string>>;
+
 type LibrarySettingsDraft = {
   libraryId: string | null;
   name?: string;
   description?: string;
-  settings?: Partial<KnowledgeSettings>;
+  settings?: SettingsDraft;
 };
+
+function parseNumberSetting(value: string) {
+  const trimmed = value.trim();
+  return trimmed === "" ? NaN : Number(trimmed);
+}
+
+function validInteger(value: number, min: number, max: number) {
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
+function NumberSettingInput({
+  id,
+  label,
+  value,
+  min,
+  max,
+  valid,
+  hint,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  min: number;
+  max?: number;
+  valid: boolean;
+  hint?: string;
+  onChange: (value: string) => void;
+}) {
+  const hintId = `${id}-hint`;
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        type="number"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-invalid={!valid || undefined}
+        aria-describedby={valid ? undefined : hintId}
+      />
+      {!valid && (
+        <p id={hintId} className="text-xs text-destructive">
+          {hint ?? `Enter a whole number from ${min} to ${max}.`}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function chunkLabel(count: number): string {
   return `${count} chunk${count === 1 ? "" : "s"}`;
@@ -247,7 +301,31 @@ export default function KnowledgePage() {
   }
   const name = draft.name ?? selected?.name ?? "";
   const description = draft.description ?? selected?.description ?? "";
-  const settings = { ...EMPTY_SETTINGS, ...selected?.settings, ...draft.settings };
+  const savedSettings = { ...EMPTY_SETTINGS, ...selected?.settings };
+  const numberDraft = (field: NumberSetting) => draft.settings?.[field] ?? String(savedSettings[field]);
+  const chunkSize = numberDraft("chunk_size");
+  const overlap = numberDraft("chunk_overlap");
+  const topK = numberDraft("top_k");
+  const rrfK = numberDraft("rrf_k");
+  const rerankCandidates = numberDraft("rerank_candidates");
+  const settings: KnowledgeSettings = {
+    ...savedSettings,
+    ...draft.settings,
+    chunk_size: parseNumberSetting(chunkSize),
+    chunk_overlap: parseNumberSetting(overlap),
+    top_k: parseNumberSetting(topK),
+    rrf_k: parseNumberSetting(rrfK),
+    rerank_candidates: parseNumberSetting(rerankCandidates),
+  };
+  const chunkSizeValid = validInteger(settings.chunk_size, 200, 4000);
+  const overlapValid = validInteger(
+    settings.chunk_overlap, 0, chunkSizeValid ? settings.chunk_size - 1 : Infinity
+  );
+  const topKValid = validInteger(settings.top_k, 1, 20);
+  const rrfKValid = validInteger(settings.rrf_k, 1, 200);
+  const rerankCandidatesValid = validInteger(settings.rerank_candidates, 1, 50);
+  const isValid = !!name.trim() && chunkSizeValid && overlapValid && topKValid &&
+    rrfKValid && rerankCandidatesValid;
 
   const documentsQuery = useQuery({
     queryKey: queryKeys.knowledgeDocuments(selectedId ?? ""),
@@ -311,7 +389,7 @@ export default function KnowledgePage() {
       setDraft((current) => {
         if (current.libraryId !== saved.id) return current;
         const settings = { ...current.settings };
-        for (const field of Object.keys(settings) as (keyof KnowledgeSettings)[]) {
+        for (const field of Object.keys(settings) as (keyof SettingsDraft)[]) {
           if (settings[field] === submittedDraft.settings?.[field]) delete settings[field];
         }
         const next = { ...current, settings };
@@ -376,7 +454,7 @@ export default function KnowledgePage() {
     onError: (error) => toast.error(error.message),
   });
 
-  const patchSettings = (patch: Partial<KnowledgeSettings>) =>
+  const patchSettings = (patch: SettingsDraft) =>
     setDraft((current) => ({ ...current, settings: { ...current.settings, ...patch } }));
 
   return (
@@ -613,42 +691,41 @@ export default function KnowledgePage() {
                       </SelectContent>
                     </Select>
                   </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="kb-size">Chunk size</Label>
-                      <Input
-                        id="kb-size"
-                        type="number"
-                        min={200}
-                        max={4000}
-                        value={settings.chunk_size}
-                        onChange={(e) => patchSettings({ chunk_size: Number(e.target.value) })}
-                      />
-                    </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="kb-overlap">Overlap</Label>
-                    <Input
-                      id="kb-overlap"
-                      type="number"
-                      min={0}
-                      value={settings.chunk_overlap}
-                      onChange={(e) => patchSettings({ chunk_overlap: Number(e.target.value) })}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="kb-topk">Top results</Label>
-                    <Input
-                      id="kb-topk"
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={settings.top_k}
-                      onChange={(e) => patchSettings({ top_k: Number(e.target.value) })}
-                    />
-                  </div>
+                  <NumberSettingInput
+                    id="kb-size"
+                    label="Chunk size"
+                    min={200}
+                    max={4000}
+                    value={chunkSize}
+                    valid={chunkSizeValid}
+                    onChange={(value) => patchSettings({ chunk_size: value })}
+                  />
+                  <NumberSettingInput
+                    id="kb-overlap"
+                    label="Overlap"
+                    min={0}
+                    max={chunkSizeValid ? settings.chunk_size - 1 : undefined}
+                    value={overlap}
+                    valid={overlapValid}
+                    hint="Enter a whole number from 0 up to (but not including) the chunk size."
+                    onChange={(value) => patchSettings({ chunk_overlap: value })}
+                  />
+                  <NumberSettingInput
+                    id="kb-topk"
+                    label="Top results"
+                    min={1}
+                    max={20}
+                    value={topK}
+                    valid={topKValid}
+                    onChange={(value) => patchSettings({ top_k: value })}
+                  />
                 </div>
                 <details className="group mt-5 rounded-md border border-border bg-surface-input p-3">
                   <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
                     <span>Advanced retrieval settings</span>
+                    {(!rrfKValid || !rerankCandidatesValid) && (
+                      <span className="ml-auto text-xs font-normal text-destructive">Check values</span>
+                    )}
                     <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
                   </summary>
                   <div className="mt-3 space-y-3 border-t border-border pt-3">
@@ -672,18 +749,16 @@ export default function KnowledgePage() {
                           }
                         />
                       </div>
-                      {settings.retrieval_method === "hybrid" && (
-                        <div className="space-y-2">
-                          <Label htmlFor="kb-rrf">RRF k</Label>
-                          <Input
-                            id="kb-rrf"
-                            type="number"
-                            min={1}
-                            max={200}
-                            value={settings.rrf_k}
-                            onChange={(e) => patchSettings({ rrf_k: Number(e.target.value) })}
-                          />
-                        </div>
+                      {(settings.retrieval_method === "hybrid" || !rrfKValid) && (
+                        <NumberSettingInput
+                          id="kb-rrf"
+                          label="RRF k"
+                          min={1}
+                          max={200}
+                          value={rrfK}
+                          valid={rrfKValid}
+                          onChange={(value) => patchSettings({ rrf_k: value })}
+                        />
                       )}
                       <div className="space-y-2">
                         <Label htmlFor="kb-rewrite">Query rewriting</Label>
@@ -719,18 +794,16 @@ export default function KnowledgePage() {
                           </SelectContent>
                         </Select>
                       </div>
-                      {settings.reranker === "llm" && (
-                        <div className="space-y-2">
-                          <Label htmlFor="kb-candidates">Rerank candidates</Label>
-                          <Input
-                            id="kb-candidates"
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={settings.rerank_candidates}
-                            onChange={(e) => patchSettings({ rerank_candidates: Number(e.target.value) })}
-                          />
-                        </div>
+                      {(settings.reranker === "llm" || !rerankCandidatesValid) && (
+                        <NumberSettingInput
+                          id="kb-candidates"
+                          label="Rerank candidates"
+                          min={1}
+                          max={50}
+                          value={rerankCandidates}
+                          valid={rerankCandidatesValid}
+                          onChange={(value) => patchSettings({ rerank_candidates: value })}
+                        />
                       )}
                     </div>
                   </div>
@@ -739,12 +812,15 @@ export default function KnowledgePage() {
                   type="button"
                   className="mt-5 w-full sm:w-fit"
                   size="sm"
-                  disabled={!name.trim() || saveMutation.isPending}
-                  onClick={() => saveMutation.mutate({
-                    libraryId: selected.id,
-                    values: { name: name.trim(), description, settings },
-                    submittedDraft: draft,
-                  })}
+                  disabled={!isValid || saveMutation.isPending}
+                  onClick={() => {
+                    if (!isValid || saveMutation.isPending) return;
+                    saveMutation.mutate({
+                      libraryId: selected.id,
+                      values: { name: name.trim(), description, settings },
+                      submittedDraft: draft,
+                    });
+                  }}
                 >
                   {saveMutation.isPending ? "Saving…" : "Save settings"}
                 </Button>
