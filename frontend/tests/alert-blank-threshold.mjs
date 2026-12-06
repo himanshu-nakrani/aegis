@@ -62,7 +62,7 @@ try {
         page.waitForResponse((candidate) =>
           candidate.url() === `${alertsUrl.href}/${id}` &&
           candidate.request().method() === "DELETE"),
-        section.getByRole("button", { name: `Delete rule ${metric}` }).click(),
+        section.getByRole("button", { name: `Delete rule ${metric} > 0 · 60m`, exact: true }).click(),
       ]);
       assert.equal(response.status(), 204, "remove the test's alert rule");
       await row.waitFor({ state: "hidden" });
