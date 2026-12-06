@@ -8,9 +8,10 @@ interface StatCardProps {
   /** Optional mini-visual (e.g. a Sparkline) rendered under the value. */
   chart?: React.ReactNode;
   className?: string;
+  valueClassName?: string;
 }
 
-export function StatCard({ label, value, icon: Icon, trend, chart, className }: StatCardProps) {
+export function StatCard({ label, value, icon: Icon, trend, chart, className, valueClassName }: StatCardProps) {
   return (
     <div
       className={cn(
@@ -27,7 +28,7 @@ export function StatCard({ label, value, icon: Icon, trend, chart, className }: 
         )}
       </div>
       <div className="mt-5 flex items-end justify-between gap-3">
-        <p className="font-mono text-metric leading-none tabular-nums text-foreground">
+        <p className={cn("font-mono text-metric leading-none tabular-nums text-foreground", valueClassName)}>
           {value}
         </p>
         {chart && <div className="min-w-0 overflow-hidden">{chart}</div>}
