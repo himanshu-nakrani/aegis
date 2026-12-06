@@ -569,7 +569,11 @@ export function RunDetailView({ runId }: { runId: string }) {
 
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <StatCard label="Status" value={runStatusLabel(run.status)} />
+          <StatCard
+            label="Status"
+            value={runStatusLabel(run.status)}
+            valueClassName="min-w-0 text-xl/7 font-semibold [overflow-wrap:anywhere]"
+          />
           <StatCard label="Duration" value={duration} />
           <StatCard label="Nodes" value={String(metrics.node_count ?? resultCount)} />
           <StatCard
