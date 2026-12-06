@@ -111,18 +111,29 @@ export function WorkflowLibraryList({
 
   useEffect(() => {
     const strip = filterStripRef.current;
-    if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+    if (!strip) return;
 
-    const selected = strip.querySelector('button[aria-pressed="true"]');
-    if (!selected) return;
+    const revealSelected = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
 
-    const viewport = strip.getBoundingClientRect();
-    const button = selected.getBoundingClientRect();
-    const pad = 4;
-    const offset = button.left - pad < viewport.left
-      ? button.left - pad - viewport.left
-      : Math.max(0, button.right + pad - viewport.right);
-    if (offset) strip.scrollBy({ left: offset, behavior: "instant" });
+      const selected = strip.querySelector('button[aria-pressed="true"]');
+      if (!selected) return;
+
+      const viewport = strip.getBoundingClientRect();
+      const button = selected.getBoundingClientRect();
+      const pad = 4;
+      const offset = button.left - pad < viewport.left
+        ? button.left - pad - viewport.left
+        : Math.max(0, button.right + pad - viewport.right);
+      if (offset) strip.scrollBy({ left: offset, behavior: "instant" });
+    };
+
+    revealSelected();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(revealSelected);
+    observer.observe(strip);
+    return () => observer.disconnect();
   }, [stage]);
 
   const visibleItems = filtered.slice(0, visible);
