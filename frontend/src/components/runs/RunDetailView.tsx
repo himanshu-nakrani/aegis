@@ -596,8 +596,8 @@ export function RunDetailView({ runId }: { runId: string }) {
             }
           />
         </div>
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-background/20 px-4 py-2.5 font-mono text-xs text-muted">
-          <span>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-background/20 px-4 py-2.5 text-xs text-muted">
+          <span className="font-mono">
             {completedRel !== null && completedRel === createdRel
               ? "created & completed"
               : "created"}{" "}
@@ -606,7 +606,7 @@ export function RunDetailView({ runId }: { runId: string }) {
             </time>
           </span>
           {run.completed_at && completedRel !== createdRel && (
-            <span>
+            <span className="font-mono">
               completed{" "}
               <time dateTime={run.completed_at} title={formatFullTimestamp(run.completed_at)}>
                 {completedRel}
@@ -614,10 +614,10 @@ export function RunDetailView({ runId }: { runId: string }) {
             </span>
           )}
           {typeof metrics.trace_id === "string" && (
-            <span className="truncate">trace:{metrics.trace_id}</span>
+            <span className="truncate font-mono">trace:{metrics.trace_id}</span>
           )}
           <span className="ml-auto flex items-center gap-2">
-            <span className="font-sans text-2xs uppercase tracking-[0.06em] text-subtle">
+            <span className="text-2xs uppercase tracking-[0.06em] text-subtle">
               Rate this run
             </span>
             <SegmentedControl
