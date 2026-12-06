@@ -283,7 +283,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     <div className="flex flex-1 flex-col overflow-hidden">
       {/* Live status — the ONLY color in the sheet. */}
       <div className="flex items-center gap-2 border-b border-border px-5 py-3">
-        <Badge variant={descriptor.invoke_key_active || descriptor.webhook_secret_active || descriptor.chat_token_active ? "success" : "outline"} className="gap-1.5">
+        <Badge variant={descriptor.invoke_key_active || descriptor.webhook_secret_active || descriptor.chat_token_active ? "success" : "outline"} className="shrink-0 gap-1.5 whitespace-nowrap">
           <span
             className={cn("h-1.5 w-1.5 rounded-full", descriptor.invoke_key_active || descriptor.webhook_secret_active || descriptor.chat_token_active ? "bg-success" : "bg-muted")}
             aria-hidden="true"
@@ -292,7 +292,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
             ? versionNumber != null ? `Live v${versionNumber}` : "Live"
             : "Credentials required"}
         </Badge>
-        <span className="truncate font-mono text-xs text-muted tabular-nums">
+        <span className="min-w-0 truncate font-mono text-xs text-muted tabular-nums">
           {descriptor.method} {descriptor.invoke_path}
         </span>
       </div>
