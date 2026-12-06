@@ -54,7 +54,7 @@ export function GuardrailEventsPanel({
         const variant = guardrailVariant(event.status);
         const toneClass =
           event.status === "passed"
-            ? "border-success/25 bg-success/8 text-success"
+            ? "border-success/25 bg-success/[0.08] text-success"
             : event.status === "warned"
               ? "border-warning/25 bg-warning/10 text-warning"
               : event.status === "failed"
