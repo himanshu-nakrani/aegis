@@ -657,9 +657,13 @@ export function RunDetailView({ runId }: { runId: string }) {
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="max-w-[calc(100vw-20px)]">
                 <SelectItem value="default">Default dataset for this workflow</SelectItem>
-                {(datasetsQuery.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id}>{dataset.name} ({dataset.item_count})</SelectItem>)}
+                {(datasetsQuery.data || []).map((dataset) => (
+                  <SelectItem key={dataset.id} value={dataset.id} className="[overflow-wrap:anywhere]">
+                    {dataset.name} ({dataset.item_count})
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <Button variant="outline" size="sm" disabled={addingRun || !workflowId || !run.input_text.trim() || datasetsQuery.isError || datasetsQuery.isPending} onClick={() => void addViewedRun()}>
