@@ -63,6 +63,7 @@ export function WorkflowLibraryList({
   // Input doesn't forward a DOM ref (plain function component), so the clear
   // button refocuses through the wrapper instead of getElementById.
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const filterStripRef = useRef<HTMLDivElement>(null);
 
   const clearSearch = () => {
     setSearch("");
@@ -108,6 +109,33 @@ export function WorkflowLibraryList({
     setVisible(PAGE_SIZE);
   }, [stage, search]);
 
+  useEffect(() => {
+    const strip = filterStripRef.current;
+    if (!strip) return;
+
+    const revealSelected = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+
+      const selected = strip.querySelector('button[aria-pressed="true"]');
+      if (!selected) return;
+
+      const viewport = strip.getBoundingClientRect();
+      const button = selected.getBoundingClientRect();
+      const pad = 4;
+      const offset = button.left - pad < viewport.left
+        ? button.left - pad - viewport.left
+        : Math.max(0, button.right + pad - viewport.right);
+      if (offset) strip.scrollBy({ left: offset, behavior: "instant" });
+    };
+
+    revealSelected();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(revealSelected);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [stage]);
+
   const visibleItems = filtered.slice(0, visible);
   const remaining = filtered.length - visibleItems.length;
 
@@ -143,7 +171,8 @@ export function WorkflowLibraryList({
             )}
           </div>
           <div
-            className="flex flex-wrap items-center gap-1.5"
+            ref={filterStripRef}
+            className="flex flex-nowrap items-center gap-1.5 overflow-x-auto scroll-thin max-sm:-m-1 max-sm:p-1 sm:flex-wrap sm:overflow-visible"
             role="group"
             aria-label="Filter workflows"
           >
@@ -154,7 +183,7 @@ export function WorkflowLibraryList({
               { value: "draft", label: "Drafts", count: columns.draft.length },
               ...(pinned.length > 0 || stage === "pinned" ? [{ value: "pinned", label: "Pinned", count: pinned.length }] : []),
             ] as { value: StageFilter; label: string; count: number }[]).map(({ value, label, count }) => (
-              <button key={value} type="button" aria-pressed={stage === value} onClick={() => setStage(value)} className={cn("focus-ring rounded-md px-3 py-2 text-xs transition-colors", stage === value ? "bg-surface-hover font-medium text-foreground" : "text-muted hover:text-foreground")}>
+              <button key={value} type="button" aria-pressed={stage === value} onClick={() => setStage(value)} className={cn("focus-ring shrink-0 whitespace-nowrap rounded-md px-3 py-2 text-xs transition-colors", stage === value ? "bg-surface-hover font-medium text-foreground" : "text-muted hover:text-foreground")}>
                 {label}{" "}<span className="ml-2 font-mono text-2xs text-subtle tabular-nums">{count}</span>
               </button>
             ))}
