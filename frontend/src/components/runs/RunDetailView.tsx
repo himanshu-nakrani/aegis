@@ -135,7 +135,7 @@ export function RunDetailView({ runId }: { runId: string }) {
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, rating);
       if (result.annotation) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.runReviewTask(run_id), exact: true });
+        void queryClient.invalidateQueries({ queryKey: ["annotation-queue"] });
       }
     },
     onError: (_, { run_id }) =>
