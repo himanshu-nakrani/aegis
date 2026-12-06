@@ -171,6 +171,7 @@ function PublishTemplateDialog() {
   };
 
   const handlePublish = async () => {
+    if (publishing) return;
     if (!workflowId) {
       toast.error("Choose a workflow to publish");
       return;
@@ -201,6 +202,7 @@ function PublishTemplateDialog() {
     <Dialog
       open={open}
       onOpenChange={(next) => {
+        if (!next && publishing) return;
         setOpen(next);
         if (!next) reset();
       }}
@@ -211,7 +213,7 @@ function PublishTemplateDialog() {
           Publish a template
         </Button>
       </DialogTrigger>
-      <DialogContent className="grid-cols-1">
+      <DialogContent className="grid-cols-1" showCloseButton={!publishing}>
         <DialogHeader>
           <DialogTitle>Publish a template</DialogTitle>
           <DialogDescription>
@@ -237,6 +239,7 @@ function PublishTemplateDialog() {
               </p>
             ) : (
               <Select
+                disabled={publishing}
                 value={workflowId || undefined}
                 onValueChange={(id) => {
                   setWorkflowId(id);
@@ -274,6 +277,7 @@ function PublishTemplateDialog() {
             </Label>
             <Input
               id="publish-name"
+              disabled={publishing}
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
@@ -289,6 +293,7 @@ function PublishTemplateDialog() {
             </Label>
             <Input
               id="publish-description"
+              disabled={publishing}
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               placeholder="What this template is for (optional)"
@@ -298,7 +303,7 @@ function PublishTemplateDialog() {
 
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" disabled={publishing}>
               Cancel
             </Button>
           </DialogClose>
