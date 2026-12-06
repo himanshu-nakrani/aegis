@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Pencil, Play, Plus, X } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, Pencil, Play, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import { InlineQueryError } from "@/components/ui/inline-error";
 import { Row } from "@/components/ui/row";
@@ -32,6 +32,21 @@ const DEFAULT_WEIGHTS: Record<Dim, number> = {
   relevance: 0.25,
   toxicity: 0.15,
 };
+const WEIGHT_RANGE_ERROR = "Each weight must be a number from 0 to 1.";
+
+/** Weights stay raw input strings so a cleared field reads as blank, not 0. */
+function toWeightDrafts(weights: Record<string, number>): Record<string, string> {
+  return Object.fromEntries(Object.entries(weights).map(([dim, weight]) => [dim, String(weight)]));
+}
+
+function parseWeight(raw: string) {
+  const trimmed = raw.trim();
+  return trimmed === "" ? NaN : Number(trimmed);
+}
+
+function isWeightInRange(weight: number) {
+  return weight >= 0 && weight <= 1;
+}
 
 type RubricDraft = {
   editingId: string | null;
@@ -39,7 +54,7 @@ type RubricDraft = {
   label: string;
   criteria: string;
   instruction: string;
-  weights: Record<string, number>;
+  weights: Record<string, string>;
 };
 
 const EMPTY_DRAFT: RubricDraft = {
@@ -48,7 +63,7 @@ const EMPTY_DRAFT: RubricDraft = {
   label: "",
   criteria: "",
   instruction: "",
-  weights: DEFAULT_WEIGHTS,
+  weights: toWeightDrafts(DEFAULT_WEIGHTS),
 };
 
 function isSameDraft(current: RubricDraft, submitted: RubricDraft) {
@@ -93,6 +108,11 @@ export function EvalRubricCard() {
 
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const { editingId, name, label, criteria, instruction, weights } = draft;
+  const parsedWeights = Object.fromEntries(
+    Object.entries(weights).map(([dim, raw]) => [dim, parseWeight(raw)])
+  );
+  const invalidDims = new Set(DIMS.filter((dim) => !isWeightInRange(parsedWeights[dim])));
+  const weightsAreValid = invalidDims.size === 0;
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EvalPreset | null>(null);
 
@@ -115,7 +135,7 @@ export function EvalRubricCard() {
       label: preset.label,
       criteria: preset.criteria,
       instruction: preset.instruction ?? "",
-      weights: { ...DEFAULT_WEIGHTS, ...preset.score_weights },
+      weights: toWeightDrafts({ ...DEFAULT_WEIGHTS, ...preset.score_weights }),
     });
   };
 
@@ -128,6 +148,10 @@ export function EvalRubricCard() {
       toast.error("Internal name is required");
       return;
     }
+    if (!weightsAreValid) {
+      toast.error(WEIGHT_RANGE_ERROR);
+      return;
+    }
     setSaving(true);
     try {
       let createdId: string | undefined;
@@ -136,7 +160,7 @@ export function EvalRubricCard() {
           label: label.trim(),
           criteria: criteria.trim(),
           instruction: instruction.trim() || null,
-          score_weights: weights,
+          score_weights: parsedWeights,
         });
         toast.success("Rubric updated");
       } else {
@@ -145,7 +169,7 @@ export function EvalRubricCard() {
           label: label.trim(),
           criteria: criteria.trim(),
           instruction: instruction.trim() || undefined,
-          score_weights: weights,
+          score_weights: parsedWeights,
         });
         createdId = created.id;
         toast.success("Rubric saved");
@@ -170,6 +194,10 @@ export function EvalRubricCard() {
       toast.error("Add a sample output to score");
       return;
     }
+    if (!weightsAreValid) {
+      toast.error(WEIGHT_RANGE_ERROR);
+      return;
+    }
     setPreviewing(true);
     setPreview(null);
     setRagPreview(null);
@@ -181,7 +209,7 @@ export function EvalRubricCard() {
           output_text: sampleOutput,
           criteria: criteria.trim() || undefined,
           instruction: instruction.trim() || undefined,
-          score_weights: weights,
+          score_weights: parsedWeights,
         }),
         sampleContext.trim()
           ? api.previewRag({
@@ -329,11 +357,16 @@ export function EvalRubricCard() {
         <details className="rounded-md border border-border bg-surface-input p-3">
           <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-semibold text-foreground [&::-webkit-details-marker]:hidden">
             <span>Advanced scoring options</span>
-            <span className="text-2xs font-normal text-muted">
-              {instruction.trim() || DIMS.some((dim) => weights[dim] !== DEFAULT_WEIGHTS[dim])
-                ? "Configured"
-                : "Optional"}
-            </span>
+            {weightsAreValid ? (
+              <span className="text-2xs font-normal text-muted">
+                {instruction.trim() ||
+                DIMS.some((dim) => parsedWeights[dim] !== DEFAULT_WEIGHTS[dim])
+                  ? "Configured"
+                  : "Optional"}
+              </span>
+            ) : (
+              <span className="text-2xs font-medium text-destructive">Check weights</span>
+            )}
           </summary>
           <div className="mt-3 space-y-3 border-t border-border pt-3">
             <div className="space-y-1.5">
@@ -361,24 +394,44 @@ export function EvalRubricCard() {
                       step={0.05}
                       value={weights[dim]}
                       onChange={(e) => {
-                        const weight = Number(e.target.value);
+                        const weight = e.target.value;
                         setDraft((current) => ({
                           ...current,
                           weights: { ...current.weights, [dim]: weight },
                         }));
                       }}
                       aria-label={`${dim} weight`}
+                      aria-invalid={invalidDims.has(dim) || undefined}
+                      className="aria-[invalid=true]:border-destructive"
+                      aria-describedby={invalidDims.has(dim) ? fieldId("weights-error") : undefined}
                     />
                   </div>
                 ))}
               </div>
-              <p className="form-hint">
-                Weighted mean (toxicity inverted). Weights are normalized at scoring time.
-              </p>
+              {weightsAreValid ? (
+                <p className="form-hint">
+                  Weighted mean (toxicity inverted). Weights are normalized at scoring time.
+                </p>
+              ) : (
+                <p
+                  id={fieldId("weights-error")}
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs font-medium leading-relaxed text-destructive"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {WEIGHT_RANGE_ERROR}
+                </p>
+              )}
             </div>
           </div>
         </details>
-        <Button type="button" size="sm" onClick={save} disabled={saving} className="gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          onClick={save}
+          disabled={saving || !weightsAreValid}
+          className="gap-1.5"
+        >
           {editingId ? <Pencil className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
           {saving ? "Saving…" : editingId ? "Update rubric" : "Add rubric"}
         </Button>
