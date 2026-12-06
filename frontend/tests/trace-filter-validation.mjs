@@ -11,7 +11,8 @@ const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const api = new URL("/api/observability/spans", process.env.API_ORIGIN ?? "http://localhost:8000");
 const screenshotDir = process.env.SCREENSHOT_DIR;
 const matchesSearch = (url) => url.origin === api.origin && url.pathname === api.pathname;
-const correction = "Enter a whole number of 0 or more.";
+const correction = "enter a whole number of 0 or more.";
+const minLatencyCorrection = `Min latency: ${correction}`;
 
 if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
@@ -46,8 +47,42 @@ try {
       const retry = panel.getByRole("button", { name: "Retry", exact: true });
       const alert = panel.getByRole("alert").filter({ hasText: correction });
       const hits = panel.getByText(/^\d+ hits$/);
+      const controls = panel.getByRole("spinbutton").or(search);
+      const controlPositions = () => controls.evaluateAll((inputs) => inputs.map((input) => {
+        const { x, y, width, height } = input.getBoundingClientRect();
+        return { x, y, width, height };
+      }));
+      const screenshot = async (name) => {
+        if (!screenshotDir) return;
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => document.fonts.ready);
+        await page.screenshot({ path: join(screenshotDir, `${name}-${width}.png`), animations: "disabled" });
+      };
+      const searchAtZero = async () => {
+        const [response] = await Promise.all([
+          page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return matchesSearch(url) && url.searchParams.get("min_latency_ms") === "0";
+          }),
+          search.click(),
+        ]);
+        assert.equal(response.status(), 200);
+        const payload = await response.json();
+        await hits.waitFor();
+        assert.equal(await hits.textContent(), `${payload.total} hits`);
+        return payload;
+      };
 
       await page.goto(`${frontend}/observability?view=traces`, { waitUntil: "load" });
+      await minLatency.waitFor();
+      await page.getByText("Live updates", { exact: true }).waitFor();
+      await screenshot("trace-filter-idle");
+
+      await minLatency.fill("0");
+      await searchAtZero();
+      const beforeInvalid = requests.length;
+      const beforeInvalidResponses = statuses.length;
+      const originalPositions = await controlPositions();
       await minLatency.fill("-1");
       await search.click();
       await alert.or(error).first().waitFor();
@@ -57,32 +92,19 @@ try {
           const id = input.getAttribute("aria-describedby");
           return input.getAttribute("aria-invalid") === "true" &&
             !!id && document.getElementById(id)?.textContent === text;
-        }, correction),
-        requests: requests.length,
-        statuses: [...statuses],
+        }, minLatencyCorrection),
+        requests: requests.length - beforeInvalid,
+        statuses: statuses.slice(beforeInvalidResponses),
         requestError: await error.isVisible(),
         retry: await retry.isVisible(),
       };
 
-      if (screenshotDir) {
-        await page.mouse.move(0, 0);
-        await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: join(screenshotDir, `trace-filter-validation-${width}.png`), animations: "disabled" });
-      }
+      assert.deepEqual(await controlPositions(), originalPositions, "validation should not move the controls");
+      await screenshot("trace-filter-validation");
 
       await minLatency.fill("0");
       assert.equal(await alert.count(), 0, "editing clears the correction");
-      const [validResponse] = await Promise.all([
-        page.waitForResponse((response) => {
-          const url = new URL(response.url());
-          return matchesSearch(url) && url.searchParams.get("min_latency_ms") === "0";
-        }),
-        search.click(),
-      ]);
-      assert.equal(validResponse.status(), 200);
-      const payload = await validResponse.json();
-      await hits.waitFor();
-      assert.equal(await hits.textContent(), `${payload.total} hits`);
+      const payload = await searchAtZero();
       const validParams = requests.at(-1);
       for (const param of ["max_latency_ms", "min_tokens", "max_tokens"]) {
         assert(!validParams.has(param), `blank ${param} should be omitted`);
@@ -90,7 +112,7 @@ try {
 
       const pass = invalid.alert && invalid.described && invalid.requests === 0 &&
         !invalid.requestError && !invalid.retry;
-      results.push({ width, invalid, validStatus: validResponse.status(), pass });
+      results.push({ width, invalid, validStatus: 200, pass });
       if (!pass) continue;
 
       const before = requests.length;

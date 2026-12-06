@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useState, type FormEvent, type MouseEvent } from "react";
+import { Fragment, useId, useState, type FormEvent, type MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Search, Waypoints } from "lucide-react";
 import { SectionCard } from "@/components/ui/section-card";
@@ -40,12 +40,12 @@ const STATUS_OPTIONS = ["completed", "failed", "cancelled", "blocked", "warn"];
 
 const NUMBER_FILTER_PAIRS = [
   [
-    { name: "minLatency", param: "min_latency_ms", label: "Min latency ms", placeholder: "min ms" },
-    { name: "maxLatency", param: "max_latency_ms", label: "Max latency ms", placeholder: "max ms" },
+    { name: "minLatency", param: "min_latency_ms", label: "Min latency", unit: "ms", placeholder: "min ms" },
+    { name: "maxLatency", param: "max_latency_ms", label: "Max latency", unit: "ms", placeholder: "max ms" },
   ],
   [
-    { name: "minTokens", param: "min_tokens", label: "Min tokens", placeholder: "min tok" },
-    { name: "maxTokens", param: "max_tokens", label: "Max tokens", placeholder: "max tok" },
+    { name: "minTokens", param: "min_tokens", label: "Min tokens", unit: "", placeholder: "min tok" },
+    { name: "maxTokens", param: "max_tokens", label: "Max tokens", unit: "", placeholder: "max tok" },
   ],
 ] as const;
 const NUMBER_FILTERS = NUMBER_FILTER_PAIRS.flat();
@@ -172,10 +172,10 @@ export function TraceSearch() {
         input.validity.badInput ||
         (input.value !== "" && (!Number.isInteger(value) || value < 0))
       ) {
-        nextErrors[name] = "Enter a whole number of 0 or more.";
+        nextErrors[name] = "enter a whole number of 0 or more.";
       } else if (input.value !== "") {
         if (Number.isSafeInteger(value)) next[param] = value;
-        else nextErrors[name] = "Use a smaller whole number.";
+        else nextErrors[name] = "use a smaller whole number.";
       }
     }
     setErrors(nextErrors);
@@ -204,6 +204,8 @@ export function TraceSearch() {
   const pageEnd = Math.min(offset + PAGE_SIZE, total);
   const canPrev = offset > 0;
   const canNext = offset + PAGE_SIZE < total;
+  const invalidFields = NUMBER_FILTERS.filter(({ name }) => errors[name]);
+  const errorId = (name: NumberFilterName) => `${errorIdPrefix}-${name}-error`;
 
   return (
     <SectionCard
@@ -219,7 +221,7 @@ export function TraceSearch() {
       <form
         noValidate
         onSubmit={submit}
-        className="flex flex-wrap items-start gap-2 border-b border-border px-4 py-3"
+        className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3"
       >
         <Select
           value={draft.workflowId}
@@ -301,44 +303,36 @@ export function TraceSearch() {
           className="w-28"
         />
         {NUMBER_FILTER_PAIRS.map((pair) => (
-          <div key={pair[0].name} className="flex items-start gap-1">
-            {pair.map(({ name, label, placeholder }, index) => {
+          <span key={pair[0].name} className="flex items-center gap-1">
+            {pair.map(({ name, label, unit, placeholder }, index) => {
               const error = errors[name];
-              const errorId = `${errorIdPrefix}-${name}-error`;
               return (
-                <div key={name} className="flex items-start gap-1">
+                <Fragment key={name}>
                   {index > 0 && (
-                    <span className="leading-8 text-muted" aria-hidden>
+                    <span className="text-muted" aria-hidden>
                       –
                     </span>
                   )}
-                  <div className="w-20 space-y-1">
-                    <Input
-                      size="sm"
-                      type="number"
-                      name={name}
-                      min={0}
-                      onInput={() => {
-                        if (error) {
-                          setErrors((current) => ({ ...current, [name]: undefined }));
-                        }
-                      }}
-                      placeholder={placeholder}
-                      aria-label={label}
-                      aria-invalid={error ? true : undefined}
-                      aria-describedby={error ? errorId : undefined}
-                      className="aria-[invalid=true]:border-destructive"
-                    />
-                    {error && (
-                      <p id={errorId} role="alert" className="text-xs text-destructive">
-                        {error}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                  <Input
+                    size="sm"
+                    type="number"
+                    name={name}
+                    min={0}
+                    onInput={() => {
+                      if (error) {
+                        setErrors((current) => ({ ...current, [name]: undefined }));
+                      }
+                    }}
+                    placeholder={placeholder}
+                    aria-label={unit ? `${label} ${unit}` : label}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? errorId(name) : undefined}
+                    className="w-20 aria-[invalid=true]:border-destructive"
+                  />
+                </Fragment>
               );
             })}
-          </div>
+          </span>
         ))}
 
         {/* Action pinned to the bar's end so a wrapped row never strands the
@@ -359,6 +353,15 @@ export function TraceSearch() {
             </Button>
           )}
         </span>
+        {invalidFields.length > 0 && (
+          <div className="basis-full space-y-1">
+            {invalidFields.map(({ name, label }) => (
+              <p key={name} id={errorId(name)} role="alert" className="text-xs text-destructive">
+                {label}: {errors[name]}
+              </p>
+            ))}
+          </div>
+        )}
       </form>
 
       {/* Results */}
