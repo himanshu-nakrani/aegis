@@ -33,6 +33,36 @@ const DEFAULT_WEIGHTS: Record<Dim, number> = {
   toxicity: 0.15,
 };
 
+type RubricDraft = {
+  editingId: string | null;
+  name: string;
+  label: string;
+  criteria: string;
+  instruction: string;
+  weights: Record<string, number>;
+};
+
+const EMPTY_DRAFT: RubricDraft = {
+  editingId: null,
+  name: "",
+  label: "",
+  criteria: "",
+  instruction: "",
+  weights: DEFAULT_WEIGHTS,
+};
+
+function isSameDraft(current: RubricDraft, submitted: RubricDraft) {
+  return (
+    current.editingId === submitted.editingId &&
+    current.name === submitted.name &&
+    current.label === submitted.label &&
+    current.criteria === submitted.criteria &&
+    current.instruction === submitted.instruction &&
+    Object.keys(current.weights).length === Object.keys(submitted.weights).length &&
+    Object.entries(submitted.weights).every(([dim, weight]) => current.weights[dim] === weight)
+  );
+}
+
 /**
  * Custom rubric editor: create, edit (per-dimension weights + criteria), and
  * test an LLM-judge rubric on a sample before wiring it into an evaluation node.
@@ -61,12 +91,8 @@ export function EvalRubricCard() {
     (safePage + 1) * RUBRICS_PAGE_SIZE
   );
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [label, setLabel] = useState("");
-  const [criteria, setCriteria] = useState("");
-  const [instruction, setInstruction] = useState("");
-  const [weights, setWeights] = useState<Record<Dim, number>>(DEFAULT_WEIGHTS);
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const { editingId, name, label, criteria, instruction, weights } = draft;
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EvalPreset | null>(null);
 
@@ -77,21 +103,20 @@ export function EvalRubricCard() {
   const [preview, setPreview] = useState<EvalPreview | null>(null);
   const [ragPreview, setRagPreview] = useState<RagPreview | null>(null);
 
-  const resetForm = () => {
-    setEditingId(null);
-    setName("");
-    setLabel("");
-    setCriteria("");
-    setInstruction("");
-    setWeights(DEFAULT_WEIGHTS);
+  const updateDraft = (fields: Partial<RubricDraft>) => {
+    setDraft((current) => ({ ...current, ...fields }));
   };
 
+  const resetForm = () => setDraft(EMPTY_DRAFT);
+
   const startEdit = (preset: EvalPreset) => {
-    setEditingId(preset.id);
-    setLabel(preset.label);
-    setCriteria(preset.criteria);
-    setInstruction(preset.instruction ?? "");
-    setWeights({ ...DEFAULT_WEIGHTS, ...(preset.score_weights as Record<Dim, number> | undefined) });
+    updateDraft({
+      editingId: preset.id,
+      label: preset.label,
+      criteria: preset.criteria,
+      instruction: preset.instruction ?? "",
+      weights: { ...DEFAULT_WEIGHTS, ...preset.score_weights },
+    });
   };
 
   const save = async () => {
@@ -105,6 +130,7 @@ export function EvalRubricCard() {
     }
     setSaving(true);
     try {
+      let createdId: string | undefined;
       if (editingId) {
         await api.updateEvalPreset(editingId, {
           label: label.trim(),
@@ -114,17 +140,24 @@ export function EvalRubricCard() {
         });
         toast.success("Rubric updated");
       } else {
-        await api.createEvalPreset({
+        const created = await api.createEvalPreset({
           name: name.trim(),
           label: label.trim(),
           criteria: criteria.trim(),
           instruction: instruction.trim() || undefined,
           score_weights: weights,
         });
+        createdId = created.id;
         toast.success("Rubric saved");
       }
       await queryClient.invalidateQueries({ queryKey: queryKeys.evalPresets });
-      resetForm();
+      setDraft((current) => {
+        if (isSameDraft(current, draft)) return EMPTY_DRAFT;
+        if (createdId && current.editingId === null && current.name.trim() === name.trim()) {
+          return { ...current, editingId: createdId };
+        }
+        return current;
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save rubric");
     } finally {
@@ -269,7 +302,7 @@ export function EvalRubricCard() {
             <Input
               id={fieldId("name")}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => updateDraft({ name: e.target.value })}
               placeholder="support_quality_v2"
             />
           </div>
@@ -279,7 +312,7 @@ export function EvalRubricCard() {
           <Input
             id={fieldId("label")}
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
+            onChange={(e) => updateDraft({ label: e.target.value })}
             placeholder="Support Quality v2"
           />
         </div>
@@ -289,7 +322,7 @@ export function EvalRubricCard() {
             id={fieldId("criteria")}
             rows={2}
             value={criteria}
-            onChange={(e) => setCriteria(e.target.value)}
+            onChange={(e) => updateDraft({ criteria: e.target.value })}
             placeholder="Tone, accuracy, and resolution quality"
           />
         </div>
@@ -309,7 +342,7 @@ export function EvalRubricCard() {
                 id={fieldId("instruction")}
                 rows={2}
                 value={instruction}
-                onChange={(e) => setInstruction(e.target.value)}
+                onChange={(e) => updateDraft({ instruction: e.target.value })}
                 placeholder="Override the default grading instruction"
               />
             </div>
@@ -327,9 +360,13 @@ export function EvalRubricCard() {
                       max={1}
                       step={0.05}
                       value={weights[dim]}
-                      onChange={(e) =>
-                        setWeights((w) => ({ ...w, [dim]: Number(e.target.value) }))
-                      }
+                      onChange={(e) => {
+                        const weight = Number(e.target.value);
+                        setDraft((current) => ({
+                          ...current,
+                          weights: { ...current.weights, [dim]: weight },
+                        }));
+                      }}
                       aria-label={`${dim} weight`}
                     />
                   </div>
