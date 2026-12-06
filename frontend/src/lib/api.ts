@@ -296,6 +296,7 @@ export interface AnnotationQueueResult {
 export interface AnnotationFilters {
   status?: "pending" | "labeled" | "skipped";
   workflow_id?: string;
+  run_id?: string;
   unlabeled_first?: boolean;
   limit?: number;
   offset?: number;
@@ -1221,7 +1222,7 @@ export const api = {
   listRunFeedback: (runId: string, init?: RequestInit) =>
     request<RunFeedback[]>(`/api/feedback/run/${runId}`, init),
   // Annotation queue — runs staged for human labels before joining a dataset.
-  listAnnotationQueue: (filters: AnnotationFilters = {}) => {
+  listAnnotationQueue: (filters: AnnotationFilters = {}, init?: RequestInit) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(filters)) {
       if (value !== undefined && value !== null && value !== "") {
@@ -1229,7 +1230,7 @@ export const api = {
       }
     }
     const qs = params.toString();
-    return request<AnnotationQueueResult>(`/api/annotation/queue${qs ? `?${qs}` : ""}`);
+    return request<AnnotationQueueResult>(`/api/annotation/queue${qs ? `?${qs}` : ""}`, init);
   },
   enqueueAnnotation: (
     payload: { run_id: string; priority?: number; assignee?: string } | AnnotationEnqueueBulkPayload

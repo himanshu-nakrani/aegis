@@ -184,6 +184,34 @@ def test_low_eval_capture_respects_threshold():
     assert resp.json()["enqueued"] == 1
 
 
+def test_queue_filters_by_run_id_for_current_user():
+    wf_id, (run_id, other_run_id) = _seed(count=2)
+    db = SessionLocal()
+    try:
+        db.add(models.AnnotationTask(
+            id=uuid4(), user_id=uuid4(), run_id=other_run_id, workflow_id=wf_id,
+            status="pending", created_by="manual",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    def lookup(target):
+        resp = client.get("/api/annotation/queue", params={"run_id": str(target)})
+        assert resp.status_code == 200
+        return resp.json()
+
+    assert lookup(run_id) == {"total": 0, "items": []}
+    task_id = client.post("/api/annotation/enqueue", json={"run_id": str(run_id)}).json()["task"]["id"]
+    client.post(f"/api/annotation/{task_id}/skip")
+    found = lookup(run_id)
+    assert found["total"] == 1
+    assert found["items"][0]["id"] == task_id
+    assert found["items"][0]["status"] == "skipped"
+    # The filter matches only that run, and another user's task for it stays hidden.
+    assert lookup(other_run_id)["total"] == 0
+
+
 def test_queue_requires_valid_status_filter():
     _, (run_id,) = _seed()
     client.post("/api/annotation/enqueue", json={"run_id": str(run_id)})
