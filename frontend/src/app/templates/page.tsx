@@ -107,7 +107,9 @@ function TemplateCard({ template, creatingId, onUse }: TemplateCardProps) {
         <h2 className="text-base font-semibold leading-6 text-foreground [overflow-wrap:anywhere]">
           {template.name}
         </h2>
-        <p className="line-clamp-3 text-sm leading-6 text-muted">{template.description}</p>
+        <p className="line-clamp-3 text-sm leading-6 text-muted [overflow-wrap:anywhere]">
+          {template.description}
+        </p>
       </div>
       <TemplateCapabilities template={template} />
       <div className="mt-auto flex items-center justify-between gap-3 border-t border-border-mid pt-3.5">
