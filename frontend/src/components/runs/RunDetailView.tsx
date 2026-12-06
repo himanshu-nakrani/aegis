@@ -54,6 +54,7 @@ function mergeNodeResult(existing: NodeResult[], event: Record<string, unknown>)
 }
 
 const EMPTY_LLM_CALLS: LlmCall[] = [];
+const LIVE_STATUSES = new Set(["pending", "running", "awaiting_approval"]);
 const SUBMIT_FEEDBACK_KEY = ["submit-run-feedback"] as const;
 type FeedbackSubmission = Parameters<typeof api.submitFeedback>[0];
 
@@ -87,6 +88,9 @@ export function RunDetailView({ runId }: { runId: string }) {
   const runQuery = useQuery({
     queryKey: queryKeys.run(runId),
     queryFn: ({ signal }) => api.getRun(runId, { signal }),
+    // SQLite persists decisions without sending them to already-attached streams.
+    refetchInterval: (query) => query.state.data?.status === "awaiting_approval" ? 2000 : false,
+    refetchIntervalInBackground: true,
   });
   const run = runQuery.data ?? null;
   const loading = runQuery.isPending;
@@ -94,14 +98,14 @@ export function RunDetailView({ runId }: { runId: string }) {
   // never managed to load falls through to the error state.
   const loadError = run ? null : runQuery.error;
   const { refetch: refetchRun } = runQuery;
-  const setRun = useCallback(
-    (updater: (current: WorkflowRun | null) => WorkflowRun | null) => {
-      queryClient.setQueryData<WorkflowRun>(queryKeys.run(runId), (current) =>
-        updater(current ?? null) ?? undefined
-      );
-    },
-    [queryClient, runId]
-  );
+  const refreshRun = useCallback((id: string, withAuxiliary = false) => {
+    const keys = withAuxiliary
+      ? [queryKeys.run(id), queryKeys.runTimeline(id), queryKeys.runTrace(id), queryKeys.runLlmCalls(id)]
+      : [queryKeys.run(id)];
+    return Promise.all(keys.map((queryKey) =>
+      queryClient.invalidateQueries({ queryKey, exact: true })
+    ));
+  }, [queryClient]);
   // Tracing config is optional decoration (trace link base URL); it must never
   // block or fail the run view.
   const tracingQuery = useQuery({
@@ -173,20 +177,32 @@ export function RunDetailView({ runId }: { runId: string }) {
   }, [runId]);
   // In-flight approval decision — gates BOTH buttons so a double-click (or an
   // Approve-then-Reject) can't race two contradictory decisions on the gate.
-  const [deciding, setDeciding] = useState<"approve" | "reject" | null>(null);
-  const streamAttached = useRef(false);
+  const [decisionInFlight, setDeciding] = useState<{ runId: string; action: "approve" | "reject" } | null>(null);
+  const deciding = decisionInFlight?.runId === runId ? decisionInFlight.action : null;
   // #27: durable seq survives streamEpoch remounts so a flap resumes instead
   // of replaying the whole run from seq 0.
   const lastStreamSeq = useRef<string | null>(null);
-  // N5: ids we've already decided — replays for them must not re-park the run.
-  const resolvedApprovalIds = useRef<Set<string>>(new Set());
+  const resolvedApprovals = useRef({ runId, ids: new Set<string>() });
   // A client navigation reuses this component. Seq and decided-approval ids
   // from the previous run must not resume or suppress the next one.
   useEffect(() => {
     lastStreamSeq.current = null;
-    resolvedApprovalIds.current = new Set();
-    streamAttached.current = false;
+    resolvedApprovals.current = { runId, ids: new Set() };
+    setDeciding(null);
   }, [runId]);
+  const reconcileDecision = useCallback((id: string, approvalId: string, approved?: boolean) => {
+    if (resolvedApprovals.current.runId === id) resolvedApprovals.current.ids.add(approvalId);
+    if (approved === undefined) return;
+    queryClient.setQueryData<WorkflowRun>(queryKeys.run(id), (current) => {
+      const pending = current?.metrics_json?.pending_approval as PendingApprovalMetadata | undefined;
+      if (!current || !LIVE_STATUSES.has(current.status) || pending?.approval_id !== approvalId) return current;
+      return {
+        ...current,
+        status: approved ? "running" : "failed",
+        metrics_json: { ...current.metrics_json, pending_approval: undefined },
+      };
+    });
+  }, [queryClient]);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const prevStatusRef = useRef<string | null>(null);
 
@@ -247,111 +263,62 @@ export function RunDetailView({ runId }: { runId: string }) {
   useEffect(() => {
     if (!runStatus) return;
     if (["completed", "failed", "cancelled"].includes(runStatus)) {
-      refetchTimeline();
-      refetchTrace();
-      refetchLlmCalls();
+      refetchTimeline({ cancelRefetch: false });
+      refetchTrace({ cancelRefetch: false });
+      refetchLlmCalls({ cancelRefetch: false });
     }
   }, [runStatus, refetchTimeline, refetchTrace, refetchLlmCalls]);
 
   const applyStreamEvent = useCallback((event: Record<string, unknown>) => {
-    setRun((current) => {
-      if (!current) return current;
-
+    const queryKey = queryKeys.run(runId);
+    if (event.type === "approval_required" || event.type === "approval_escalated") {
+      // The park may be from replay; only GET knows which gate is pending now.
+      if (typeof event.approval_id !== "string" || !resolvedApprovals.current.ids.has(event.approval_id)) {
+        void refreshRun(runId);
+      }
+    } else if (event.type === "approval_decision") {
+      if (typeof event.approval_id !== "string" || typeof event.approved !== "boolean") return;
+      reconcileDecision(runId, event.approval_id, event.approved);
+      void refreshRun(runId, !event.approved);
+    } else if (event.type === "run_completed" || event.type === "run_failed" || event.type === "run_cancelled" || event.type === "stream_end") {
+      void refreshRun(runId, true);
+    } else if (event.type === "node_started" || event.type === "node_completed") {
       if (event.type === "node_completed") {
-        return {
+        queryClient.setQueryData<WorkflowRun>(queryKey, (current) => current && ({
           ...current,
           node_results: mergeNodeResult(current.node_results || [], event),
-        };
+        }));
       }
-
-      if (event.type === "run_started" && typeof event.trace_id === "string") {
-        return {
-          ...current,
-          metrics_json: {
-            ...(current.metrics_json || {}),
-            trace_id: event.trace_id,
-          },
-        };
+      if (queryClient.getQueryData<WorkflowRun>(queryKey)?.status === "awaiting_approval") {
+        void refreshRun(runId);
       }
+    } else if (event.type === "run_started" && typeof event.trace_id === "string") {
+      queryClient.setQueryData<WorkflowRun>(queryKey, (current) => current && ({
+        ...current,
+        metrics_json: { ...current.metrics_json, trace_id: event.trace_id },
+      }));
+    }
+  }, [queryClient, reconcileDecision, refreshRun, runId]);
 
-      if (event.type === "run_completed") {
-        return {
-          ...current,
-          status: "completed",
-          final_output: (event.final_output as string | null) ?? current.final_output,
-          metrics_json: (event.metrics as Record<string, unknown> | null) ?? current.metrics_json,
-          node_results:
-            (event.node_results as NodeResult[] | undefined) ?? current.node_results,
-        };
-      }
-
-      if (event.type === "run_failed") {
-        return {
-          ...current,
-          status: "failed",
-          final_output: String(event.error || current.final_output || "Workflow failed"),
-        };
-      }
-
-      if (event.type === "run_cancelled") {
-        return { ...current, status: "cancelled" };
-      }
-
-      if (event.type === "approval_required" || event.type === "approval_escalated") {
-        // N5: replayed stream events can re-apply a resolved approval park —
-        // a decided run must not regress to awaiting_approval. Skip events
-        // whose approval_id we already resolved; a *new* park on a different
-        // node (resume re-park) still applies.
-        if (
-          typeof event.approval_id === "string" &&
-          resolvedApprovalIds.current.has(event.approval_id)
-        ) {
-          return current;
-        }
-        const pending = {
-          ...(current.metrics_json?.pending_approval as PendingApprovalMetadata | undefined),
-          ...event,
-          approval_id: typeof event.approval_id === "string" ? event.approval_id : "",
-          node_id: String(event.node_id || ""),
-          review: String(event.review || (current.metrics_json?.pending_approval as PendingApprovalMetadata | undefined)?.review || ""),
-        };
-        return {
-          ...current,
-          status: "awaiting_approval",
-          metrics_json: {
-            ...(current.metrics_json || {}),
-            pending_approval: pending,
-          },
-        };
-      }
-
-      return current;
-    });
-  }, [setRun]);
-
-  const streamableStatus = run?.status;
+  const canStream = !!run && LIVE_STATUSES.has(run.status);
   const [streamEpoch, setStreamEpoch] = useState(0);
   // Debounce reconnect toasts — while the backend is unreachable the stream
   // loops every ~3s; surface the warning at most once per 30s.
   const lastDisconnectToastAt = useRef(0);
 
   useEffect(() => {
-    if (
-      !streamableStatus ||
-      !["pending", "running", "awaiting_approval"].includes(streamableStatus)
-    ) {
-      streamAttached.current = false;
-      return;
-    }
-    if (streamAttached.current) return;
-    streamAttached.current = true;
+    if (!canStream) return;
 
+    let streamEnded = false;
     const stream = api.streamRun(
       runId,
-      applyStreamEvent,
+      (event) => {
+        if (event.type === "stream_end") streamEnded = true;
+        applyStreamEvent(event);
+      },
       () => {
+        if (streamEnded) return;
         lastStreamSeq.current = stream.getLastEventId();
-        streamAttached.current = false;
         setStreamEpoch((n) => n + 1);
         const now = Date.now();
         if (now - lastDisconnectToastAt.current >= 30_000) {
@@ -365,9 +332,8 @@ export function RunDetailView({ runId }: { runId: string }) {
     return () => {
       lastStreamSeq.current = stream.getLastEventId();
       stream.close();
-      streamAttached.current = false;
     };
-  }, [runId, streamableStatus, applyStreamEvent, streamEpoch]);
+  }, [runId, canStream, applyStreamEvent, streamEpoch]);
 
   if (loading) {
     return <RunDetailSkeleton />;
@@ -481,38 +447,25 @@ export function RunDetailView({ runId }: { runId: string }) {
   };
 
   const decide = async (approved: boolean) => {
-    if (!pendingApproval?.approval_id) return;
-    setDeciding(approved ? "approve" : "reject");
+    if (deciding || !pendingApproval?.approval_id) return;
+    const targetRunId = run.id;
+    const submission = { runId: targetRunId, action: approved ? "approve" : "reject" } as const;
+    setDeciding(submission);
     const decidedId = pendingApproval.approval_id;
     try {
-      await api.approveRun(runId, {
+      await api.approveRun(targetRunId, {
         approval_id: decidedId,
         approved,
         ...(approved ? {} : { comment: "Rejected by reviewer" }),
       });
-      // Mark resolved so a replayed approval_required can't re-park the run.
-      resolvedApprovalIds.current.add(decidedId);
-      setRun((current) =>
-        current?.id === run.id &&
-        (current.metrics_json?.pending_approval as PendingApprovalMetadata | undefined)?.approval_id === decidedId
-          ? {
-              ...current,
-              status: approved ? "running" : "failed",
-              metrics_json: {
-                ...(current.metrics_json || {}),
-                pending_approval: undefined,
-              },
-            }
-          : current
-      );
+      reconcileDecision(targetRunId, decidedId, approved);
+      await refreshRun(targetRunId, !approved);
       if (approved) toast.success("Approval sent");
       else toast.message("Run rejected");
     } catch (error) {
-      // 409 = the backend already resolved this approval; resync and inform
-      // instead of leaving the stale pending approval panel on screen.
-      if (error instanceof ApiRequestError && error.status === 409) {
-        resolvedApprovalIds.current.add(decidedId);
-        void refetchRun();
+      if (error instanceof ApiRequestError && (error.status === 400 || error.status === 409)) {
+        reconcileDecision(targetRunId, decidedId);
+        await refreshRun(targetRunId, true);
         toast.message("Approval already resolved");
       } else {
         toast.error(
@@ -520,7 +473,7 @@ export function RunDetailView({ runId }: { runId: string }) {
         );
       }
     } finally {
-      setDeciding(null);
+      setDeciding((current) => current === submission ? null : current);
     }
   };
 
