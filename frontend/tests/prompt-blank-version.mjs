@@ -54,13 +54,19 @@ try {
       assert.equal(await template.inputValue(), original);
       assert(await publish.isEnabled(), "the original nonblank template can be published");
 
-      for (const [label, input] of [["whitespace-only", "   "], ["empty", ""]]) {
+      for (const [label, input] of [
+        ["whitespace-only", "   "],
+        ["empty", ""],
+        ["next line (U+0085)", "\u0085"],
+        ["information separators (U+001C–U+001F)", "\u001c\u001d\u001e\u001f"],
+      ]) {
         await template.fill(input);
         await template.blur();
+        assert.equal(await template.inputValue(), input);
         const before = posts.length;
         const enabled = await publish.isEnabled();
         // The API error toast covers Publish on phones, so capture before clicking there.
-        if (screenshotDir && input && width === 390) await captureEditor();
+        if (screenshotDir && label === "whitespace-only" && width === 390) await captureEditor();
         if (enabled) {
           const [response] = await Promise.all([
             page.waitForResponse((response) => isPublish(response.request())),
@@ -87,7 +93,7 @@ try {
           assert.equal(posts.length, before, "a blank version must not POST");
           console.log(`PASS ${width}px ${label}: disabled Publish, inline error, no POST; still v1`);
         }
-        if (screenshotDir && input && width === 1440) await captureEditor();
+        if (screenshotDir && label === "whitespace-only" && width === 1440) await captureEditor();
         if (enabled) {
           await page.mouse.move(0, 0);
           await rejection.waitFor({ state: "hidden" });

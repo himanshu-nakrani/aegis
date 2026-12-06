@@ -21,6 +21,9 @@ import { formatRelativeTime } from "@/lib/format-date";
 
 type VersionDraft = { template: string };
 
+// eslint-disable-next-line no-control-regex -- Match Python str.strip(), which also treats U+001C–U+001F as whitespace.
+const BLANK_TEMPLATE = new RegExp("^[\\p{White_Space}\\u001c-\\u001f]*$", "u");
+
 export default function PromptsPage() {
   const queryClient = useQueryClient();
   const editorRef = useRef<HTMLElement>(null);
@@ -122,7 +125,7 @@ export default function PromptsPage() {
     ? detail.versions.find((version) => version.version === detail.current_version)
     : undefined;
   const editorTemplate = versionDraft?.template ?? currentVersion?.template ?? "";
-  const isEditorTemplateBlank = editorTemplate.trim() === "";
+  const isEditorTemplateBlank = BLANK_TEMPLATE.test(editorTemplate);
   const olderVersions = detail
     ? detail.versions.filter((version) => version.version !== detail.current_version)
     : [];
