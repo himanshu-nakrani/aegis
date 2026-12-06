@@ -136,7 +136,13 @@ try {
       await search.click();
       await alert.waitFor();
       assert.equal(requests.length, before);
-      console.log(`${width}px: fractional and negative bounds, Enter, Clear and incomplete input passed`);
+
+      await minLatency.fill("");
+      await field("Max tokens").fill(String(Number.MAX_SAFE_INTEGER + 1));
+      await search.click();
+      await panel.getByRole("alert").filter({ hasText: "Max tokens: use a smaller whole number." }).waitFor();
+      assert.equal(requests.length, before, "an unsafe integer must not send a request");
+      console.log(`${width}px: fractional, negative, incomplete and unsafe inputs rejected; Enter and Clear passed`);
     } finally {
       await page.close();
     }
