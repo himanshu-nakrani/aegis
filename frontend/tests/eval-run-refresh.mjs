@@ -144,13 +144,51 @@ async function checkRefresh(browser, viewport) {
       headers: { "Access-Control-Allow-Origin": new URL(frontend).origin },
       json: { detail: "Eval history temporarily unavailable" },
     });
+    const comparePanel = panel("Compare");
+    const retry = comparePanel.getByRole("button", { name: "Retry", exact: true });
+    await page.route(historyUrl, unavailable);
+    await tab("Versions").click();
+    await tab("Compare").click();
+    const refreshError = comparePanel.getByText("Couldn't refresh eval history", { exact: true });
+    await refreshError.waitFor();
+    await waitForCount(count, "4");
+    await page.unroute(historyUrl, unavailable);
+    await retry.click();
+    await refreshError.waitFor({ state: "hidden" });
+    console.log(`PASS ${viewport.width}px background Retry: kept 4 cached runs and recovered after 503`);
+
+    await picker.click();
+    await page.getByRole("option", { name: /1\.00$/ }).click();
+    await picker.filter({ hasText: /1\.00$/ }).waitFor();
+    // Simulate the bounded history window dropping the selected run.
+    const omitSelected = async route => {
+      const response = await route.fetch();
+      const history = await response.json();
+      await route.fulfill({ response, json: history.filter(run => run.run_id !== apiRunId) });
+    };
+    await page.route(historyUrl, omitSelected);
+    await tab("Versions").click();
+    await tab("Compare").click();
+    await waitForCount(count, "3");
+    await picker.filter({ hasText: /5\.00$/ }).waitFor();
+    const [comparisonResponse] = await Promise.all([
+      page.waitForResponse(response =>
+        new URL(response.url()).pathname === `${workflowPath}/compare-runs` && response.ok()),
+      comparePanel.getByRole("button", { name: "Compare", exact: true }).click(),
+    ]);
+    const pair = new URL(comparisonResponse.url()).searchParams;
+    assert.notEqual(pair.get("run_b"), apiRunId);
+    assert.notEqual(pair.get("run_a"), pair.get("run_b"));
+    await page.unroute(historyUrl, omitSelected);
+    console.log(`PASS ${viewport.width}px selection: replaced dropped run with an available distinct run`);
+
     await page.route(historyUrl, unavailable);
     await page.reload();
     await showTools();
     await tab("Compare").click();
-    await panel("Compare").getByText("Couldn't load eval history", { exact: true }).waitFor();
+    await comparePanel.getByText("Couldn't load eval history", { exact: true }).waitFor();
     await page.unroute(historyUrl, unavailable);
-    await panel("Compare").getByRole("button", { name: "Retry", exact: true }).click();
+    await retry.click();
     await waitForCount(count, "4");
     console.log(`PASS ${viewport.width}px Retry: recovered eval history after 503`);
   } finally {

@@ -50,22 +50,6 @@ export function RunComparison({ workflowId, embedded = false, active = true }: R
     mutationFn: ({ workflowId, runA, runB }: { workflowId: string; runA: string; runB: string }) =>
       api.compareRuns(workflowId, runA, runB),
   });
-  const submittedPair = compareMutation.variables;
-  const matchesSelection =
-    submittedPair?.workflowId === workflowId && submittedPair.runA === runA && submittedPair.runB === runB;
-  const comparison = matchesSelection ? compareMutation.data : undefined;
-  const comparisonError = matchesSelection && compareMutation.isError
-    ? compareMutation.error.message
-    : null;
-  const loading = matchesSelection && compareMutation.isPending;
-
-  useEffect(() => {
-    if (history.length >= 2 && !runA && !runB) {
-      setRunA(history[1].run_id);
-      setRunB(history[0].run_id);
-    }
-  }, [history, runA, runB]);
-
   const selectedA = useMemo(
     () => history.find((entry) => entry.run_id === runA),
     [history, runA]
@@ -74,13 +58,33 @@ export function RunComparison({ workflowId, embedded = false, active = true }: R
     () => history.find((entry) => entry.run_id === runB),
     [history, runB]
   );
+  useEffect(() => {
+    if (history.length < 2) return;
+    if (!selectedA && !selectedB) {
+      setRunA(history[1].run_id);
+      setRunB(history[0].run_id);
+    } else if (!selectedA) {
+      setRunA((history[0].run_id === runB ? history[1] : history[0]).run_id);
+    } else if (!selectedB) {
+      setRunB((history[0].run_id === runA ? history[1] : history[0]).run_id);
+    }
+  }, [history, runA, runB, selectedA, selectedB]);
+  const canCompare = !!selectedA && !!selectedB && runA !== runB;
+  const submittedPair = compareMutation.variables;
+  const matchesSelection = canCompare &&
+    submittedPair?.workflowId === workflowId && submittedPair.runA === runA && submittedPair.runB === runB;
+  const comparison = matchesSelection ? compareMutation.data : undefined;
+  const comparisonError = matchesSelection && compareMutation.isError
+    ? compareMutation.error.message
+    : null;
+  const loading = matchesSelection && compareMutation.isPending;
   const deltaScore =
     selectedA?.scores.aggregate_score != null && selectedB?.scores.aggregate_score != null
       ? selectedB.scores.aggregate_score - selectedA.scores.aggregate_score
       : null;
 
   const handleCompare = () => {
-    if (!runA || !runB || runA === runB) return;
+    if (!canCompare) return;
     compareMutation.mutate({ workflowId, runA, runB });
   };
 
@@ -88,18 +92,18 @@ export function RunComparison({ workflowId, embedded = false, active = true }: R
     return <LoadingState variant="inline" label="Loading eval history…" />;
   }
 
-  if (history.length < 2 && (historyQuery.isError || historyQuery.isPending)) {
-    return (
+  const historyError = (historyQuery.isError || historyQuery.isPending)
+    ? (
       <InlineQueryError
-        message="Couldn't load eval history"
+        message={historyQuery.data ? "Couldn't refresh eval history" : "Couldn't load eval history"}
         detail={historyQuery.error?.message}
         onRetry={() => void historyQuery.refetch({ cancelRefetch: false })}
       />
-    );
-  }
+    )
+    : null;
 
   if (history.length < 2) {
-    return (
+    return historyError ?? (
       <EmptyState
         compact
         icon={GitCompare}
@@ -126,11 +130,12 @@ export function RunComparison({ workflowId, embedded = false, active = true }: R
         </div>
       )}
 
+      {historyError}
       <InspectorSection title="Select runs">
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2 rounded-xl border border-border bg-surface p-3">
         <div className="min-w-0 space-y-2">
           <Label htmlFor={runAId}>Baseline</Label>
-          <Select value={runA || undefined} onValueChange={setRunA}>
+          <Select value={selectedA?.run_id ?? ""} onValueChange={setRunA}>
             <SelectTrigger id={runAId} className="text-xs">
               <SelectValue placeholder="Select run…" />
             </SelectTrigger>
@@ -151,7 +156,7 @@ export function RunComparison({ workflowId, embedded = false, active = true }: R
 
         <div className="min-w-0 space-y-2">
           <Label htmlFor={runBId}>Compare</Label>
-          <Select value={runB || undefined} onValueChange={setRunB}>
+          <Select value={selectedB?.run_id ?? ""} onValueChange={setRunB}>
             <SelectTrigger id={runBId} className="text-xs">
               <SelectValue placeholder="Select run…" />
             </SelectTrigger>
@@ -178,7 +183,7 @@ export function RunComparison({ workflowId, embedded = false, active = true }: R
       </PanelStatGrid>
       </InspectorSection>
 
-      <Button size="sm" className="w-full justify-center" onClick={handleCompare} disabled={loading || !runA || !runB || runA === runB}>
+      <Button size="sm" className="w-full justify-center" onClick={handleCompare} disabled={loading || !canCompare}>
         <Activity className="h-3.5 w-3.5" />
         {loading ? "Comparing…" : "Compare"}
       </Button>
