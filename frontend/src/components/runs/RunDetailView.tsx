@@ -280,8 +280,6 @@ export function RunDetailView({ runId }: { runId: string }) {
       if (typeof event.approval_id !== "string" || typeof event.approved !== "boolean") return;
       reconcileDecision(runId, event.approval_id, event.approved);
       void refreshRun(runId, !event.approved);
-    } else if (event.type === "run_completed" || event.type === "run_failed" || event.type === "run_cancelled" || event.type === "stream_end") {
-      void refreshRun(runId, true);
     } else if (event.type === "node_started" || event.type === "node_completed") {
       if (event.type === "node_completed") {
         queryClient.setQueryData<WorkflowRun>(queryKey, (current) => current && ({
@@ -310,10 +308,31 @@ export function RunDetailView({ runId }: { runId: string }) {
     if (!canStream) return;
 
     let streamEnded = false;
+    let disposed = false;
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    const reconcileStreamEnd = async () => {
+      await refreshRun(runId, true);
+      if (disposed) return;
+      const state = queryClient.getQueryState<WorkflowRun>(queryKeys.run(runId));
+      if (!state?.data || !LIVE_STATUSES.has(state.data.status)) return;
+      // The stream can close before a recoverable GET failure or between run attempts.
+      recoveryTimer = setTimeout(() => {
+        if (state.status === "error") void reconcileStreamEnd();
+        else setStreamEpoch((n) => n + 1);
+      }, 2000);
+    };
     const stream = api.streamRun(
       runId,
       (event) => {
-        if (event.type === "stream_end") streamEnded = true;
+        if (event.type === "stream_end" || event.type === "run_completed" ||
+            event.type === "run_failed" || event.type === "run_cancelled") {
+          if (streamEnded) return;
+          streamEnded = true;
+          lastStreamSeq.current = stream.getLastEventId();
+          stream.close();
+          void reconcileStreamEnd();
+          return;
+        }
         applyStreamEvent(event);
       },
       () => {
@@ -330,10 +349,12 @@ export function RunDetailView({ runId }: { runId: string }) {
     );
 
     return () => {
+      disposed = true;
+      clearTimeout(recoveryTimer);
       lastStreamSeq.current = stream.getLastEventId();
       stream.close();
     };
-  }, [runId, canStream, applyStreamEvent, streamEpoch]);
+  }, [runId, canStream, applyStreamEvent, queryClient, refreshRun, streamEpoch]);
 
   if (loading) {
     return <RunDetailSkeleton />;

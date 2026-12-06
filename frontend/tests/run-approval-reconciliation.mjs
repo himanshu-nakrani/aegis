@@ -43,7 +43,7 @@ async function until(read, matches, timeout = 5000) {
 
 async function waitForRun(id, status, nodeId) {
   const run = await until(() => request(runPath(id)), (value) =>
-    value.status === status && (!nodeId || pending(value)?.node_id === nodeId), 12000);
+    value.status === status && (!nodeId || pending(value)?.node_id === nodeId), status === "completed" ? 24000 : 12000);
   assert.equal(run.status, status, `Run ${id} never reached ${status}`);
   if (nodeId) assert.equal(pending(run)?.node_id, nodeId);
   return run;
@@ -73,7 +73,7 @@ async function approve(run) {
   await request(`${runPath(run.id)}/approve`, "POST", { approval_id: pending(run).approval_id, approved: true });
 }
 
-async function openRun(context, id) {
+async function openRun(context, id, configure) {
   const page = await context.newPage();
   const streamPath = `${runPath(id)}/stream`;
   // Observe the real proxied frames without blocking or modifying what the app reads.
@@ -102,6 +102,7 @@ async function openRun(context, id) {
       return response;
     };
   }, streamPath);
+  await configure?.(page, streamPath);
   await page.goto(`${frontend}/runs/${id}`);
   await page.getByRole("heading", { name: "Run details" }).waitFor();
   return page;
@@ -163,6 +164,7 @@ async function screenshot(page, width, name, atOutput = false) {
 }
 
 let browser;
+let testPassed = false;
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   if (shots) await mkdir(shots, { recursive: true });
@@ -170,7 +172,7 @@ try {
   const end = ["end", "end"];
   const delayed = await createWorkflow([
     trigger, ["transform", "transform", { template: "Review {{input.text}}" }],
-    ["review", "human_approval"], ["delay", "delay", { delaySeconds: 8 }], end,
+    ["review", "human_approval"], ["delay", "delay", { delaySeconds: 18 }], end,
   ]);
   const consecutive = await createWorkflow([
     trigger, ["review_one", "human_approval"], ["review_two", "human_approval"], end,
@@ -187,14 +189,25 @@ try {
       await waitForRun(parked.id, "running");
       await check(a, width, "external approval updates attached A", running);
       assert.equal((await request(runPath(parked.id))).status, "running");
-      const c = await openRun(context, parked.id);
+      const c = await openRun(context, parked.id, (page, streamPath) =>
+        page.route((url) => url.pathname === streamPath, (route) => route.fulfill({
+          contentType: "text/event-stream",
+          body: 'data: {"type":"stream_end"}\n\n',
+        }), { times: 1 }));
+      await waitForFrame(c, "stream_end");
       await waitForFrame(c, "approval_decision", pending(parked).approval_id);
       await check(c, width, "fresh C stays running after durable decision replay", running, 800);
       assert.equal((await request(runPath(parked.id))).status, "running", "Replay must be checked during the real delay");
       await screenshot(c, width, "fresh-replay", true);
       await c.close();
+      let failedFetches = 0;
+      await a.route(`${api}${runPath(parked.id)}`, (route) => {
+        failedFetches += 1;
+        return route.fulfill({ status: 503 });
+      }, { times: 3 });
       assert((await waitForRun(parked.id, "completed")).completed_at);
-      await check(a, width, "attached A shows canonical completion duration", (ui) => hasStatus(ui, "completed") && hasDuration(ui));
+      await check(a, width, "attached A shows canonical completion duration after failed GETs", (ui) =>
+        failedFetches === 3 && hasStatus(ui, "completed") && hasDuration(ui), 10000);
       await screenshot(a, width, "completed-duration");
       await a.close();
 
@@ -240,15 +253,25 @@ try {
     }
   }
   assert.equal(failures.length, 0, `${failures.length} approval reconciliation checks failed`);
+  testPassed = true;
 } finally {
-  const cleanup = await Promise.allSettled([
-    browser?.close(),
-    (async () => {
-      for (const id of runs) {
-        if (liveStatuses.includes((await request(runPath(id))).status)) await request(runPath(id), "DELETE");
-      }
-      for (const id of workflows) await request(`/api/workflows/${id}`, "DELETE");
-    })(),
-  ]);
-  for (const result of cleanup) if (result.status === "rejected") throw result.reason;
+  const errors = [];
+  const cleanup = async (action) => {
+    try {
+      await action();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
+  await cleanup(() => browser?.close());
+  for (const id of runs) {
+    await cleanup(async () => {
+      if (liveStatuses.includes((await request(runPath(id))).status)) await request(runPath(id), "DELETE");
+    });
+  }
+  for (const id of workflows) await cleanup(() => request(`/api/workflows/${id}`, "DELETE"));
+  if (errors.length > 0) {
+    if (testPassed) throw new AggregateError(errors, "Fixture cleanup failed");
+    console.error("Fixture cleanup failed:", errors);
+  }
 }
