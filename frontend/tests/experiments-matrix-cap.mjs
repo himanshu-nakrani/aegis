@@ -11,6 +11,7 @@ const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const evidence = process.env.EVIDENCE_DIR;
 const experimentsUrl = `${api}/api/experiments`;
 const cap = 10;
+const experimentIds = [];
 const viewports = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
 async function request(path, method = "GET", payload) {
@@ -23,6 +24,18 @@ async function request(path, method = "GET", payload) {
   });
   assert(response.ok, `${method} ${path}: HTTP ${response.status}`);
   if (response.status !== 204) return response.json();
+}
+
+async function waitForExperiments(timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (const id of experimentIds) {
+    for (;;) {
+      const { status } = await request(`/api/experiments/${id}`);
+      if (status === "completed" || status === "failed") break;
+      assert(Date.now() < deadline, `Experiment ${id} still ${status} after ${timeoutMs}ms`);
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
 }
 
 async function openExperiments(page) {
@@ -84,6 +97,7 @@ async function checkWidth(browser, viewport, workflowId) {
         matrix.click(),
       ]);
       status = response.status();
+      if (response.ok()) experimentIds.push((await response.json()).id);
       await page.getByText(/Matrix started|capped|Failed/).first().waitFor();
       await screenshot(page, run, "launch", width);
     }
@@ -136,6 +150,7 @@ try {
 } finally {
   try {
     await browser?.close();
+    await waitForExperiments();
   } finally {
     if (workflow) await request(`/api/workflows/${workflow.id}`, "DELETE");
   }
