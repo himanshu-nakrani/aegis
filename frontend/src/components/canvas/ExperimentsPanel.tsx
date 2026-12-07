@@ -28,6 +28,7 @@ import { DatasetExamples } from "@/components/runs/DatasetExamples";
 interface ExperimentsPanelProps {
   workflowId: string;
   currentVersionId?: string;
+  active: boolean;
 }
 
 type PendingAction =
@@ -102,7 +103,7 @@ function verdictBadge(exp: Experiment) {
 }
 
 /** Golden datasets + batch/regression experiments for one workflow. */
-export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPanelProps) {
+export function ExperimentsPanel({ workflowId, currentVersionId, active }: ExperimentsPanelProps) {
   const queryClient = useQueryClient();
   const [newDatasetName, setNewDatasetName] = useState("");
   const [selectedDataset, setSelectedDataset] = useState<string>("");
@@ -133,8 +134,10 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   } = useQuery({
     queryKey: queryKeys.experiments(workflowId),
     queryFn: () => api.listExperiments(workflowId),
+    enabled: active,
+    staleTime: 0,
     refetchInterval: (query) =>
-      (query.state.data || []).some((e) => ["pending", "running"].includes(e.status))
+      active && (query.state.data || []).some((e) => ["pending", "running"].includes(e.status))
         ? 4000
         : false,
   });
