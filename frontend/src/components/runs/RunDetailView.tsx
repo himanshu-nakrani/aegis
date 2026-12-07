@@ -159,14 +159,18 @@ export function RunDetailView({ runId }: { runId: string }) {
   const [queueingReview, setQueueingReview] = useState(false);
   // Enqueue is deduped per run whatever the task status, so any existing task
   // means the run has already been sent to review.
-  const reviewTaskQuery = useQuery({
+  const reviewTaskQuery = useQuery<AnnotationTask | null>({
     queryKey: queryKeys.runReviewTask(runId),
     queryFn: async ({ signal }) =>
       (await api.listAnnotationQueue({ run_id: runId, limit: 1 }, { signal })).items[0] ?? null,
     enabled: Boolean(run),
     staleTime: 0,
   });
-  const reviewStatus = reviewTaskQuery.data?.status ?? null;
+  const reviewStatus = reviewTaskQuery.data?.status;
+  const canQueueForReview = !queueingReview && reviewTaskQuery.data === null &&
+    reviewTaskQuery.isSuccess && !reviewTaskQuery.isFetching;
+  const reviewStatusLoadFailed = reviewTaskQuery.data == null &&
+    (reviewTaskQuery.isError || (reviewTaskQuery.isPending && reviewTaskQuery.isFetched));
   useEffect(() => {
     setSelectedDataset("");
     setCopiedDataset("");
@@ -449,7 +453,7 @@ export function RunDetailView({ runId }: { runId: string }) {
   };
 
   const queueForReview = async () => {
-    if (queueingReview || reviewStatus) return;
+    if (!canQueueForReview) return;
     setQueueingReview(true);
     try {
       const result = await api.enqueueAnnotation({ run_id: run.id });
@@ -653,7 +657,7 @@ export function RunDetailView({ runId }: { runId: string }) {
             <Button
               variant="outline"
               size="sm"
-              disabled={queueingReview || reviewTaskQuery.isLoading || reviewStatus !== null}
+              disabled={!canQueueForReview}
               onClick={() => void queueForReview()}
             >
               <ClipboardList className="h-4 w-4" />
@@ -663,6 +667,12 @@ export function RunDetailView({ runId }: { runId: string }) {
         </div>
         {feedbackLoadFailed && (
           <InlineQueryError message="Couldn't load run rating" onRetry={() => void runRatingQuery.refetch()} />
+        )}
+        {reviewStatusLoadFailed && (
+          <InlineQueryError
+            message="Couldn't load review status"
+            onRetry={() => void reviewTaskQuery.refetch({ cancelRefetch: false })}
+          />
         )}
         <div className="space-y-2 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center gap-2">
