@@ -14,11 +14,12 @@ export function DatasetExamples({ datasetId }: { datasetId: string }) {
   });
   if (query.isPending && !query.isFetched) return <p className="text-xs text-muted">Loading dataset examples…</p>;
   if (query.isError || !query.data) {
+    const retryState = query.isFetching ? "retrying" : query.isError && query.errorUpdateCount > 1 ? "failed" : "idle";
     return (
       <InlineQueryError
         message="Couldn't load dataset examples"
         retryLabel="Retry dataset examples"
-        retrying={query.isFetching}
+        retryState={retryState}
         onRetry={() => void query.refetch({ cancelRefetch: false })}
       />
     );

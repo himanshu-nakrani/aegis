@@ -13,14 +13,15 @@ export function InlineQueryError({
   onRetry,
   detail,
   retryLabel = "Retry",
-  retrying,
+  retryState,
 }: {
   message: string;
   onRetry: () => void;
   detail?: string;
   retryLabel?: string;
-  retrying?: boolean;
+  retryState?: "idle" | "retrying" | "failed";
 }) {
+  const retrying = retryState === "retrying";
   return (
     <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-1.5">
       <p className="text-xs text-destructive" title={detail}>
@@ -35,8 +36,10 @@ export function InlineQueryError({
       >
         {retrying ? "Retrying…" : retryLabel}
       </Button>
-      {retrying !== undefined && (
-        <span role="status" className="sr-only">{retrying ? "Retry in progress" : ""}</span>
+      {retryState !== undefined && (
+        <span role="status" className="sr-only">
+          {retrying ? "Retry in progress" : retryState === "failed" ? "Retry failed. Try again." : ""}
+        </span>
       )}
     </div>
   );

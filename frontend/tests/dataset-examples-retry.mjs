@@ -44,6 +44,14 @@ async function expectExample(page) {
   await page.getByText(`Expected: ${exampleOutput}`, { exact: true }).waitFor();
 }
 
+function unavailable(route, frontend) {
+  return route.fulfill({
+    status: 503,
+    headers: { "access-control-allow-origin": frontend },
+    json: { detail: "Dataset unavailable" },
+  });
+}
+
 async function screenshot(page, name) {
   if (!evidence) return;
   await page.evaluate(() => document.fonts.ready);
@@ -86,11 +94,7 @@ async function checkWidth(browser, build, frontend, viewport, workflow, dataset)
         return route.continue();
       }
       initialRequests++;
-      await route.fulfill({
-        status: 503,
-        headers: { "access-control-allow-origin": frontend },
-        json: { detail: "Dataset unavailable" },
-      });
+      await unavailable(route, frontend);
     });
 
     await selectDataset(page, frontend, workflow, dataset);
@@ -138,6 +142,36 @@ async function checkWidth(browser, build, frontend, viewport, workflow, dataset)
   }
 }
 
+async function checkRetryFailure(browser, build, frontend, viewport, workflow, dataset) {
+  const page = await browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: viewport.width === 390 });
+  page.setDefaultTimeout(10_000);
+  try {
+    let attempts = 0;
+    await page.route(`${api}/api/datasets/${dataset.id}`, route => {
+      if (route.request().method() !== "GET") return route.continue();
+      attempts++;
+      return unavailable(route, frontend);
+    });
+    await selectDataset(page, frontend, workflow, dataset);
+    const retry = page.getByRole("button", { name: "Retry dataset examples", exact: true });
+    await retry.waitFor();
+    assert.equal(attempts, 3);
+    const status = page.getByRole("status").filter({ hasText: "Retry failed. Try again." });
+    assert.equal(await status.count(), 0, "the initial failure is not a failed retry");
+    const button = await retry.elementHandle();
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Retrying…", exact: true }).waitFor();
+    await status.waitFor();
+    assert.equal(attempts, 6);
+    assert(await retry.isEnabled());
+    assert(await button.evaluate(el => document.activeElement === el));
+    console.log(`PASS ${build} ${viewport.width}px: a failed retry announces the outcome and re-enables the same focused button`);
+  } finally {
+    await page.close();
+  }
+}
+
 let workflow;
 let dataset;
 let browser;
@@ -164,6 +198,7 @@ try {
     for (const viewport of viewports) {
       try {
         await checkWidth(browser, build, frontend, viewport, workflow, dataset);
+        await checkRetryFailure(browser, build, frontend, viewport, workflow, dataset);
       } catch (error) {
         console.error(`FAIL ${build} ${viewport.width}px: ${error}`);
         process.exitCode = 1;
