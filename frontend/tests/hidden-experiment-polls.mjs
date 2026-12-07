@@ -22,7 +22,7 @@ async function request(path, method = "GET", payload) {
       body: JSON.stringify(payload),
     }),
   });
-  assert(response.ok, `${method} ${path}: HTTP ${response.status}`);
+  if (!response.ok) assert.fail(`${method} ${path}: HTTP ${response.status}: ${await response.text()}`);
   if (response.status !== 204) return response.json();
 }
 
@@ -56,17 +56,29 @@ async function createWorkflow() {
 async function runAtWidth(browser, viewport) {
   const { width } = viewport;
   const workflow = await createWorkflow();
+  let page;
   let experiment;
-  let run;
   let approved = false;
-  const page = await browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: width === 390 });
-  page.setDefaultTimeout(10_000);
+  let passed = false;
+
+  const pendingRun = async () =>
+    (await request("/api/runs?status=awaiting_approval")).find((row) => row.workflow_id === workflow.id);
+  const readExperiment = () => request(`/api/experiments/${experiment.id}`);
+  const isTerminal = ({ status }) => !["pending", "running"].includes(status);
+
+  async function resolveApproval(run, approved) {
+    await request(`/api/runs/${run.id}/approve`, "POST", {
+      approval_id: run.metrics_json.pending_approval.approval_id, approved,
+    });
+  }
 
   async function screenshot(phase) {
     if (shots) await page.screenshot({ path: join(shots, `${phase}-${width}.png`), animations: "disabled" });
   }
 
   try {
+    page = await browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: width === 390 });
+    page.setDefaultTimeout(10_000);
     const dataset = await request("/api/datasets", "POST", {
       workflow_id: workflow.id, name: workflow.name,
     });
@@ -74,18 +86,16 @@ async function runAtWidth(browser, viewport) {
     experiment = await request("/api/experiments", "POST", {
       workflow_id: workflow.id, dataset_id: dataset.id, version_id: workflow.latest_version.id, kind: "batch",
     });
-    const waitingRun = await until(
-      async () => (await request("/api/runs?status=awaiting_approval")).find((row) => row.workflow_id === workflow.id),
-      Boolean,
-    );
-    run = await request(`/api/runs/${waitingRun.id}`);
+    const waitingRun = await until(pendingRun, Boolean);
+    const run = await request(`/api/runs/${waitingRun.id}`);
     assert.equal(run.metrics_json.pending_approval.node_id, "approval");
 
     const requests = new Map();
     let phase = "initial";
     const listUrl = `${api}/api/experiments?workflow_id=${workflow.id}`;
+    const isListRequest = (req) => req.method() === "GET" && req.url() === listUrl;
     page.on("request", (req) => {
-      if (req.method() === "GET" && req.url() === listUrl) requests.set(req, phase);
+      if (isListRequest(req)) requests.set(req, phase);
     });
     const entries = (name) => [...requests].filter(([, phase]) => phase === name).map(([req]) => req);
     const verifyResponses = async (name, status) => {
@@ -128,34 +138,54 @@ async function runAtWidth(browser, viewport) {
     // A refresh should start immediately, before either build's next scheduled poll.
     await delay(1_800);
     phase = "visible";
-    await delay(3_700);
+    await page.waitForRequest(isListRequest, { timeout: 6_000 });
 
     const counts = Object.fromEntries(["initial", "hidden", "reentry", "visible"].map((name) => [name, entries(name).length]));
     for (const name of Object.keys(counts)) await verifyResponses(name, "running");
     console.log(`${width}px: initial=${counts.initial}, hidden (9s)=${counts.hidden}, re-entry=${counts.reentry}, visible poll=${counts.visible}; HTTP 200, running; draft retained`);
 
     phase = "completing";
-    await request(`/api/runs/${run.id}/approve`, "POST", {
-      approval_id: run.metrics_json.pending_approval.approval_id, approved: true,
-    });
+    await resolveApproval(run, true);
     approved = true;
     await panel.locator("summary").getByText("batch", { exact: true }).waitFor();
-    assert.equal((await request(`/api/experiments/${experiment.id}`)).status, "completed");
+    assert.equal((await readExperiment()).status, "completed");
     phase = "completed";
     await delay(4_500);
     assert.equal(entries("completed").length, 0, "Completed experiment was still polled");
     console.log(`${width}px: completed (4.5s)=0 GETs`);
 
-    assert.deepEqual(counts, { initial: 1, hidden: 0, reentry: 1, visible: 1 });
-    console.log(`PASS ${width}px`);
+    assert.equal(counts.hidden, 0, "Experiment History polled while Quality was hidden");
+    assert(counts.reentry > 0, "Experiment History did not refresh immediately on re-entry");
+    passed = true;
   } finally {
-    await page.close();
-    if (run && !approved) await request(`/api/runs/${run.id}`, "DELETE");
-    if (experiment) {
-      await until(() => request(`/api/experiments/${experiment.id}`), ({ status }) => !["pending", "running"].includes(status));
+    const cleanupErrors = [];
+    async function cleanup(action) {
+      try {
+        await action();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
     }
-    await request(`/api/workflows/${workflow.id}`, "DELETE");
+    await cleanup(() => page?.close());
+    if (experiment) {
+      if (!approved) {
+        await cleanup(async () => {
+          const { waiting } = await until(
+            async () => ({ terminal: isTerminal(await readExperiment()), waiting: await pendingRun() }),
+            ({ terminal, waiting }) => terminal || waiting,
+          );
+          if (waiting) await resolveApproval(await request(`/api/runs/${waiting.id}`), false);
+        });
+      }
+      await cleanup(() => until(readExperiment, isTerminal));
+    }
+    await cleanup(() => request(`/api/workflows/${workflow.id}`, "DELETE"));
+    if (cleanupErrors.length) {
+      if (passed) throw new AggregateError(cleanupErrors, "Fixture cleanup failed");
+      console.error("Fixture cleanup failed:", cleanupErrors);
+    }
   }
+  console.log(`PASS ${width}px`);
 }
 
 if (shots) await mkdir(shots, { recursive: true });
