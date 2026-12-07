@@ -73,13 +73,13 @@ try {
         const passed = disabled && writes === 0 && shown && invalid && linked && helpLinked;
         console.log(`${passed ? "PASS" : "FAIL"} ${width}px ${value || "(blank)"}: Save disabled=${disabled}; writes=${writes}; error visible=${shown}, aria-invalid=${invalid}, error linked=${linked}, help linked=${helpLinked}`);
         if (!passed) process.exitCode = 1;
-      }
 
-      await field.fill("12.5");
-      assert(await save.isEnabled(), "a valid decimal enables Save");
-      assert.notEqual(await field.getAttribute("aria-invalid"), "true", "a valid edit clears aria-invalid");
-      assert(await error.isHidden(), "a valid edit clears the error");
-      assert.equal(await field.getAttribute("aria-describedby"), await form.getByText(helpText).getAttribute("id"));
+        await field.fill("12.5");
+        assert(await save.isEnabled(), "a valid decimal enables Save");
+        assert.notEqual(await field.getAttribute("aria-invalid"), "true", "a valid edit clears aria-invalid");
+        assert(await error.isHidden(), "a valid edit clears the error");
+        assert.equal(await field.getAttribute("aria-describedby"), await form.getByText(helpText).getAttribute("id"));
+      }
       await field.fill(initial);
       assert(await save.isDisabled(), "reverting to the saved rate disables Save");
       await page.waitForLoadState("networkidle");
