@@ -30,6 +30,7 @@ async function checkWidth(browser, viewport) {
   const page = await browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: width === 390 });
   page.setDefaultTimeout(10_000);
   let workflow;
+  let testFailed = false;
   try {
     const suffix = randomUUID().slice(0, 8);
     workflow = await request("/api/workflows", "POST", {
@@ -84,9 +85,9 @@ async function checkWidth(browser, viewport) {
     const regression = page.getByRole("button", { name: "Regression", exact: true });
     const matrix = page.getByRole("button", { name: "Matrix (2 models)", exact: true });
     const launches = [batch, regression, matrix];
-    const alert = page.getByRole("alert").filter({ hasText: guidance });
+    const hint = page.getByRole("status").filter({ hasText: guidance });
     const disabled = await Promise.all(launches.map((button) => button.isDisabled()));
-    const guidanceVisible = await alert.isVisible();
+    const guidanceVisible = await hint.isVisible();
     await batch.evaluate((button) => button.scrollIntoView({ block: "center" }));
     await screenshot("empty");
 
@@ -116,7 +117,7 @@ async function checkWidth(browser, viewport) {
     // Wait for the list query's count as well as the separate examples detail query.
     await datasetPicker.getByText(`${dataset.name} (1)`, { exact: true }).waitFor();
     await page.getByText(`${dataset.name} · 1 examples`, { exact: true }).waitFor();
-    await alert.waitFor({ state: "hidden" });
+    await hint.waitFor({ state: "hidden" });
     const enabled = await Promise.all(launches.map((button) => button.isEnabled()));
     assert.deepEqual(enabled, [true, true, true], "Adding the first example must enable all configured launch modes");
     console.log(`${width}px after first example: HTTP ${added.status()}; selected dataset count=1; Batch/Regression/Matrix enabled=${enabled.join("/")}; cumulative dataset list/detail GETs=${datasetListReads}/${datasetDetailReads}`);
@@ -124,14 +125,22 @@ async function checkWidth(browser, viewport) {
     assert.deepEqual(disabled, [true, true, true], "Known-empty dataset must disable every launch mode");
     assert(guidanceVisible, "Missing inline empty-dataset guidance");
     assert.equal(emptyPosts, 0, "A known-empty dataset must not send an experiment POST");
-    console.log(`PASS ${width}px`);
+  } catch (error) {
+    testFailed = true;
+    throw error;
   } finally {
     try {
-      await page.close();
-    } finally {
-      if (workflow) await request(`/api/workflows/${workflow.id}`, "DELETE");
+      try {
+        await page.close();
+      } finally {
+        if (workflow) await request(`/api/workflows/${workflow.id}`, "DELETE");
+      }
+    } catch (error) {
+      if (!testFailed) throw error;
+      console.error(`${width}px cleanup also failed:`, error);
     }
   }
+  console.log(`PASS ${width}px`);
 }
 
 let browser;

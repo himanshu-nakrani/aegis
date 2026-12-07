@@ -572,9 +572,9 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           Batch scores the current version on the dataset. Regression compares it against a
           baseline version and renders a pass/fail verdict.
         </p>
-        {datasetIsEmpty && (
-          <p role="alert" className="text-caption">Add an example to this dataset to run an experiment.</p>
-        )}
+        <p role="status" className="text-caption empty:sr-only">
+          {datasetIsEmpty && "Add an example to this dataset to run an experiment."}
+        </p>
         <div className="flex flex-col gap-2">
           <Button
             variant="outline"
