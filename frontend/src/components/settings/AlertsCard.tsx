@@ -103,6 +103,7 @@ export function AlertsCard() {
     () =>
       rules.some(
         (rule) =>
+          rule.workflow_id === null &&
           rule.metric === metric &&
           rule.operator === operator &&
           rule.threshold === thresholdValue &&
@@ -115,7 +116,7 @@ export function AlertsCard() {
   );
 
   const create = async () => {
-    if (saving) return;
+    if (saving || draftIsDuplicate) return;
     if (!thresholdIsValid) {
       toast.error("Threshold must be a number");
       return;
