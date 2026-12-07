@@ -88,13 +88,20 @@ async function checkRows(phase, expected, screenshotName) {
 
       let pass = (await rows.count()) === expected.length;
       for (const { scope, disabled } of expected) {
-        const labels = section.getByText(scope, { exact: true });
-        const matches = await labels.count();
-        let detail = `${matches} label (expected 1)`;
-        let ok = matches === 1;
+        const row = rows.filter({ has: page.getByText(scope, { exact: true }) });
+        const label = row.getByText(scope, { exact: true });
+        const labels = await section.getByText(scope, { exact: true }).count();
+        const matchingRows = await row.count();
+        let detail = `${labels} label, in ${matchingRows} rule row (expected 1 each)`;
+        let ok = labels === 1 && matchingRows === 1;
+        if (ok) {
+          const checked = await row.getByRole("switch").getAttribute("aria-checked");
+          detail += `, switch ${checked === "true" ? "on" : "off"} (expected ${disabled ? "off" : "on"})`;
+          ok = checked === String(!disabled);
+        }
         if (ok && disabled) {
-          const decoration = await labels.evaluate((node) => getComputedStyle(node).textDecorationLine);
-          detail += `, text-decoration ${decoration} (expected none on a disabled rule)`;
+          const decoration = await label.evaluate((node) => getComputedStyle(node).textDecorationLine);
+          detail += `, label text-decoration ${decoration} (expected none)`;
           ok = decoration === "none";
         }
         console.log(`${width}px ${phase} "${scope}": ${detail}`);
