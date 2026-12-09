@@ -1162,6 +1162,11 @@ export const api = {
         acknowledge_unvalidated: adoptionMode === "unvalidated",
       }),
     }),
+  createReleaseCheck: (repairId: string, datasetId: string, datasetRevision: number) =>
+    request<ReleaseCheckResult>(`/api/run-repairs/${repairId}/release-checks`, {
+      method: "POST",
+      body: JSON.stringify({ dataset_id: datasetId, dataset_revision: datasetRevision }),
+    }),
   getRunLlmCalls: (id: string) => request<LlmCall[]>(`/api/runs/${id}/llm-calls`),
   // Datasets & experiments
   listDatasets: (workflowId: string) =>
@@ -1372,10 +1377,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  publishVersion: (workflowId: string, versionId: string) =>
+  publishVersion: (workflowId: string, versionId: string, releaseCheckId?: string) =>
     request<{ published_version_id: string; published_version_number: number }>(
       `/api/workflows/${workflowId}/publish`,
-      { method: "POST", body: JSON.stringify({ version_id: versionId }) }
+      { method: "POST", body: JSON.stringify({ version_id: versionId, release_check_id: releaseCheckId }) }
     ),
   getOpsConfig: () => request<OpsConfig>("/api/meta/ops-config"),
   updateOnlineEvalSampleRate: (rate: number) =>
@@ -1840,6 +1845,16 @@ export interface RunRepairDetail extends RunRepair {
   proposal: RepairProposal | null;
   diagnosis_job: RepairDiagnosisJob | null;
   validations: RepairValidation[];
+}
+
+export interface ReleaseCheckResult {
+  id: string;
+  status: string;
+  publishable: boolean;
+  summary: RepairValidation["summary"];
+  snapshot_id: string;
+  base_manifest_id: string;
+  candidate_manifest_id: string;
 }
 
 export interface KnowledgeSource {
