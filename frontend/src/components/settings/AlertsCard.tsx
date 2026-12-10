@@ -341,15 +341,18 @@ export function AlertsCard() {
                 key={rule.id}
                 className="group flex flex-col gap-2 rounded-md border border-border bg-surface-input px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
               >
-                <span
-                  className={cn(
-                    "break-words font-mono text-xs text-foreground",
-                    !rule.enabled && "text-muted line-through"
-                  )}
-                >
-                  {condition}
-                  {rule.channel_url ? " · webhook" : ""}
-                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <p
+                    className={cn(
+                      "break-words font-mono text-xs text-foreground",
+                      !rule.enabled && "text-muted line-through"
+                    )}
+                  >
+                    {condition}
+                    {rule.channel_url ? " · webhook" : ""}
+                  </p>
+                  <p className="break-words text-2xs text-muted">{scope || "All workflows"}</p>
+                </div>
                 <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
                   {rule.last_fired_at && (
                     <Badge variant="warning" title={formatFullTimestamp(rule.last_fired_at)}>
