@@ -476,6 +476,7 @@ export function OpsConfigCard() {
   const percentage = percentageDraft ?? String(Number(((data?.online_eval_sample_rate ?? 0) * 100).toFixed(8)));
   const parsedPercentage = Number(percentage);
   const validPercentage = percentage.trim() !== "" && Number.isFinite(parsedPercentage) && parsedPercentage >= 0 && parsedPercentage <= 100;
+  const showPercentageError = percentageDraft !== null && !validPercentage;
 
   async function saveSamplingRate() {
     if (!validPercentage) return;
@@ -521,8 +522,11 @@ export function OpsConfigCard() {
                 value={percentage}
                 onChange={(event) => setPercentageDraft(event.target.value)}
                 disabled={saving}
-                aria-describedby={`${sampleRateId}-help`}
-                className="w-28 font-mono"
+                aria-invalid={showPercentageError || undefined}
+                aria-describedby={showPercentageError
+                  ? `${sampleRateId}-error ${sampleRateId}-help`
+                  : `${sampleRateId}-help`}
+                className="w-28 font-mono aria-[invalid=true]:border-destructive"
               />
               <Button
                 type="submit"
@@ -532,6 +536,11 @@ export function OpsConfigCard() {
                 {saving ? "Saving…" : "Save"}
               </Button>
             </div>
+            {showPercentageError && (
+              <p id={`${sampleRateId}-error`} role="alert" className="text-xs text-destructive">
+                Enter a percentage from 0 to 100
+              </p>
+            )}
             <p id={`${sampleRateId}-help`} className="max-w-xl text-xs text-muted">
               Sampled runs add a judge-model call and token cost. 0% disables sampling; 100% scores
               every eligible run. Changes apply without a restart.
