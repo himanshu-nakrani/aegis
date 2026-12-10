@@ -212,7 +212,7 @@ export function WorkflowQualityPanel({ workflowId, currentVersionId, active }: W
       )}
 
       <InspectorSection title="Experiments">
-        <ExperimentsPanel workflowId={workflowId} currentVersionId={currentVersionId} />
+        <ExperimentsPanel workflowId={workflowId} currentVersionId={currentVersionId} active={active} />
       </InspectorSection>
 
       <Button asChild variant="outline" size="sm" className="w-full">
