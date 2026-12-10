@@ -128,13 +128,21 @@ function LabelForm({
           value={draft.datasetId}
           onValueChange={(value) => setDraft((d) => ({ ...d, datasetId: value }))}
         >
-          <SelectTrigger size="sm" aria-label="Target dataset">
+          <SelectTrigger
+            size="sm"
+            className="max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+            aria-label="Target dataset"
+          >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="max-w-[calc(100vw-20px)]">
             <SelectItem value="default">Review queue dataset (default)</SelectItem>
             {(datasetsQuery.data ?? []).map((dataset) => (
-              <SelectItem key={dataset.id} value={dataset.id}>
+              <SelectItem
+                key={dataset.id}
+                value={dataset.id}
+                className="[overflow-wrap:anywhere]"
+              >
                 {dataset.name} ({dataset.item_count})
               </SelectItem>
             ))}
