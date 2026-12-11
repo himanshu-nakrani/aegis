@@ -16,7 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
+import { api, ApiRequestError } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { toast } from "sonner";
 import { formatShortcutKeys } from "@/lib/shortcuts";
@@ -64,9 +64,12 @@ export function HeaderActions({
       setDeployOpen(true);
     },
     onError: (error) => {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to publish version"
-      );
+      let message = error instanceof Error ? error.message : "Failed to publish version";
+      // Check for release check required error (409 with code release_check_required)
+      if (error instanceof ApiRequestError && error.status === 409 && error.message === "release_check_required") {
+        message = "A passing release check is required to publish this version. Open the repair to run a release check first.";
+      }
+      toast.error(message);
     },
   });
 

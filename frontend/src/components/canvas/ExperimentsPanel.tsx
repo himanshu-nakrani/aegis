@@ -28,6 +28,7 @@ import { DatasetExamples } from "@/components/runs/DatasetExamples";
 interface ExperimentsPanelProps {
   workflowId: string;
   currentVersionId?: string;
+  active: boolean;
 }
 
 const MIN_MATRIX_MODELS = 2;
@@ -106,7 +107,7 @@ function verdictBadge(exp: Experiment) {
 }
 
 /** Golden datasets + batch/regression experiments for one workflow. */
-export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPanelProps) {
+export function ExperimentsPanel({ workflowId, currentVersionId, active }: ExperimentsPanelProps) {
   const queryClient = useQueryClient();
   const [newDatasetName, setNewDatasetName] = useState("");
   const [selectedDataset, setSelectedDataset] = useState<string>("");
@@ -124,6 +125,8 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   const {
     data: datasets = [],
     isError: datasetsError,
+    isSuccess: datasetsLoaded,
+    isFetching: datasetsFetching,
     refetch: refetchDatasets,
   } = useQuery({
     queryKey: queryKeys.datasets(workflowId),
@@ -137,8 +140,10 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   } = useQuery({
     queryKey: queryKeys.experiments(workflowId),
     queryFn: () => api.listExperiments(workflowId),
+    enabled: active,
+    staleTime: 0,
     refetchInterval: (query) =>
-      (query.state.data || []).some((e) => ["pending", "running"].includes(e.status))
+      active && (query.state.data || []).some((e) => ["pending", "running"].includes(e.status))
         ? 4000
         : false,
   });
@@ -181,6 +186,9 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
     matrixModels.length >= MIN_MATRIX_MODELS && matrixModels.length <= MAX_MATRIX_MODELS;
 
   const activeDataset = selectedDataset || datasets[0]?.id || "";
+  const activeDatasetRow = datasets.find((dataset) => dataset.id === activeDataset);
+  const datasetIsEmpty = datasetsLoaded && !datasetsFetching && activeDatasetRow?.item_count === 0;
+  const canLaunch = pending === null && !datasetIsEmpty;
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.datasets(workflowId) });
@@ -314,7 +322,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   };
 
   const launch = async (kind: "batch" | "regression") => {
-    if (pending) return;
+    if (!canLaunch) return;
     if (!activeDataset || !currentVersionId) {
       toast.error("Save the workflow and pick a dataset first");
       return;
@@ -343,7 +351,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
 
   /** Run the dataset once per selected model and compare per-model metrics. */
   const launchMatrix = async () => {
-    if (pending) return;
+    if (!canLaunch) return;
     if (!activeDataset || !currentVersionId) {
       toast.error("Save the workflow and pick a dataset first");
       return;
@@ -576,13 +584,16 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           Batch scores the current version on the dataset. Regression compares it against a
           baseline version and renders a pass/fail verdict.
         </p>
+        <p role="status" className="text-caption empty:sr-only">
+          {datasetIsEmpty && "Add an example to this dataset to run an experiment."}
+        </p>
         <div className="flex flex-col gap-2">
           <Button
             variant="outline"
             size="sm"
             className="w-full justify-center"
             onClick={() => void launch("batch")}
-            disabled={pending !== null}
+            disabled={!canLaunch}
           >
             <FlaskConical className="h-3.5 w-3.5" />
             {pending === "batch" ? "Starting…" : "Batch"}
@@ -610,7 +621,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
             size="sm"
             className="w-full justify-center"
             onClick={() => void launch("regression")}
-            disabled={pending !== null}
+            disabled={!canLaunch}
           >
             {pending === "regression" ? "Starting…" : "Regression"}
           </Button>
@@ -683,7 +694,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
                   size="sm"
                   className="w-full justify-center"
                   onClick={() => void launchMatrix()}
-                  disabled={pending !== null || !matrixSelectionValid}
+                  disabled={!canLaunch || !matrixSelectionValid}
                 >
                   {pending === "matrix"
                     ? "Starting…"

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Wrench } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SectionCard } from "@/components/ui/section-card";
@@ -89,6 +90,8 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const [mode, setMode] = useState<RepairValidationOptions["mode"]>("paired");
   const [useHistory, setUseHistory] = useState(false);
   const [datasetId, setDatasetId] = useState("");
+  const [releaseCheckId, setReleaseCheckId] = useState<string | null>(null);
+  const [releaseCheckDatasetId, setReleaseCheckDatasetId] = useState("");
   const [approved, setApproved] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
   const detail = useQuery({
@@ -393,16 +396,113 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
             <p className="break-words text-xs text-muted">{source.data?.status}: {source.data?.final_output ?? "No recorded output"}</p>
             {repair.source_run_id && <Link className="text-xs underline" href={`/runs/${repair.source_run_id}`}>Open run trace</Link>}
           </details>
-          {repair.state === "adopted" ? <p className="text-sm font-medium">Draft updated ({repair.adoption_mode}). <Link className="underline" href={`/workflows/${id}`}>Open selected draft in canvas</Link></p> : !active(latest.status) && <>
-            <p className="text-xs text-muted">Published version and schedules stay unchanged.</p>
-            {latest.status === "passed" ? <Button size="sm" disabled={busy}
-              onClick={() => action.mutate(() => api.adoptRepair(repairId, repair.base_draft_revision, "validated"))}>Adopt as draft</Button>
-              : <div className="space-y-2">
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} /> No successful repair has been established.</label>
-                <Button size="sm" variant="outline" disabled={busy || !ack}
-                  onClick={() => action.mutate(() => api.adoptRepair(repairId, repair.base_draft_revision, "unvalidated"))}>Use candidate as unvalidated draft</Button>
-              </div>}
-          </>}
+          {repair.state === "adopted" && repair.candidate_version_id && (
+            <div className="space-y-4">
+              <p className="text-sm font-medium">Draft updated ({repair.adoption_mode}). <Link className="underline" href={`/workflows/${id}`}>Open selected draft in canvas</Link></p>
+              {!releaseCheckId && (
+                <div className="space-y-3 rounded border border-border p-3">
+                  <p className="text-sm font-medium">Publish evaluated version</p>
+                  <p className="text-xs text-muted">Run a release check to verify the repair against a held-out regression dataset before publishing.</p>
+                  <label className="block text-sm">Regression dataset
+                    <select className="mt-1 block w-full rounded border border-border bg-surface-input p-2" value={releaseCheckDatasetId}
+                      onChange={(event) => setReleaseCheckDatasetId(event.target.value)}>
+                      <option value="">Select an owned dataset</option>
+                      {datasets.data?.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.item_count} cases</option>)}
+                    </select>
+                  </label>
+                  {releaseCheckDatasetId && dataset?.data && (
+                    <details className="rounded border border-border p-2 text-xs">
+                      <summary>Evaluation data preview · dataset revision {dataset.data.revision}</summary>
+                      <p className="mt-1 text-muted">Release check validates the adopted draft against this held-out dataset.</p>
+                    </details>
+                  )}
+                  <Button size="sm" disabled={!releaseCheckDatasetId || !dataset?.data || action.isPending}
+                    onClick={async () => {
+                      try {
+                        const result = await api.createReleaseCheck(repairId, releaseCheckDatasetId, dataset!.data!.revision);
+                        setReleaseCheckId(result.id);
+                        client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
+                        toast.success("Release check started");
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : "Failed to start release check");
+                      }
+                    }}>
+                    Run release check
+                  </Button>
+                </div>
+              )}
+              {releaseCheckId && (
+                <div className="space-y-3">
+                  {(() => {
+                    // Find the validation that matches the release check we created
+                    const releaseValidation = repair.validations.find((v) => v.id === releaseCheckId);
+                    const status = releaseValidation?.status ?? "queued";
+                    if (active(status)) {
+                      return <p className="text-sm text-muted">Release check {status}...</p>;
+                    }
+                    if (status === "passed") {
+                      return (
+                        <div className="space-y-2">
+                          <p className="text-sm font-medium text-green-600">Release check passed</p>
+                          <Button size="sm" disabled={action.isPending}
+                            onClick={async () => {
+                              try {
+                                const result = await api.publishVersion(id, repair.candidate_version_id!, releaseCheckId);
+                                toast.success(`Published v${result.published_version_number}`);
+                                client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
+                                client.invalidateQueries({ queryKey: queryKeys.workflow(id) });
+                                client.invalidateQueries({ queryKey: queryKeys.published(id) });
+                                client.invalidateQueries({ queryKey: queryKeys.workflowVersions(id) });
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : "Failed to publish");
+                              }
+                            }}>
+                            Publish evaluated version
+                          </Button>
+                        </div>
+                      );
+                    }
+                    if (status === "failed" || status === "regressed") {
+                      return (
+                        <div className="space-y-2">
+                          <p className="text-sm font-medium text-destructive">Release check {status}</p>
+                          {releaseValidation?.summary?.regressed_cases?.length ? (
+                            <div className="rounded border border-border p-2 text-xs">
+                              <p className="font-medium">Failing cases:</p>
+                              {releaseValidation.summary.regressed_cases.map((ordinal) => {
+                                const caseInfo = releaseValidation.summary.cases?.find((c) => c.ordinal === ordinal);
+                                return caseInfo ? (
+                                  <div key={ordinal} className="mt-2 pl-2 border-l border-border">
+                                    <p className="text-muted">Input: {JSON.stringify(caseInfo.input)}</p>
+                                    <p className="text-muted">Base: {JSON.stringify(caseInfo.base_output)}</p>
+                                    <p className="text-muted">Candidate: {JSON.stringify(caseInfo.candidate_output)}</p>
+                                  </div>
+                                ) : null;
+                              })}
+                            </div>
+                          ) : null}
+                          <p className="text-xs text-muted">Fix the repair or try a different dataset before publishing.</p>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
+              )}
+            </div>
+          )}
+          {repair.state !== "adopted" && !active(latest?.status) && (
+            <>
+              <p className="text-xs text-muted">Published version and schedules stay unchanged.</p>
+              {latest.status === "passed" ? <Button size="sm" disabled={busy}
+                onClick={() => action.mutate(() => api.adoptRepair(repairId, repair.base_draft_revision, "validated"))}>Adopt as draft</Button>
+                : <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} /> No successful repair has been established.</label>
+                  <Button size="sm" variant="outline" disabled={busy || !ack}
+                    onClick={() => action.mutate(() => api.adoptRepair(repairId, repair.base_draft_revision, "unvalidated"))}>Use candidate as unvalidated draft</Button>
+                </div>}
+            </>
+          )}
         </div>
       </SectionCard>}
     </div>

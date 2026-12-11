@@ -341,15 +341,18 @@ export function AlertsCard() {
                 key={rule.id}
                 className="group flex flex-col gap-2 rounded-md border border-border bg-surface-input px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
               >
-                <span
-                  className={cn(
-                    "break-words font-mono text-xs text-foreground",
-                    !rule.enabled && "text-muted line-through"
-                  )}
-                >
-                  {condition}
-                  {rule.channel_url ? " · webhook" : ""}
-                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <p
+                    className={cn(
+                      "break-words font-mono text-xs text-foreground",
+                      !rule.enabled && "text-muted line-through"
+                    )}
+                  >
+                    {condition}
+                    {rule.channel_url ? " · webhook" : ""}
+                  </p>
+                  <p className="break-words text-2xs text-muted">{scope || "All workflows"}</p>
+                </div>
                 <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
                   {rule.last_fired_at && (
                     <Badge variant="warning" title={formatFullTimestamp(rule.last_fired_at)}>
@@ -473,6 +476,7 @@ export function OpsConfigCard() {
   const percentage = percentageDraft ?? String(Number(((data?.online_eval_sample_rate ?? 0) * 100).toFixed(8)));
   const parsedPercentage = Number(percentage);
   const validPercentage = percentage.trim() !== "" && Number.isFinite(parsedPercentage) && parsedPercentage >= 0 && parsedPercentage <= 100;
+  const showPercentageError = percentageDraft !== null && !validPercentage;
 
   async function saveSamplingRate() {
     if (!validPercentage) return;
@@ -518,8 +522,11 @@ export function OpsConfigCard() {
                 value={percentage}
                 onChange={(event) => setPercentageDraft(event.target.value)}
                 disabled={saving}
-                aria-describedby={`${sampleRateId}-help`}
-                className="w-28 font-mono"
+                aria-invalid={showPercentageError || undefined}
+                aria-describedby={showPercentageError
+                  ? `${sampleRateId}-error ${sampleRateId}-help`
+                  : `${sampleRateId}-help`}
+                className="w-28 font-mono aria-[invalid=true]:border-destructive"
               />
               <Button
                 type="submit"
@@ -529,6 +536,11 @@ export function OpsConfigCard() {
                 {saving ? "Saving…" : "Save"}
               </Button>
             </div>
+            {showPercentageError && (
+              <p id={`${sampleRateId}-error`} role="alert" className="text-xs text-destructive">
+                Enter a percentage from 0 to 100
+              </p>
+            )}
             <p id={`${sampleRateId}-help`} className="max-w-xl text-xs text-muted">
               Sampled runs add a judge-model call and token cost. 0% disables sampling; 100% scores
               every eligible run. Changes apply without a restart.

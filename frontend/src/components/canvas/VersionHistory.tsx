@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InlineQueryError } from "@/components/ui/inline-error";
 import { LoadingState } from "@/components/ui/loading-state";
-import { api } from "@/lib/api";
+import { api, ApiRequestError } from "@/lib/api";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
 import { queryKeys } from "@/lib/query-keys";
 import type { WorkflowVersion, WorkflowVersionListItem } from "@/types/workflow";
@@ -59,7 +59,11 @@ export function VersionHistory({
       void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
       toast.success(`v${versionNumber} published — the invoke API now serves it`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Publish failed");
+      let message = error instanceof Error ? error.message : "Publish failed";
+      if (error instanceof ApiRequestError && error.status === 409 && error.message === "release_check_required") {
+        message = "A passing release check is required to publish this version. Open the repair to run a release check first.";
+      }
+      toast.error(message);
     } finally {
       setPublishingId(null);
     }
