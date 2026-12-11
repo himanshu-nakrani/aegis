@@ -30,6 +30,7 @@ export default function PromptsPage() {
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const newPromptButtonRef = useRef<HTMLButtonElement>(null);
   const deletePendingRef = useRef(false);
+  const createInteractionRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newName, setNewName] = useState("");
@@ -57,16 +58,17 @@ export default function PromptsPage() {
   };
 
   const createMutation = useMutation({
-    mutationFn: () =>
-      api.createPrompt({ name: newName.trim(), template: newTemplate }),
-    onSuccess: (prompt) => {
+    mutationFn: ({ name, template }: { name: string; template: string; interaction: number }) =>
+      api.createPrompt({ name, template }),
+    onSuccess: (prompt, { interaction }) => {
       toast.success(`Prompt "${prompt.name}" created`);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.prompts });
+      if (interaction !== createInteractionRef.current) return;
       setNewName("");
       setNewTemplate("");
       setSelectedId(prompt.id);
       setCreatingPrompt(false);
       setVersionDraft(null);
-      invalidate();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -203,6 +205,7 @@ export default function PromptsPage() {
                       aria-pressed={isSelected}
                       onClick={() => {
                         if (isSelected) return;
+                        createInteractionRef.current += 1;
                         setSelectedId(prompt.id);
                         setCreatingPrompt(false);
                         setVersionDraft(null);
@@ -265,7 +268,10 @@ export default function PromptsPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setCreatingPrompt(false)}
+                    onClick={() => {
+                      createInteractionRef.current += 1;
+                      setCreatingPrompt(false);
+                    }}
                   >
                     Cancel
                   </Button>
@@ -293,7 +299,11 @@ export default function PromptsPage() {
                   />
                 </div>
                 <Button
-                  onClick={() => createMutation.mutate()}
+                  onClick={() => createMutation.mutate({
+                    name: newName.trim(),
+                    template: newTemplate,
+                    interaction: createInteractionRef.current,
+                  })}
                   disabled={
                     !newName.trim() ||
                     !newTemplate.trim() ||
