@@ -11,6 +11,7 @@ type ConnectionStateProps = {
   description?: ReactNode;
   error?: unknown;
   onRetry?: () => void;
+  retryPending?: boolean;
   className?: string;
 };
 
@@ -25,6 +26,7 @@ export function ApiConnectionState({
   description,
   error,
   onRetry,
+  retryPending,
   className,
 }: ConnectionStateProps) {
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -55,10 +57,23 @@ export function ApiConnectionState({
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             {onRetry && (
-              <Button type="button" onClick={onRetry}>
-                <RefreshCw className="mr-2 h-4 w-4" />
-                Retry
+              <Button
+                type="button"
+                aria-disabled={retryPending || undefined}
+                aria-busy={retryPending || undefined}
+                onClick={retryPending === undefined ? onRetry : () => {
+                  if (!retryPending) onRetry();
+                }}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={cn("mr-2 h-4 w-4", retryPending && "motion-safe:animate-spin")}
+                />
+                {retryPending ? "Retrying…" : "Retry"}
               </Button>
+            )}
+            {onRetry && retryPending !== undefined && (
+              <span role="status" className="sr-only">{retryPending ? "Retrying…" : ""}</span>
             )}
             <Button asChild variant="outline">
               <Link href="/">Workflows</Link>
