@@ -74,6 +74,11 @@ export function AlertsCard() {
   const workflows = workflowsQuery.data ?? [];
   const workflowNamesError = hasScopedRules &&
     (workflowsQuery.isError || (workflowsQuery.isPending && workflowsQuery.isFetched));
+  const workflowNamesRetryState = workflowsQuery.isFetching
+    ? "retrying"
+    : workflowsQuery.isError && workflowsQuery.errorUpdateCount > 1
+      ? "failed"
+      : "idle";
   const ALERT_PAGE = 50;
   const eventsQuery = useInfiniteQuery({
     queryKey: [...queryKeys.alertEvents, "paged"],
@@ -328,7 +333,7 @@ export function AlertsCard() {
             <InlineQueryError
               message="Couldn't load workflow names"
               onRetry={() => void workflowsQuery.refetch({ cancelRefetch: false })}
-              retryState={workflowsQuery.isFetching ? "retrying" : "idle"}
+              retryState={workflowNamesRetryState}
             />
           )}
           {rules.map((rule) => {

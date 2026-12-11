@@ -101,6 +101,13 @@ async function checkViewport(browser, viewport) {
     assert.equal(await error.count(), 1, `after ${failures} HTTP 503s, expected one workflow lookup error (UUID fallback rendered)`);
     assert(await retry.isVisible(), "workflow lookup error should offer Retry");
 
+    const retryFailed = error.locator("..").getByRole("status").filter({ hasText: /^Retry failed\. Try again\.$/ });
+    assert.equal(await retryFailed.count(), 0, "the initial failure should not announce a failed retry");
+    await retry.click();
+    await retryFailed.waitFor({ state: "attached", timeout: 10_000 });
+    assert(await retry.isEnabled(), "another Retry should be available after a failed retry");
+    console.log(`${viewport.width}px: live region announced "${await retryFailed.textContent()}"`);
+
     await page.unroute(workflowUrl);
     let releaseRetry;
     const gate = new Promise((resolve) => { releaseRetry = resolve; });
