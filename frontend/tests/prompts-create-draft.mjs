@@ -10,6 +10,16 @@ import { chromium } from "playwright-core";
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const promptsUrl = `${process.env.API_ORIGIN ?? "http://localhost:8000"}/api/prompts`;
 const screenshotDir = process.env.SCREENSHOT_DIR;
+const isCreateRequest = (request) => request.url() === promptsUrl && request.method() === "POST";
+
+async function cleanup(label, action) {
+  try {
+    await action();
+  } catch (error) {
+    console.error(`FAIL ${label}:`, error);
+    process.exitCode = 1;
+  }
+}
 
 if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
@@ -31,9 +41,13 @@ try {
     const nameInput = editor.getByLabel("Name", { exact: true });
     const template = editor.getByLabel("Template", { exact: true });
     const submit = editor.getByRole("button", { name: "Create prompt", exact: true });
-    const waitForCreate = () => page.waitForResponse((response) =>
-      response.url() === promptsUrl && response.request().method() === "POST");
+    const waitForCreate = () => page.waitForResponse((response) => isCreateRequest(response.request()));
     const successToast = (name) => page.getByText(`Prompt "${name}" created`, { exact: true });
+
+    async function waitForToastToClose(name) {
+      await page.mouse.move(0, 0);
+      await successToast(name).waitFor({ state: "hidden" });
+    }
 
     async function createFromForm(name, text) {
       await nameInput.fill(name);
@@ -53,53 +67,62 @@ try {
       await page.screenshot({ path: join(screenshotDir, `${width}-${state}.png`), animations: "disabled" });
     }
 
+    async function createWhile(name, text, whilePending) {
+      await nameInput.fill(name);
+      await template.fill(text);
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      const holdCreate = async (route) => {
+        if (!isCreateRequest(route.request()) || await held) {
+          await route.continue();
+        } else {
+          await route.abort();
+        }
+      };
+      await page.route(promptsUrl, holdCreate);
+      try {
+        const [request] = await Promise.all([
+          page.waitForRequest(isCreateRequest, { timeout: 15_000 }).catch((error) => {
+            throw new Error("Failed waiting for POST /api/prompts", { cause: error });
+          }),
+          submit.click(),
+        ]);
+        assert.deepEqual(request.postDataJSON(), { name: name.trim(), template: text });
+        await whilePending();
+        const pendingResponse = waitForCreate();
+        release(true);
+        const response = await pendingResponse;
+        assert.equal(response.status(), 201);
+        const created = await response.json();
+        promptIds.push(created.id);
+        assert.equal(created.name, name.trim());
+        assert.equal(created.versions[0].template, text);
+      } finally {
+        release(false);
+        await cleanup(`${label} remove create interception`, () => page.unrouteAll({ behavior: "wait" }));
+      }
+    }
+
     try {
       await page.goto(`${frontend}/prompts`);
       await editor.getByRole("heading", { name: "Create your first prompt" }).waitFor();
       await createFromForm(savedName, savedTemplate);
       console.log(`PASS ${label} empty registry: first create → HTTP 201 and opens its editor`);
-      await successToast(savedName).waitFor({ state: "hidden" });
+      await waitForToastToClose(savedName);
 
-      let release;
-      const held = new Promise((resolve) => { release = resolve; });
-      let markIntercepted;
-      const intercepted = new Promise((resolve) => { markIntercepted = resolve; });
-      const holdCreate = async (route) => {
-        if (route.request().method() === "POST") {
-          markIntercepted(route.request().postDataJSON());
-          await held;
-        }
-        await route.continue();
-      };
-      await page.route(promptsUrl, holdCreate);
       await newPrompt.click();
-      await nameInput.fill(delayedName);
-      await template.fill(delayedTemplate);
-      await submit.click();
-      try {
-        assert.deepEqual(await intercepted, { name: delayedName, template: delayedTemplate });
+      await createWhile(`  ${delayedName}  `, delayedTemplate, async () => {
         await row(savedName).click();
         await editor.getByRole("heading", { name: savedName, exact: true }).waitFor();
         await template.fill(draft);
         await template.blur();
         assert.equal(await template.inputValue(), draft);
         await capture("pending");
-        const pendingResponse = waitForCreate();
-        release();
-        const response = await pendingResponse;
-        assert.equal(response.status(), 201);
-        const delayed = await response.json();
-        promptIds.push(delayed.id);
-        assert.equal(delayed.name, delayedName);
-        assert.equal(delayed.versions[0].template, delayedTemplate);
-      } finally {
-        release();
-        await page.unroute(promptsUrl, holdCreate);
-      }
+      });
 
       await successToast(delayedName).waitFor();
       await row(delayedName).waitFor();
-      await successToast(delayedName).waitFor({ state: "hidden" });
+      await waitForToastToClose(delayedName);
       await capture("resolved");
       const stayedOnSaved = (await row(savedName).getAttribute("aria-pressed")) === "true";
       const resolvedTemplate = await template.inputValue();
@@ -114,12 +137,31 @@ try {
 
       await template.fill(draft);
       await newPrompt.click();
+      assert.equal(await nameInput.inputValue(), "");
+      assert.equal(await template.inputValue(), "");
+      console.log(`PASS ${label} reopening New prompt after a late HTTP 201 starts with empty fields`);
       const normalName = `Handoff summary ${suffix}`;
       await createFromForm(normalName, "Summarize the handoff and list open questions.");
       console.log(`PASS ${label} normal create: HTTP 201 selects the new prompt and shows its own Template`);
-      await successToast(normalName).waitFor({ state: "hidden" });
+      await waitForToastToClose(normalName);
 
       await newPrompt.click();
+      const previousName = `Previous draft ${suffix}`;
+      const reopenedName = `New draft ${suffix}`;
+      const reopenedTemplate = "This draft has not been submitted.";
+      await createWhile(previousName, delayedTemplate, async () => {
+        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+        await newPrompt.click();
+        await nameInput.fill(reopenedName);
+        await template.fill(reopenedTemplate);
+      });
+      await successToast(previousName).waitFor();
+      await row(previousName).waitFor();
+      assert.equal(await nameInput.inputValue(), reopenedName);
+      assert.equal(await template.inputValue(), reopenedTemplate);
+      console.log(`PASS ${label} late HTTP 201 preserves newer text in a reopened create form`);
+      await waitForToastToClose(previousName);
+
       await nameInput.fill(savedName);
       await template.fill(delayedTemplate);
       const [rejected] = await Promise.all([waitForCreate(), submit.click()]);
@@ -130,12 +172,18 @@ try {
       assert.equal(await template.inputValue(), delayedTemplate);
       console.log(`PASS ${label} create error: HTTP 400 leaves both fields in the form`);
     } finally {
-      await page.close();
+      await cleanup(`${label} close page`, () => page.close());
       for (const id of promptIds) {
-        assert.equal((await fetch(`${promptsUrl}/${id}`, { method: "DELETE" })).status, 204);
+        await cleanup(`${label} DELETE prompt ${id}`, async () => {
+          const response = await fetch(`${promptsUrl}/${id}`, {
+            method: "DELETE",
+            signal: AbortSignal.timeout(15_000),
+          });
+          assert.equal(response.status, 204);
+        });
       }
     }
   }
 } finally {
-  await browser.close();
+  await cleanup("close browser", () => browser.close());
 }

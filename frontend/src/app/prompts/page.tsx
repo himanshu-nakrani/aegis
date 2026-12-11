@@ -59,11 +59,15 @@ export default function PromptsPage() {
 
   const createMutation = useMutation({
     mutationFn: ({ name, template }: { name: string; template: string; interaction: number }) =>
-      api.createPrompt({ name, template }),
-    onSuccess: (prompt, { interaction }) => {
+      api.createPrompt({ name: name.trim(), template }),
+    onSuccess: (prompt, { name, template, interaction }) => {
       toast.success(`Prompt "${prompt.name}" created`);
       void queryClient.invalidateQueries({ queryKey: queryKeys.prompts });
-      if (interaction !== createInteractionRef.current) return;
+      if (interaction !== createInteractionRef.current) {
+        setNewName((current) => (current === name ? "" : current));
+        setNewTemplate((current) => (current === template ? "" : current));
+        return;
+      }
       setNewName("");
       setNewTemplate("");
       setSelectedId(prompt.id);
@@ -300,7 +304,7 @@ export default function PromptsPage() {
                 </div>
                 <Button
                   onClick={() => createMutation.mutate({
-                    name: newName.trim(),
+                    name: newName,
                     template: newTemplate,
                     interaction: createInteractionRef.current,
                   })}
