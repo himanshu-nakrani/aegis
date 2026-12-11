@@ -65,11 +65,15 @@ export function AlertsCard() {
     isError: rulesError,
     refetch: refetchRules,
   } = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
-  const { data: workflows = [] } = useQuery({
+  const hasScopedRules = rules.some((rule) => rule.workflow_id !== null);
+  const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
-    enabled: rules.some((rule) => rule.workflow_id !== null),
+    enabled: hasScopedRules,
   });
+  const workflows = workflowsQuery.data ?? [];
+  const workflowNamesError = hasScopedRules &&
+    (workflowsQuery.isError || (workflowsQuery.isPending && workflowsQuery.isFetched));
   const ALERT_PAGE = 50;
   const eventsQuery = useInfiniteQuery({
     queryKey: [...queryKeys.alertEvents, "paged"],
@@ -320,6 +324,13 @@ export function AlertsCard() {
       </details>
 
         <div className="space-y-1.5">
+          {workflowNamesError && (
+            <InlineQueryError
+              message="Couldn't load workflow names"
+              onRetry={() => void workflowsQuery.refetch({ cancelRefetch: false })}
+              retryState={workflowsQuery.isFetching ? "retrying" : "idle"}
+            />
+          )}
           {rules.map((rule) => {
             const isBaseline = rule.comparison === "baseline";
             const operator = rule.operator === "gt" ? ">" : "<";
