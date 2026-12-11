@@ -334,6 +334,7 @@ export default function TemplatesPage() {
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<TemplateFilter>("all");
+  const [retryError, setRetryError] = useState<Error | null>(null);
 
   // Honour an inbound ?filter= from cross-page CTAs (e.g. the guardrails banner).
   // Read from window after mount (not useSearchParams) so the route stays
@@ -347,7 +348,9 @@ export default function TemplatesPage() {
 
   const {
     data: templates = [],
-    isLoading: loading,
+    isPending,
+    isFetched,
+    isFetching,
     isError,
     error,
     refetch,
@@ -407,7 +410,7 @@ export default function TemplatesPage() {
     }
   };
 
-  if (loading) {
+  if (isPending && !isFetched) {
     return (
       <div className="page-container space-y-6">
         <div className="space-y-2">
@@ -453,14 +456,16 @@ export default function TemplatesPage() {
     );
   }
 
-  if (isError) {
+  if (isError || isPending) {
     return (
       <div className="page-container">
         <ApiConnectionState
           description="Templates could not be loaded from the backend. Check the API target, then retry."
-          error={error}
+          error={error ?? retryError}
+          retryPending={isFetching}
           onRetry={() => {
-            void refetch();
+            setRetryError(error);
+            void refetch({ cancelRefetch: false }).finally(() => setRetryError(null));
           }}
         />
       </div>
