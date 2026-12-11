@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, FlaskConical, Plus, Sparkles, X } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -30,6 +30,10 @@ interface ExperimentsPanelProps {
   currentVersionId?: string;
   active: boolean;
 }
+
+const MIN_MATRIX_MODELS = 2;
+/** Matches the API's `MAX_MATRIX_MODELS` (backend/app/api/experiments.py). */
+const MAX_MATRIX_MODELS = 10;
 
 type PendingAction =
   "dataset" | "item" | "batch" | "regression" | "matrix" | "capture" | "import" | "draft" | "apply" | null;
@@ -169,12 +173,17 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
   );
 
   const toggleMatrixModel = (provider: string, model: string) => {
-    setMatrixModels((current) =>
-      current.some((m) => m.provider === provider && m.model === model)
-        ? current.filter((m) => !(m.provider === provider && m.model === model))
-        : [...current, { provider, model }]
-    );
+    setMatrixModels((current) => {
+      if (current.some((m) => m.provider === provider && m.model === model)) {
+        return current.filter((m) => !(m.provider === provider && m.model === model));
+      }
+      return current.length < MAX_MATRIX_MODELS ? [...current, { provider, model }] : current;
+    });
   };
+  const matrixHintId = useId();
+  const matrixAtCap = matrixModels.length >= MAX_MATRIX_MODELS;
+  const matrixSelectionValid =
+    matrixModels.length >= MIN_MATRIX_MODELS && matrixModels.length <= MAX_MATRIX_MODELS;
 
   const activeDataset = selectedDataset || datasets[0]?.id || "";
   const activeDatasetRow = datasets.find((dataset) => dataset.id === activeDataset);
@@ -347,8 +356,8 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
       toast.error("Save the workflow and pick a dataset first");
       return;
     }
-    if (matrixModels.length < 2) {
-      toast.error("Pick at least two models to compare");
+    if (!matrixSelectionValid) {
+      toast.error(`Pick ${MIN_MATRIX_MODELS}–${MAX_MATRIX_MODELS} models to compare`);
       return;
     }
     setPending("matrix");
@@ -638,7 +647,24 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
             )}
             {matrixOptions.length > 0 && (
               <>
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Matrix models">
+                <p
+                  id={matrixHintId}
+                  className="flex justify-between gap-2 text-2xs text-subtle"
+                  aria-live="polite"
+                >
+                  <span>
+                    Choose {MIN_MATRIX_MODELS}–{MAX_MATRIX_MODELS} models
+                  </span>
+                  <span className="tabular-nums">
+                    {matrixModels.length}/{MAX_MATRIX_MODELS} selected
+                  </span>
+                </p>
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="Matrix models"
+                  aria-describedby={matrixHintId}
+                >
                   {matrixOptions.map((option) => {
                     const selected = matrixModels.some(
                       (m) => m.provider === option.provider && m.model === option.model
@@ -648,11 +674,12 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
                         key={`${option.provider}/${option.model}`}
                         type="button"
                         aria-pressed={selected}
+                        disabled={!selected && matrixAtCap}
                         onClick={() => toggleMatrixModel(option.provider, option.model)}
-                        className={`focus-ring inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors ${
+                        className={`focus-ring inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                           selected
                             ? "border-primary bg-primary-muted text-foreground"
-                            : "border-border text-muted hover:bg-surface-hover"
+                            : "border-border text-muted enabled:hover:bg-surface-hover"
                         }`}
                         title={`${option.providerLabel} · ${option.model}`}
                       >
@@ -667,7 +694,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
                   size="sm"
                   className="w-full justify-center"
                   onClick={() => void launchMatrix()}
-                  disabled={!canLaunch || matrixModels.length < 2}
+                  disabled={!canLaunch || !matrixSelectionValid}
                 >
                   {pending === "matrix"
                     ? "Starting…"
