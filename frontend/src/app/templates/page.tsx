@@ -334,7 +334,7 @@ export default function TemplatesPage() {
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<TemplateFilter>("all");
-  const [retryError, setRetryError] = useState<Error | null>(null);
+  const [lastLoadError, setLastLoadError] = useState<Error | null>(null);
 
   // Honour an inbound ?filter= from cross-page CTAs (e.g. the guardrails banner).
   // Read from window after mount (not useSearchParams) so the route stays
@@ -349,15 +349,23 @@ export default function TemplatesPage() {
   const {
     data: templates = [],
     isPending,
-    isFetched,
     isFetching,
+    isPaused,
     isError,
+    isSuccess,
     error,
     refetch,
   } = useQuery({
     queryKey: queryKeys.templates,
     queryFn: api.listTemplates,
   });
+
+  if (error && error !== lastLoadError) {
+    setLastLoadError(error);
+  } else if (isSuccess && lastLoadError) {
+    setLastLoadError(null);
+  }
+  const loadError = error ?? lastLoadError;
 
   const searchMatchedTemplates = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -410,7 +418,7 @@ export default function TemplatesPage() {
     }
   };
 
-  if (isPending && !isFetched) {
+  if (isPending && !loadError) {
     return (
       <div className="page-container space-y-6">
         <div className="space-y-2">
@@ -461,12 +469,9 @@ export default function TemplatesPage() {
       <div className="page-container">
         <ApiConnectionState
           description="Templates could not be loaded from the backend. Check the API target, then retry."
-          error={error ?? retryError}
-          retryPending={isFetching}
-          onRetry={() => {
-            setRetryError(error);
-            void refetch({ cancelRefetch: false }).finally(() => setRetryError(null));
-          }}
+          error={loadError}
+          retryPending={isFetching || isPaused}
+          onRetry={() => void refetch({ cancelRefetch: false })}
         />
       </div>
     );
