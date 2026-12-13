@@ -7,6 +7,7 @@ import { Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { SectionCard } from "@/components/ui/section-card";
 import { Textarea } from "@/components/ui/textarea";
 import { api, ApiRequestError, type RepairField, type RepairValidation, type RepairValidationOptions } from "@/lib/api";
@@ -126,6 +127,23 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const dataset = useQuery({
     queryKey: queryKeys.dataset(datasetId), queryFn: () => api.getDataset(datasetId), enabled: !!datasetId,
   });
+  const releaseCheckDataset = useQuery({
+    queryKey: queryKeys.dataset(releaseCheckDatasetId),
+    queryFn: () => api.getDataset(releaseCheckDatasetId),
+    enabled: !!releaseCheckDatasetId,
+  });
+  const startReleaseCheck = useMutation({
+    mutationFn: ({ datasetId: selectedDatasetId, revision }: { datasetId: string; revision: number }) =>
+      api.createReleaseCheck(repairId, selectedDatasetId, revision),
+    onSuccess: (result) => {
+      setReleaseCheckId(result.id);
+      client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
+      toast.success("Release check started");
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Failed to start release check");
+    },
+  });
   const action = useMutation({
     mutationFn: (perform: () => Promise<unknown>) => perform(),
     onSuccess: async () => {
@@ -185,6 +203,21 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
     );
   }
   const latest = repair.validations[0];
+  const releaseCheckDatasetLoading =
+    Boolean(releaseCheckDatasetId) && releaseCheckDataset.isPending && !releaseCheckDataset.isFetched;
+  const releaseCheckDatasetError =
+    Boolean(releaseCheckDatasetId) &&
+    (releaseCheckDataset.isError || (releaseCheckDataset.isPending && releaseCheckDataset.isFetched));
+  const releaseCheckDatasetEmpty =
+    Boolean(releaseCheckDatasetId) &&
+    releaseCheckDataset.isSuccess &&
+    !releaseCheckDataset.isFetching &&
+    releaseCheckDataset.data.items.length === 0;
+  const releaseCheckRetryState: "idle" | "retrying" | "failed" = releaseCheckDataset.isFetching
+    ? "retrying"
+    : releaseCheckDataset.isError && releaseCheckDataset.errorUpdateCount > 1
+      ? "failed"
+      : "idle";
   const historyHash = useHistory ? validationContext.data?.history_hash ?? undefined : undefined;
   const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected, evaluator, mode, historyHash]);
   const diagnosisPending = active(repair.diagnosis_job?.status ?? "");
@@ -410,24 +443,46 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
                       {datasets.data?.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.item_count} cases</option>)}
                     </select>
                   </label>
-                  {releaseCheckDatasetId && dataset?.data && (
+                  {releaseCheckDatasetLoading && (
+                    <p role="status" className="text-xs text-muted">Loading dataset details…</p>
+                  )}
+                  {releaseCheckDatasetError && (
+                    <InlineQueryError
+                      message="Couldn't load dataset details"
+                      detail={releaseCheckDataset.error instanceof Error ? releaseCheckDataset.error.message : undefined}
+                      retryState={releaseCheckRetryState}
+                      onRetry={() => {
+                        void releaseCheckDataset.refetch({ cancelRefetch: false });
+                      }}
+                    />
+                  )}
+                  {releaseCheckDatasetId && releaseCheckDataset.data && !releaseCheckDatasetError && (
                     <details className="rounded border border-border p-2 text-xs">
-                      <summary>Evaluation data preview · dataset revision {dataset.data.revision}</summary>
+                      <summary>Evaluation data preview · dataset revision {releaseCheckDataset.data.revision}</summary>
                       <p className="mt-1 text-muted">Release check validates the adopted draft against this held-out dataset.</p>
                     </details>
                   )}
-                  <Button size="sm" disabled={!releaseCheckDatasetId || !dataset?.data || action.isPending}
-                    onClick={async () => {
-                      try {
-                        const result = await api.createReleaseCheck(repairId, releaseCheckDatasetId, dataset!.data!.revision);
-                        setReleaseCheckId(result.id);
-                        client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
-                        toast.success("Release check started");
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : "Failed to start release check");
-                      }
-                    }}>
-                    Run release check
+                  {releaseCheckDatasetEmpty && (
+                    <p className="text-xs text-muted">This dataset has no evaluation cases.</p>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={
+                      !releaseCheckDatasetId ||
+                      !releaseCheckDataset.data?.items.length ||
+                      releaseCheckDatasetError ||
+                      action.isPending ||
+                      startReleaseCheck.isPending
+                    }
+                    onClick={() => {
+                      if (!releaseCheckDataset.data) return;
+                      startReleaseCheck.mutate({
+                        datasetId: releaseCheckDatasetId,
+                        revision: releaseCheckDataset.data.revision,
+                      });
+                    }}
+                  >
+                    {startReleaseCheck.isPending ? "Starting release check…" : "Run release check"}
                   </Button>
                 </div>
               )}
