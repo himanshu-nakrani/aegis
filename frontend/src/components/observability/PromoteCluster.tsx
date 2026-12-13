@@ -78,10 +78,10 @@ export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clus
               <SelectContent>{workflows.map(([id, name]) => <SelectItem key={id} value={id}>{name} ({members.filter((member) => member.workflow_id === id).length})</SelectItem>)}</SelectContent>
             </Select>
             <Select value={target || "default"} onValueChange={(id) => { promotion.reset(); setTarget(id === "default" ? "" : id); setCopied(""); }}>
-              <SelectTrigger size="sm" className="w-52" aria-label="Cluster dataset target"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <SelectTrigger size="sm" className="w-52 [&>span[data-slot=select-value]]:truncate" aria-label="Cluster dataset target"><SelectValue /></SelectTrigger>
+              <SelectContent className="max-w-[calc(100vw-20px)]">
                 <SelectItem value="default">Failure examples (create if needed)</SelectItem>
-                {(datasets.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id}>{dataset.name}</SelectItem>)}
+                {(datasets.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id} className="[overflow-wrap:anywhere]">{dataset.name}</SelectItem>)}
               </SelectContent>
             </Select>
             <Button size="sm" variant="outline" disabled={disabled} onClick={promote}>{pending ? "Promoting…" : `Promote ${selectedMembers.length} runs`}</Button>
