@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, ChevronLeft, ChevronRight, Pencil, Play, Plus, X } from "lucide-react";
 import { toast } from "sonner";
@@ -86,6 +86,7 @@ export function EvalRubricCard() {
   const queryClient = useQueryClient();
   const baseId = useId();
   const fieldId = (name: string) => `${baseId}-${name}`;
+  const deleteButtonId = (id: string) => fieldId(`delete-${id}`);
   const {
     data: presets = [],
     isLoading,
@@ -115,6 +116,7 @@ export function EvalRubricCard() {
   const weightsAreValid = invalidDims.size === 0;
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EvalPreset | null>(null);
+  const deleteOpenerRef = useRef<{ button: HTMLButtonElement; index: number } | null>(null);
 
   const [sampleInput, setSampleInput] = useState("");
   const [sampleOutput, setSampleOutput] = useState("");
@@ -248,7 +250,7 @@ export function EvalRubricCard() {
       ) : (
         <div className="space-y-2">
           <ul className="divide-y divide-border overflow-hidden rounded-md border border-border">
-            {pageRubrics.map((preset) => (
+            {pageRubrics.map((preset, index) => (
               <li key={preset.id}>
                 <Row className="flex-col items-stretch gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
@@ -266,8 +268,15 @@ export function EvalRubricCard() {
                       Edit
                     </Button>
                     <RowDeleteButton
+                      id={deleteButtonId(preset.id)}
                       aria-label={`Delete rubric ${preset.label}`}
-                      onClick={() => setDeleteTarget(preset)}
+                      onClick={(event) => {
+                        deleteOpenerRef.current = {
+                          button: event.currentTarget,
+                          index: safePage * RUBRICS_PAGE_SIZE + index,
+                        };
+                        setDeleteTarget(preset);
+                      }}
                     />
                   </div>
                 </Row>
@@ -535,6 +544,22 @@ export function EvalRubricCard() {
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = deleteOpenerRef.current;
+          deleteOpenerRef.current = null;
+          if (!opener) return;
+
+          const pageIndex = opener.index - safePage * RUBRICS_PAGE_SIZE;
+          const neighbor = pageRubrics[Math.min(pageIndex, pageRubrics.length - 1)];
+          const target = opener.button.isConnected
+            ? opener.button
+            : (neighbor && document.getElementById(deleteButtonId(neighbor.id))) ??
+              document.getElementById(fieldId("name")) ??
+              document.getElementById(fieldId("label"));
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete rubric?"
         description={
