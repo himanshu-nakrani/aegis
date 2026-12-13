@@ -20,7 +20,7 @@ function Input({
       data-slot="input"
       data-size={size}
       className={cn(
-        "flex h-9 w-full min-w-0 rounded-md border border-border bg-surface-input px-3 text-sm text-foreground outline-none transition-[border-color,box-shadow] duration-1 placeholder:text-subtle hover:border-border-strong focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:bg-surface disabled:text-subtle disabled:opacity-60 file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground aria-invalid:border-destructive aria-invalid:focus-visible:ring-destructive/20 data-[size=sm]:h-8 data-[size=sm]:text-xs",
+        "flex h-9 w-full min-w-0 rounded-md border border-border bg-surface-input px-3 text-sm text-foreground outline-none transition-[border-color,box-shadow] duration-1 placeholder:text-subtle hover:border-border-strong focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:bg-surface disabled:text-subtle disabled:opacity-60 file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:ring-destructive/20 data-[size=sm]:h-8 data-[size=sm]:text-xs",
         className
       )}
       {...props}
