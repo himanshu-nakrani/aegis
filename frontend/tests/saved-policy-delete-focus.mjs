@@ -5,7 +5,7 @@
 // Set SCREENSHOT_PREFIX to capture the tested states.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { chromium } from "playwright-core";
+import { chromium, errors } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const api = process.env.API_ORIGIN ?? "http://localhost:8000";
@@ -140,10 +140,12 @@ async function run(browser, width, height) {
 
     await check("failed delete and retry", async () => {
       const url = `${policiesUrl}/${retryPolicy.id}`;
+      const isDelete = (request) => request.url() === url && request.method() === "DELETE";
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
       await page.route(url, async (route) => {
-        if (route.request().method() !== "DELETE") return route.continue();
-        await dialog.getByRole("button", { name: "Deleting policy…", exact: true }).waitFor();
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (!isDelete(route.request())) return route.continue();
+        await held;
         return route.fulfill({
           status: 503,
           headers: { "Access-Control-Allow-Origin": frontend },
@@ -151,7 +153,30 @@ async function run(browser, width, height) {
         });
       });
       await openDelete(retryPolicy);
-      await confirm(retryPolicy, 503);
+      const firstRequest = page.waitForRequest(isDelete);
+      const firstDelete = confirm(retryPolicy, 503);
+      try {
+        await check("pending delete blocks duplicate Enter", async () => {
+          await firstRequest;
+          const pendingButton = dialog.getByRole("button", { name: "Deleting policy…", exact: true });
+          await pendingButton.waitFor();
+          const secondRequest = page.waitForRequest(isDelete, { timeout: 500 }).then(
+            () => true,
+            (error) => {
+              if (error instanceof errors.TimeoutError) return false;
+              throw error;
+            }
+          );
+          await page.keyboard.press("Enter");
+          assert.equal(await secondRequest, false, "second Enter sent a duplicate DELETE while the first was pending");
+          assert.equal(await pendingButton.getAttribute("aria-disabled"), "true", "pending confirm is aria-disabled");
+          await expectFocus(pendingButton, page, "the pending confirm button");
+          return "one DELETE; focus stays on the aria-disabled confirm button";
+        });
+      } finally {
+        release();
+        await firstDelete;
+      }
       await page.getByText(failureMessage, { exact: true }).waitFor();
       const openDialog = dialog.and(page.locator('[data-state="open"]'));
       const retryButton = openDialog.getByRole("button", { name: `Delete '${retryPolicy.name}'`, exact: true });
