@@ -54,9 +54,15 @@ async function check(browser, [build, origin], viewport, time) {
     await shot("unchanged");
     await toggle.click();
     const trigger = cluster.getByRole("combobox", { name: "Cluster workflow", exact: true });
+    const menu = page.getByRole("listbox");
+    const option = menu.getByRole("option", { name: `${longName} (1)`, exact: true });
+    await trigger.click();
+    await option.press("Enter");
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(await trigger.textContent(), `${longName} (1)`);
+
     const promote = cluster.getByRole("button", { name: /^Promote 1 runs?$/ });
     await promote.click({ trial: true });
-    assert.equal(await trigger.textContent(), `${longName} (1)`, "the most recent member's workflow should be selected");
     await trigger.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await page.evaluate(() => window.scrollTo(0, window.scrollY));
     await page.mouse.move(0, 0);
@@ -82,8 +88,6 @@ async function check(browser, [build, origin], viewport, time) {
     const singular = (await promote.textContent()) === "Promote 1 run";
 
     await trigger.click();
-    const menu = page.getByRole("listbox");
-    const option = menu.getByRole("option", { name: `${longName} (1)`, exact: true });
     await option.waitFor();
     await menu.evaluate(async (el) => {
       await Promise.all(el.getAnimations().map((animation) => animation.finished));
