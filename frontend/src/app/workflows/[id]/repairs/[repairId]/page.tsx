@@ -140,7 +140,8 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
       client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
       toast.success("Release check started");
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      void client.invalidateQueries({ queryKey: queryKeys.dataset(variables.datasetId) });
       toast.error(err instanceof Error ? err.message : "Failed to start release check");
     },
   });
@@ -469,6 +470,7 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
                     size="sm"
                     disabled={
                       !releaseCheckDatasetId ||
+                      releaseCheckDataset.isFetching ||
                       !releaseCheckDataset.data?.items.length ||
                       releaseCheckDatasetError ||
                       action.isPending ||

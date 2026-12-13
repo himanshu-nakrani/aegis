@@ -67,7 +67,7 @@ async function createAdoptedRepairFixture(onWorkflow) {
   const run = await request("/api/runs", "POST", { workflow_id: workflow.id, input_text: "2+2" });
   await pollUntil(async () => {
     const current = await request(`/api/runs/${run.id}`);
-    return current.status !== "queued" && current.status !== "running" ? current : null;
+    return ["completed", "failed", "cancelled"].includes(current.status) ? current : null;
   }, "source run to finish");
 
   const repair = await request("/api/run-repairs", "POST", { source_run_id: run.id });
