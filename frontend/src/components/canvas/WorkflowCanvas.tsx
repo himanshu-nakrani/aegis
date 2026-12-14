@@ -2611,7 +2611,7 @@ function WorkflowCanvasInner({
           e.preventDefault();
           redo();
         } else if (key === "c") {
-          if (selectedNodeIds.length > 0) {
+          if (selectedNodeIds.length > 0 && window.getSelection()?.isCollapsed !== false) {
             e.preventDefault();
             handleCopy();
           }
