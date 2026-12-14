@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark, Download, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -82,6 +82,8 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
   const [saving, setSaving] = useState(false);
   const [saveFormOpen, setSaveFormOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GuardrailPolicy | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const savePolicyButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const {
     data: policies = [],
@@ -140,6 +142,7 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
       description="Reusable configurations for the playground."
       actions={
         <Button
+          ref={savePolicyButtonRef}
           type="button"
           size="sm"
           variant="outline"
@@ -229,7 +232,10 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
                     </Button>
                     <RowDeleteButton
                       aria-label={`Delete policy ${policy.name}`}
-                      onClick={() => setDeleteTarget(policy)}
+                      onClick={(event) => {
+                        deleteButtonRef.current = event.currentTarget;
+                        setDeleteTarget(policy);
+                      }}
                     />
                   </div>
                 </li>
@@ -244,6 +250,14 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
         }}
+        onCloseAutoFocus={(event) => {
+          const opener = deleteButtonRef.current;
+          deleteButtonRef.current = null;
+          const target = opener?.isConnected ? opener : savePolicyButtonRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
+        }}
         title="Delete policy?"
         description={
           deleteTarget
@@ -253,16 +267,19 @@ export function SavedPolicies({ currentConfig, onLoad }: SavedPoliciesProps) {
         confirmLabel={deleteTarget ? `Delete '${deleteTarget.name}'` : "Delete"}
         loadingLabel="Deleting policy…"
         variant="destructive"
+        preserveConfirmFocus
         onConfirm={async () => {
           if (!deleteTarget) return;
           try {
             await api.deleteGuardrailPolicy(deleteTarget.id);
+            deleteButtonRef.current = null;
             await invalidate();
             toast.success("Policy deleted");
           } catch (error) {
             toast.error(
               error instanceof Error ? error.message : "Failed to delete policy"
             );
+            throw error;
           }
         }}
       />

@@ -21,6 +21,7 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   loadingLabel?: string;
   variant?: "default" | "destructive";
+  preserveConfirmFocus?: boolean;
   onConfirm: () => void | Promise<void>;
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
 }
@@ -34,12 +35,14 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   loadingLabel = "Working…",
   variant = "default",
+  preserveConfirmFocus = false,
   onConfirm,
   onCloseAutoFocus,
 }: ConfirmDialogProps) {
   const [loading, setLoading] = useState(false);
 
   const handleConfirm = async () => {
+    if (loading) return;
     setLoading(true);
     try {
       await onConfirm();
@@ -84,7 +87,9 @@ export function ConfirmDialog({
           <Button
             variant={variant === "destructive" ? "destructive" : "default"}
             onClick={handleConfirm}
-            disabled={loading}
+            disabled={loading && !preserveConfirmFocus}
+            aria-disabled={loading && preserveConfirmFocus ? true : undefined}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           >
             {loading ? loadingLabel : confirmLabel}
           </Button>
