@@ -160,6 +160,8 @@ try {
   }
 } finally {
   await browser.close();
-  for (const id of workflowIds) await request(`/api/workflows/${id}`, "DELETE");
+  const cleanup = await Promise.allSettled([...workflowIds].map((id) => request(`/api/workflows/${id}`, "DELETE")));
+  const leftovers = cleanup.filter(({ status }) => status === "rejected").map(({ reason }) => reason.message);
+  assert.equal(leftovers.length, 0, `Cleanup failed:\n${leftovers.join("\n")}`);
 }
 assert.equal(failures.length, 0, failures.join("\n"));
