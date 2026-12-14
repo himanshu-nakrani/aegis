@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { LayoutTemplate, Plus, Workflow } from "lucide-react";
@@ -48,10 +48,14 @@ export default function HomePage() {
   const { toggle, isPinned } = usePinnedWorkflows();
   const now = useNow();
   const newWorkflowLinkRef = useRef<HTMLAnchorElement>(null);
+  const [lastLoadError, setLastLoadError] = useState<Error | null>(null);
   const {
     data: workflows = [],
-    isLoading,
+    isPending,
+    isFetching,
+    isPaused,
     isError,
+    isSuccess,
     error,
     refetch,
   } = useQuery({
@@ -110,19 +114,25 @@ export default function HomePage() {
     alertsQuery.isError,
   ]);
 
-  if (isLoading) {
+  if (error && error !== lastLoadError) {
+    setLastLoadError(error);
+  } else if (isSuccess && lastLoadError) {
+    setLastLoadError(null);
+  }
+  const loadError = error ?? lastLoadError;
+
+  if (isPending && !loadError) {
     return <HomeDeskSkeleton />;
   }
-  if (isError) {
+  if (isError || isPending) {
     return (
       <PageEnter>
         <div className="page-container">
           <ApiConnectionState
             description="The workflow list could not load. Check the API target, then retry."
-            error={error}
-            onRetry={() => {
-              void refetch();
-            }}
+            error={loadError}
+            retryPending={isFetching || isPaused}
+            onRetry={() => void refetch({ cancelRefetch: false })}
           />
         </div>
       </PageEnter>
