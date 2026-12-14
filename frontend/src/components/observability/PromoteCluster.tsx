@@ -74,8 +74,10 @@ export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clus
           <p className="text-xs text-muted">Promotes only this displayed cluster&apos;s {selectedMembers.length} members in the selected workflow. Other workflows are not copied. Failed outputs remain unlabelled with run provenance.</p>
           <div className="flex flex-wrap gap-2">
             <Select value={workflowId} onValueChange={(id) => { promotion.reset(); setWorkflow(id); setTarget(""); setCopied(""); }}>
-              <SelectTrigger size="sm" className="w-52" aria-label="Cluster workflow"><SelectValue /></SelectTrigger>
-              <SelectContent>{workflows.map(([id, name]) => <SelectItem key={id} value={id}>{name} ({members.filter((member) => member.workflow_id === id).length})</SelectItem>)}</SelectContent>
+              <SelectTrigger size="sm" className="w-52 max-w-full [&>span[data-slot=select-value]]:truncate" aria-label="Cluster workflow"><SelectValue /></SelectTrigger>
+              <SelectContent position="popper" align="start" collisionPadding={10} className="max-w-[calc(100vw-20px)]">
+                {workflows.map(([id, name]) => <SelectItem key={id} value={id} className="[overflow-wrap:anywhere]">{name} ({members.filter((member) => member.workflow_id === id).length})</SelectItem>)}
+              </SelectContent>
             </Select>
             <Select value={target || "default"} onValueChange={(id) => { promotion.reset(); setTarget(id === "default" ? "" : id); setCopied(""); }}>
               <SelectTrigger size="sm" className="w-52 [&>span[data-slot=select-value]]:truncate" aria-label="Cluster dataset target"><SelectValue /></SelectTrigger>
@@ -84,7 +86,7 @@ export function PromoteCluster({ cluster }: { cluster: ObservabilityErrors["clus
                 {(datasets.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id} className="[overflow-wrap:anywhere]">{dataset.name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Button size="sm" variant="outline" disabled={disabled} onClick={promote}>{pending ? "Promoting…" : `Promote ${selectedMembers.length} runs`}</Button>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={promote}>{pending ? "Promoting…" : `Promote ${selectedMembers.length} ${selectedMembers.length === 1 ? "run" : "runs"}`}</Button>
           </div>
           {datasets.isError && <Button variant="outline" size="sm" onClick={() => void datasets.refetch()}>Retry datasets</Button>}
           {copied && <DatasetExamples datasetId={copied} />}

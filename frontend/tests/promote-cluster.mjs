@@ -50,7 +50,7 @@ async function check(width) {
 
     const workflow = cluster.getByRole("combobox", { name: "Cluster workflow" });
     const dataset = cluster.getByRole("combobox", { name: "Cluster dataset target" });
-    const promote = cluster.getByRole("button", { name: "Promote 1 runs", exact: true });
+    const promote = cluster.getByRole("button", { name: "Promote 1 run", exact: true });
     async function select(picker, name) {
       if ((await picker.innerText()).trim() === name) return;
       await picker.click();
@@ -84,7 +84,7 @@ async function check(width) {
     await page.getByRole("option", { name: billing.datasetName, exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await workflow.waitFor();
-    const unlocked = await cluster.locator("button").filter({ hasText: /^Promot(e 1 runs|ing…)$/ }).isEnabled();
+    const unlocked = await cluster.locator("button").filter({ hasText: /^Promot(e 1 run|ing…)$/ }).isEnabled();
     const shippingResponse = page.waitForResponse(isCapture);
     release();
     assert.equal((await shippingResponse).status(), 200);
@@ -128,7 +128,7 @@ async function check(width) {
     await freshCluster.getByRole("button", { name: "Promote cluster" }).click();
     await select(freshCluster.getByRole("combobox", { name: "Cluster workflow" }), `${fresh.workflow} (1)`);
     const freshDataset = freshCluster.getByRole("combobox", { name: "Cluster dataset target" });
-    const freshPromote = freshCluster.getByRole("button", { name: "Promote 1 runs", exact: true });
+    const freshPromote = freshCluster.getByRole("button", { name: "Promote 1 run", exact: true });
     const datasetsUrl = `${api}/api/datasets`;
     const isDatasetCreation = r => r.url() === datasetsUrl && r.method() === "POST";
     let releaseCreate;
@@ -147,7 +147,7 @@ async function check(width) {
     assert.equal(explicitResponse.url(), captureUrl(fresh.datasetId));
     assert.equal(explicitResponse.status(), 200);
     await select(freshDataset, "Failure examples (create if needed)");
-    assert(await freshCluster.locator("button").filter({ hasText: /^Promot(e 1 runs|ing…)$/ }).isDisabled());
+    assert(await freshCluster.locator("button").filter({ hasText: /^Promot(e 1 run|ing…)$/ }).isDisabled());
     const firstCapture = page.waitForResponse(isCapture);
     releaseCreate();
     assert.equal((await firstCapture).status(), 200);

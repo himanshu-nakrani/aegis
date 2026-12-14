@@ -56,7 +56,7 @@ async function checkMenu(browser, [build, origin], width, name, kind) {
     await page.getByText("Failure analysis", { exact: true }).click();
     const cluster = page.getByRole("listitem").filter({ has: page.locator(`[title="${signature}"]`) });
     await cluster.getByRole("button", { name: "Promote cluster", exact: true }).click();
-    await cluster.getByRole("button", { name: "Promote 1 runs", exact: true }).click({ trial: true });
+    await cluster.getByRole("button", { name: /^Promote 1 runs?$/ }).click({ trial: true });
     await page.evaluate(() => document.fonts.ready);
     const trigger = cluster.getByRole("combobox", { name: "Cluster dataset target" });
     await trigger.evaluate((el) => el.scrollIntoView({ behavior: "instant", block: "center" }));
