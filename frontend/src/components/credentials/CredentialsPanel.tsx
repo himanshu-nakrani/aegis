@@ -208,7 +208,7 @@ export function CredentialsPanel() {
             onClick={() => setCredentialFormOpen((open) => !open)}
             className="gap-1.5"
           >
-            <Plus className="h-3.5 w-3.5" aria-hidden />
+            {!credentialFormOpen && <Plus className="h-3.5 w-3.5" aria-hidden />}
             {credentialFormOpen ? "Cancel" : "Add credential"}
           </Button>
         }
