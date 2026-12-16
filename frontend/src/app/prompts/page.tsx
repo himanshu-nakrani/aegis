@@ -18,6 +18,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { api, type PromptDetail, type PromptSummary } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatRelativeTime } from "@/lib/format-date";
+import { cn } from "@/lib/utils";
 
 type VersionDraft = { template: string };
 
@@ -253,7 +254,10 @@ export default function PromptsPage() {
           ref={editorRef}
           tabIndex={-1}
           aria-label={detail && !creatingPrompt ? `Prompt editor: ${detail.name}` : "Prompt editor"}
-          className="focus-ring min-w-0 scroll-mt-14 border-t border-border pt-6 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0"
+          className={cn(
+            "focus-ring min-w-0 scroll-mt-14 pt-6 xl:pl-8 xl:pt-0",
+            !showInitialCreate && "border-t border-border xl:border-l xl:border-t-0",
+          )}
         >
           {creatingPrompt || showInitialCreate ? (
             <div className="max-w-3xl">
