@@ -166,6 +166,7 @@ export function CredentialsPanel() {
       toast.success("Credential deleted");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to delete credential");
+      throw err;
     } finally {
       deletePendingRef.current = false;
     }
@@ -370,6 +371,7 @@ export function CredentialsPanel() {
         confirmLabel={deleteTarget ? `Delete credential '${deleteTarget.name}'` : "Delete"}
         loadingLabel="Deleting credential…"
         variant="destructive"
+        preserveConfirmFocus
         onConfirm={async () => {
           if (!deleteTarget) return;
           await handleDeleteCredential(deleteTarget.id);
