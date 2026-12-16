@@ -62,7 +62,7 @@ export function TraceInsights() {
                   {pattern.count} runs · {pattern.reason === "thumbs_down" ? "thumbs down" : "low eval"}
                 </p>
                 <p className="mt-1 line-clamp-2 text-xs text-muted">{pattern.preview || "Empty output"}</p>
-                <p className="mt-1 text-xs text-muted">
+                <p className="mt-1 text-xs text-muted [overflow-wrap:anywhere]">
                   <Link
                     href={`/runs/${pattern.sample_run_id}`}
                     className="text-foreground underline-offset-2 hover:underline"
