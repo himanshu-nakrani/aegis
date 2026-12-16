@@ -13,6 +13,7 @@ const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const policiesUrl = new URL("/api/guardrail-policies", api).href;
 const screenshotDir = process.env.SCREENSHOT_DIR;
 const draft = "This draft should not survive loading a blank sample.";
+const nonEmptySample = "This is the sample stored with the policy.";
 const templateName = "PII shield (strict)";
 
 async function request(url, options) {
@@ -33,23 +34,31 @@ async function run(browser, width, height) {
   const suffix = randomUUID().slice(0, 8);
   const blankName = `Blank sample (${suffix})`;
   const missingName = `No sample (${suffix})`;
+  const nonEmptyName = `Non-empty sample (${suffix})`;
   const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
   try {
-    await request(policiesUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: missingName, rules_json: { guardrail_type: "rules" } }),
-    });
+    for (const [name, rules] of [
+      [missingName, {}],
+      [nonEmptyName, { sample: nonEmptySample }],
+    ]) {
+      await request(policiesUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, rules_json: { guardrail_type: "rules", ...rules } }),
+      });
+    }
 
     await page.goto(`${frontend}/guardrails`);
     const input = page.getByLabel("Input", { exact: true });
     const button = (name) => page.getByRole("button", { name, exact: true });
-    const load = (name) => page.getByRole("listitem").filter({
+    const loadButton = (name) => page.getByRole("listitem").filter({
       has: page.getByText(name, { exact: true }),
-    }).getByRole("button", { name: "Load", exact: true }).click();
+    }).getByRole("button", { name: "Load", exact: true });
 
+    const templateLoad = loadButton(templateName);
+    await templateLoad.waitFor();
     await input.fill(draft);
-    await load(templateName);
+    await templateLoad.click();
     const templateToast = page.getByText(`Loaded "${templateName}" into the playground`, { exact: true });
     await templateToast.waitFor();
     assert.equal(await input.inputValue(), draft, "a built-in template should preserve Input");
@@ -57,10 +66,15 @@ async function run(browser, width, height) {
     if (screenshotDir) await templateToast.waitFor({ state: "hidden" });
     await capture(page, input, `template-${width}`);
 
-    await load(missingName);
+    await loadButton(missingName).click();
     await page.getByText(`Loaded "${missingName}"`, { exact: true }).waitFor();
     assert.equal(await input.inputValue(), draft, "a saved policy without a sample should preserve Input");
     console.log(`PASS ${width}px: saved policy without a sample preserves Input`);
+
+    await loadButton(nonEmptyName).click();
+    await page.getByText(`Loaded "${nonEmptyName}"`, { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), nonEmptySample, "a saved non-empty sample should replace Input");
+    console.log(`PASS ${width}px: loading a saved non-empty sample replaces Input`);
 
     await input.fill("");
     await button("Save policy").click();
@@ -76,7 +90,7 @@ async function run(browser, width, height) {
     console.log(`PASS ${width}px: saving blank Input persists sample: ""`);
 
     await input.fill(draft);
-    await load(blankName);
+    await loadButton(blankName).click();
     await page.getByText(`Loaded "${blankName}"`, { exact: true }).waitFor();
     await capture(page, input, `blank-${width}`);
     const loadedSample = await input.inputValue();
@@ -86,7 +100,8 @@ async function run(browser, width, height) {
     try {
       await page.close();
     } finally {
-      const fixtures = (await request(policiesUrl)).filter(({ name }) => [blankName, missingName].includes(name));
+      const fixtures = (await request(policiesUrl)).filter(({ name }) =>
+        [blankName, missingName, nonEmptyName].includes(name));
       await Promise.all(fixtures.map(({ id }) => request(`${policiesUrl}/${id}`, { method: "DELETE" })));
     }
   }
