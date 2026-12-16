@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isTerminalObservabilityEvent,
   useObservabilityStream,
@@ -105,6 +106,10 @@ const EVENT_STATUS: Record<string, string> = {
 type ObservabilityView = "triage" | "trust" | "sessions" | "cost" | "traces" | "review";
 
 const VIEW_IDS = new Set<string>(["triage", "trust", "sessions", "cost", "traces", "review"]);
+
+function resolveView(value: string | null): ObservabilityView {
+  return value && VIEW_IDS.has(value) ? (value as ObservabilityView) : "triage";
+}
 
 /** Each view answers a different question — the page header has to say which. */
 const VIEW_COPY: Record<ObservabilityView, string> = {
@@ -371,13 +376,13 @@ function FailureAnalysis() {
   );
 }
 
-export default function ObservabilityPage() {
+function ObservabilityContent() {
+  const searchParams = useSearchParams();
+  const view = resolveView(searchParams.get("view"));
   const { status: streamStatus, subscribe } = useObservabilityStream();
   const queryClient = useQueryClient();
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [regressionAlerts, setRegressionAlerts] = useState<RegressionAlert[]>([]);
-  const [resolvedView, setView] = useState<ObservabilityView | null>(null);
-  const view = resolvedView ?? "triage";
   const viewStripRef = useRef<HTMLDivElement>(null);
   const [streamFilter, setStreamFilter] = useState<RunFilter>("all");
   const [runSearch, setRunSearch] = useState("");
@@ -392,14 +397,6 @@ export default function ObservabilityPage() {
       !term ? null : current?.request.term === term ? current : { request: { term } }
     );
   }
-
-  // Honour an inbound ?view= so reloads, back/forward and shared links land on
-  // the view the user was looking at. Read from window after mount (not
-  // useSearchParams) so the route stays statically renderable.
-  useEffect(() => {
-    const incoming = new URLSearchParams(window.location.search).get("view");
-    setView(incoming && VIEW_IDS.has(incoming) ? (incoming as ObservabilityView) : "triage");
-  }, []);
 
   useEffect(() => {
     const strip = viewStripRef.current;
@@ -417,14 +414,10 @@ export default function ObservabilityPage() {
   }, [view]);
 
   const selectView = useCallback((next: ObservabilityView) => {
-    setView(next);
-    const params = new URLSearchParams(window.location.search);
-    params.set("view", next);
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}?${params.toString()}`
-    );
+    const url = new URL(window.location.href);
+    if (resolveView(url.searchParams.get("view")) === next) return;
+    url.searchParams.set("view", next);
+    window.history.pushState(null, "", url);
   }, []);
 
   useEffect(() => {
@@ -456,13 +449,13 @@ export default function ObservabilityPage() {
   } = useQuery({
     queryKey: queryKeys.observabilitySummary,
     queryFn: api.getObservabilitySummary,
-    enabled: resolvedView === "triage",
+    enabled: view === "triage",
   });
 
   const { data: costs } = useQuery({
     queryKey: queryKeys.observabilityCosts,
     queryFn: api.getObservabilityCosts,
-    enabled: resolvedView === "triage",
+    enabled: view === "triage",
     refetchInterval: 60_000,
   });
 
@@ -585,7 +578,7 @@ export default function ObservabilityPage() {
         <TraceSearch />
       ) : view === "review" ? (
         <div className="space-y-6"><TraceInsights /><AnnotationQueue /></div>
-      ) : resolvedView === null || loading ? (
+      ) : loading ? (
         <LoadingState variant="card" label="Loading observability…" />
       ) : isError ? (
         <ApiConnectionState
@@ -700,5 +693,18 @@ export default function ObservabilityPage() {
         </>
       )}
     </Page>
+  );
+}
+
+export default function ObservabilityPage() {
+  return (
+    <Suspense fallback={
+      <Page>
+        <PageHeader title="Observability" />
+        <LoadingState variant="card" label="Loading observability…" />
+      </Page>
+    }>
+      <ObservabilityContent />
+    </Suspense>
   );
 }
