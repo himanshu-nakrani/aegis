@@ -1,4 +1,4 @@
-// Run against a production frontend and a fresh, disposable, unauthenticated local API.
+// Run against a production frontend and a fresh, disposable, unauthenticated local API without model credentials.
 // The test creates one saved run with no model call; there is no run DELETE endpoint.
 // npm install --no-save --package-lock=false playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/playground-history-loader.mjs
@@ -26,7 +26,11 @@ async function openHistory(viewport, callback, { failFirst = false, saved } = {}
   page.setDefaultTimeout(10_000);
   let attempts = 0;
   let release;
-  const held = new Promise((resolve) => { release = resolve; });
+  let held;
+  function holdHistory() {
+    held = new Promise((resolve) => { release = resolve; });
+  }
+  holdHistory();
   try {
     if (saved) await page.clock.setFixedTime(new Date(Date.parse(saved.created_at) + 60_000));
     await page.route(historyUrl, async (route) => {
@@ -53,6 +57,7 @@ async function openHistory(viewport, callback, { failFirst = false, saved } = {}
       loader: recent.getByText("Loading recent runs…", { exact: true }),
       empty: recent.getByText("No runs yet.", { exact: true }),
       attempts: () => attempts,
+      holdHistory,
       async getHistory() {
         const response = page.waitForResponse((response) => isHistory(response.request()));
         release();
@@ -132,23 +137,50 @@ async function checkRetry(viewport, saved) {
   }, { failFirst: true });
 }
 
+async function checkEmptyRefresh() {
+  let saved;
+  await openHistory(viewports[0], async ({ page, recent, loader, empty, holdHistory, getHistory }) => {
+    assert.deepEqual(await getHistory(), [], "Start the refresh scenario with real empty history");
+    await empty.waitFor();
+    holdHistory();
+    const refreshed = page.waitForRequest(isHistory);
+    const created = page.waitForResponse((response) =>
+      response.url() === `${api}/api/playground/run` && response.request().method() === "POST");
+    await page.getByLabel("Template", { exact: true }).fill(template);
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    const result = await created;
+    assert.equal(result.status(), 200, "Save comparison through the real API");
+    saved = await result.json();
+    assert(saved.id, "The API persisted the comparison despite the per-model error");
+    await refreshed;
+
+    const row = recent.getByRole("button").filter({ hasText: template });
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const emptyVisible = await empty.isVisible();
+      const loading = await loader.isVisible();
+      assert.equal(await row.isVisible(), false);
+      console.log(`${viewport.width}px history refresh: pending cached empty=${emptyVisible}, loader=${loading}`);
+      check(emptyVisible && !loading, `${viewport.width}px history refresh`, "expected the cached empty state to stay visible");
+    }
+
+    const runs = await getHistory();
+    assert(runs.some(({ id }) => id === saved.id), "Refresh returned the newly saved comparison");
+    await row.waitFor();
+    assert.equal(await empty.isVisible(), false);
+    console.log("History refresh: HTTP 200 → saved row");
+  });
+  return saved;
+}
+
 try {
   const initial = await fetch(historyUrl);
   assert(initial.ok, `Initial history: HTTP ${initial.status}`);
   assert.deepEqual(await initial.json(), [], "Start with a fresh disposable API database");
   for (const viewport of viewports) await checkHistory(viewport);
 
-  const created = await fetch(`${api}/api/playground/run`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      template,
-      models: [{ provider: "openai", model: "gpt-4o-mini", api_base: "https://example.invalid" }],
-    }),
-  });
-  assert(created.ok, `Create saved run: HTTP ${created.status}`);
-  const saved = await created.json();
-  assert(saved.id, "The API persisted the comparison despite the per-model error");
+  const saved = await checkEmptyRefresh();
   for (const viewport of viewports) {
     await checkHistory(viewport, saved);
     await checkRetry(viewport, saved);
@@ -158,4 +190,4 @@ try {
 }
 
 assert.deepEqual(failures, []);
-console.log("PASS: Playground history loading, empty state, and Retry at 1440px and 390px");
+console.log("PASS: Playground history loading, empty state, background refresh, and Retry at 1440px and 390px");

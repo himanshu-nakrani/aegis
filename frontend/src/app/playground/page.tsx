@@ -562,7 +562,7 @@ function PlaygroundInner() {
                 </li>
               ))}
             </ul>
-          ) : historyQuery.isSuccess && !historyQuery.isFetching ? (
+          ) : historyQuery.isSuccess ? (
             <p className="py-3 text-sm text-muted">No runs yet.</p>
           ) : null}
         </div>
