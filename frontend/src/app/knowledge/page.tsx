@@ -335,6 +335,12 @@ export default function KnowledgePage() {
     queryFn: () => api.listKnowledgeSources(selectedId!),
     enabled: !!selectedId,
   });
+  const documentsError = documentsQuery.isError || (documentsQuery.isPending && documentsQuery.isFetched);
+  const documentsRetryState = documentsQuery.isFetching
+    ? "retrying"
+    : documentsQuery.isError && documentsQuery.errorUpdateCount > 1
+      ? "failed"
+      : "idle";
 
   useEffect(() => {
     if (!bases.length) {
@@ -846,19 +852,20 @@ export default function KnowledgePage() {
                       {chunkLabel(selected.chunk_count)} stored · searches stop at 5,000 chunks
                     </p>
                   </div>
-              {documentsQuery.isLoading ? (
+                  {documentsQuery.isPending && !documentsQuery.isFetched ? (
                     <LoadingState variant="inline" label="Loading documents…" />
-                  ) : documentsQuery.isError ? (
+                  ) : documentsError ? (
                     <InlineQueryError
                       message="Couldn't load documents"
-                      detail={documentsQuery.error.message}
-                      onRetry={() => void documentsQuery.refetch()}
+                      detail={documentsQuery.error?.message}
+                      onRetry={() => void documentsQuery.refetch({ cancelRefetch: false })}
+                      retryState={documentsRetryState}
                     />
-                  ) : (documentsQuery.data ?? []).length === 0 ? (
+                  ) : documentsQuery.isSuccess && !documentsQuery.isFetching && documentsQuery.data.length === 0 ? (
                     <EmptyState compact title="No documents yet" description="Add a source above to make this library searchable." />
-                  ) : (
+                  ) : !!documentsQuery.data?.length && (
                     <ul className="divide-y divide-border">
-                      {(documentsQuery.data ?? []).map((doc) => (
+                      {documentsQuery.data.map((doc) => (
                         <li key={doc.source_document_id} className="flex items-start justify-between gap-3 py-3">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium">{doc.title || doc.source_name || "Untitled"}</p>
