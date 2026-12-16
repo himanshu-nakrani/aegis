@@ -495,13 +495,11 @@ export default function PromptsPage() {
         confirmLabel="Delete prompt"
         loadingLabel="Deleting…"
         variant="destructive"
+        preserveConfirmFocus
         onConfirm={async () => {
           deletePendingRef.current = true;
           try {
             await deleteMutation.mutateAsync(deleteTarget!.id);
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : "Failed to delete prompt");
-            throw error;
           } finally {
             deletePendingRef.current = false;
           }
