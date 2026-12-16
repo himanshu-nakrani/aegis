@@ -145,6 +145,7 @@ async function checkViewport(browser, viewport) {
     assert(await error.isVisible(), "a background refetch failure keeps the documents error visible");
     assert.doesNotMatch((await status.allTextContents()).join(" "), /Retry failed/,
       "a background refetch failure must not announce that the user retried");
+    console.log(`${viewport.width}px PASS — settings-triggered refetch failure did not announce Retry failed`);
 
     await retry.focus();
     await page.keyboard.press("Enter");
@@ -169,7 +170,7 @@ async function checkViewport(browser, viewport) {
       }),
     ]);
     await empty.waitFor();
-    console.log(`${viewport.width}px PASS — settings-triggered refetch failure did not announce Retry failed; cached empty state stayed visible during refetch`);
+    console.log(`${viewport.width}px PASS — cached empty state stayed visible during settings-triggered refetch`);
   } finally {
     try {
       await page.close();
