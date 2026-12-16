@@ -13,14 +13,20 @@ import { SeverityBar } from "@/components/ui/severity-bar";
 import { ApiConnectionState } from "@/components/ui/connection-state";
 import { FailureClusters } from "@/components/observability/FailureClusters";
 import { ViolationBreakdown } from "@/components/observability/ViolationBreakdown";
-import { formatCostUsd, formatDurationMs, formatTokens } from "@/lib/format";
+import { formatCostUsd, formatDurationMs, formatTokens, pluralize } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { api } from "@/lib/api";
 import { rateTone, toneTextClass } from "@/lib/run-status";
+import { cn } from "@/lib/utils";
 
 /** Percentage label from a 0..1 rate. */
 function pct(rate: number | null): string {
   return rate == null ? "—" : `${Math.round(rate * 100)}%`;
+}
+
+/** Status color for a nonzero count; a zero count stays muted. */
+function countTone(count: number, toneClass: string): string {
+  return count > 0 ? toneClass : "text-subtle";
 }
 
 
@@ -69,6 +75,7 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
   const scanned = trust.runs_scanned;
   const g = trust.guardrail_events;
   const eventTotal = g.passed + g.warned + g.failed;
+  const evalFailed = trust.eval_failed ?? 0;
   const topCost = trust.top_workflows_by_cost ?? [];
   const windowLabel = `last ${scanned.toLocaleString()} runs`;
 
@@ -115,7 +122,7 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
           }
           trend={
             trust.eval_pass_rate != null
-              ? `${trust.eval_passed}/${trust.eval_passed + (trust.eval_failed ?? 0)} judged · ${windowLabel}`
+              ? `${trust.eval_passed}/${trust.eval_passed + evalFailed} judged · ${windowLabel}`
               : trust.eval_evaluated > 0
                 ? `${trust.eval_evaluated} scored · no pass/fail thresholds set`
                 : windowLabel
@@ -178,8 +185,10 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
                 <p className="text-2xs text-muted">pass rate</p>
               </div>
               <div className="flex gap-3 font-mono text-2xs tabular-nums text-subtle">
-                <span className="text-success">{trust.eval_passed} pass</span>
-                <span className="text-destructive">{trust.eval_failed ?? 0} fail</span>
+                <span className={countTone(trust.eval_passed, "text-success")}>
+                  {trust.eval_passed} pass
+                </span>
+                <span className={countTone(evalFailed, "text-destructive")}>{evalFailed} fail</span>
                 {trust.avg_eval != null && <span>avg {trust.avg_eval.toFixed(2)}</span>}
               </div>
             </div>
@@ -188,7 +197,7 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
             )}
             {trust.eval_evaluated > 0 &&
               trust.eval_pass_rate == null &&
-              (trust.eval_failed ?? 0) === 0 &&
+              evalFailed === 0 &&
               trust.eval_passed === 0 && (
                 <p className="text-sm text-subtle">
                   {trust.eval_evaluated} scored · no pass/fail thresholds set
@@ -211,17 +220,22 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
                 </p>
                 <p className="text-2xs text-muted">guardrail events</p>
               </div>
-              <div className="font-mono text-2xs tabular-nums text-destructive">
-                {trust.guardrail_blocked_runs} blocked runs
+              <div
+                className={cn(
+                  "font-mono text-2xs tabular-nums",
+                  countTone(trust.guardrail_blocked_runs, "text-destructive")
+                )}
+              >
+                {pluralize(trust.guardrail_blocked_runs, "blocked run")}
               </div>
             </div>
             {eventTotal > 0 ? (
               <div className="space-y-1.5">
                 <SeverityBar passed={g.passed} warned={g.warned} failed={g.failed} />
                 <div className="flex flex-wrap gap-3 font-mono text-2xs tabular-nums">
-                  <span className="text-success">{g.passed} passed</span>
-                  <span className="text-warning">{g.warned} warned</span>
-                  <span className="text-destructive">{g.failed} failed</span>
+                  <span className={countTone(g.passed, "text-success")}>{g.passed} passed</span>
+                  <span className={countTone(g.warned, "text-warning")}>{g.warned} warned</span>
+                  <span className={countTone(g.failed, "text-destructive")}>{g.failed} failed</span>
                 </div>
               </div>
             ) : (
