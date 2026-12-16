@@ -456,6 +456,7 @@ export default function ObservabilityPage() {
   } = useQuery({
     queryKey: queryKeys.observabilitySummary,
     queryFn: api.getObservabilitySummary,
+    enabled: resolvedView === "triage",
   });
 
   const { data: costs } = useQuery({
@@ -518,10 +519,16 @@ export default function ObservabilityPage() {
       // ghost "undefined" rows.
       if (!RUN_LIFECYCLE_EVENTS.has(String(event.type)) || !event.run_id) return;
 
+      const summaryKey = queryKeys.observabilitySummary;
+      const needsReconciliation = queryClient.getQueryState(summaryKey)?.isInvalidated;
       queryClient.setQueryData<ObservabilitySummary | undefined>(
-        queryKeys.observabilitySummary,
+        summaryKey,
         (current) => (current ? patchRecentRun(current, event) : current)
       );
+      // setQueryData clears invalidation, but a row patch cannot reconcile the summary totals.
+      if (needsReconciliation) {
+        void queryClient.invalidateQueries({ queryKey: summaryKey, refetchType: "none" });
+      }
       if (!isTerminalObservabilityEvent(event.type)) return;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = setTimeout(refreshSummary, 500);
@@ -578,7 +585,7 @@ export default function ObservabilityPage() {
         <TraceSearch />
       ) : view === "review" ? (
         <div className="space-y-6"><TraceInsights /><AnnotationQueue /></div>
-      ) : loading ? (
+      ) : resolvedView === null || loading ? (
         <LoadingState variant="card" label="Loading observability…" />
       ) : isError ? (
         <ApiConnectionState
