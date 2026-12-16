@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Page } from "@/components/layout/Page";
 import { PageHeader } from "@/components/ui/page-header";
 import { InlineQueryError } from "@/components/ui/inline-error";
+import { LoadingState } from "@/components/ui/loading-state";
 import { formatDurationMs } from "@/lib/format";
 import { formatRelativeTime } from "@/lib/format-date";
 import { Button } from "@/components/ui/button";
@@ -66,6 +67,9 @@ function PlaygroundInner() {
     queryKey: queryKeys.playgroundRuns,
     queryFn: () => api.listPlaygroundRuns(),
   });
+  const historyLoading = historyQuery.isPending && !historyQuery.isFetched;
+  const historyLoadFailed = historyQuery.isError || (historyQuery.isPending && historyQuery.isFetched);
+  const recentRuns = historyQuery.data ?? [];
   const promptDetailQuery = useQuery({
     queryKey: queryKeys.prompt(promptId),
     queryFn: () => api.getPrompt(promptId),
@@ -525,17 +529,20 @@ function PlaygroundInner() {
           Recent runs
         </h2>
         <div className="mt-3">
-          {historyQuery.isError ? (
+          {historyLoading ? (
+            <div role="status">
+              <LoadingState variant="inline" label="Loading recent runs…" />
+            </div>
+          ) : historyLoadFailed ? (
             <InlineQueryError
               message="Couldn't load recent runs"
-              detail={historyQuery.error.message}
-              onRetry={() => void historyQuery.refetch()}
+              detail={historyQuery.error?.message}
+              onRetry={() => void historyQuery.refetch({ cancelRefetch: false })}
+              retryState={historyQuery.isFetching ? "retrying" : historyQuery.errorUpdateCount > 1 ? "failed" : "idle"}
             />
-          ) : (historyQuery.data ?? []).length === 0 ? (
-            <p className="py-3 text-sm text-muted">No runs yet.</p>
-          ) : (
+          ) : recentRuns.length > 0 ? (
             <ul className="divide-y divide-border border-y border-border">
-              {(historyQuery.data ?? []).map((savedRun) => (
+              {recentRuns.map((savedRun) => (
                 <li key={savedRun.id}>
                   <button
                     type="button"
@@ -555,7 +562,9 @@ function PlaygroundInner() {
                 </li>
               ))}
             </ul>
-          )}
+          ) : historyQuery.isSuccess && !historyQuery.isFetching ? (
+            <p className="py-3 text-sm text-muted">No runs yet.</p>
+          ) : null}
         </div>
       </section>
     </Page>
