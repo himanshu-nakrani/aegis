@@ -77,7 +77,7 @@ export function ConfirmDialog({
           >
             <Icon className="size-5" />
           </span>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className="[overflow-wrap:anywhere]">{title}</DialogTitle>
           <DialogDescription className="col-start-2">{description}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
