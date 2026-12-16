@@ -178,9 +178,9 @@ export function SessionsView() {
                   type="button"
                   onClick={() => setExpanded(open ? null : session.session_id)}
                   aria-expanded={open}
-                  className="focus-ring flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover"
+                  className="focus-ring flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)] max-sm:gap-x-2 max-sm:gap-y-1.5"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2 max-sm:contents">
                     <ChevronRight
                       className={cn(
                         "h-3.5 w-3.5 shrink-0 text-subtle transition-transform",
@@ -200,9 +200,9 @@ export function SessionsView() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3">
+                  <div className="flex shrink-0 items-center gap-3 max-sm:col-start-2">
                     <StatusMix counts={session.status_counts} />
-                    <span className="font-mono text-2xs tabular-nums text-subtle">
+                    <span className="font-mono text-2xs tabular-nums text-subtle max-sm:whitespace-nowrap">
                       {session.run_count} run{session.run_count === 1 ? "" : "s"}
                     </span>
                   </div>
