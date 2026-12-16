@@ -335,10 +335,13 @@ export default function KnowledgePage() {
     queryFn: () => api.listKnowledgeSources(selectedId!),
     enabled: !!selectedId,
   });
+  const retryDocuments = useMutation({
+    mutationFn: () => documentsQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
   const documentsError = documentsQuery.isError || (documentsQuery.isPending && documentsQuery.isFetched);
   const documentsRetryState = documentsQuery.isFetching
     ? "retrying"
-    : documentsQuery.isError && documentsQuery.errorUpdateCount > 1
+    : documentsQuery.isError && retryDocuments.error === documentsQuery.error
       ? "failed"
       : "idle";
 
@@ -858,10 +861,10 @@ export default function KnowledgePage() {
                     <InlineQueryError
                       message="Couldn't load documents"
                       detail={documentsQuery.error?.message}
-                      onRetry={() => void documentsQuery.refetch({ cancelRefetch: false })}
+                      onRetry={() => retryDocuments.mutate()}
                       retryState={documentsRetryState}
                     />
-                  ) : documentsQuery.isSuccess && !documentsQuery.isFetching && documentsQuery.data.length === 0 ? (
+                  ) : documentsQuery.isSuccess && documentsQuery.data.length === 0 ? (
                     <EmptyState compact title="No documents yet" description="Add a source above to make this library searchable." />
                   ) : !!documentsQuery.data?.length && (
                     <ul className="divide-y divide-border">

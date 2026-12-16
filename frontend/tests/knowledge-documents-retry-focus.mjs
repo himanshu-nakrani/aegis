@@ -34,24 +34,34 @@ async function checkViewport(browser, viewport) {
   const title = "Returns policy";
   const documentRow = section.getByText(title, { exact: true });
   const name = `Returns handbook ${randomUUID().slice(0, 8)}`;
+  const saveSettings = async (description) => {
+    const settings = page.getByText("Library settings", { exact: true });
+    const field = page.getByLabel("Description", { exact: true });
+    if (!(await field.isVisible())) await settings.click();
+    await field.fill(description);
+    await page.getByRole("button", { name: "Save settings", exact: true }).click();
+  };
   let library;
 
   try {
     library = await request(libraries, "POST", { name });
     const documents = `${libraries}/${library.id}/documents`;
+    const documentsUrl = new URL(documents, api).href;
+    const isDocumentsGet = (request) => request.method() === "GET" && request.url() === documentsUrl;
     await request(documents, "POST", { title, text: "Customers can return unused items within 30 days." });
     const sources = await request(documents);
     assert.equal(sources.length, 1, "the real library must contain one stored source");
 
-    let releaseRetry;
-    const held = new Promise((resolve) => { releaseRetry = resolve; });
-    let markRetryRequested;
-    const retryRequested = new Promise((resolve) => { markRetryRequested = resolve; });
+    let gate;
     let phase = "fail";
     let attempts = 0;
-    await page.route(new URL(documents, api).href, async (route) => {
+    await page.route(documentsUrl, async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       attempts++;
+      if (gate) {
+        gate.markRequested();
+        await gate.held;
+      }
       if (phase === "fail") {
         return route.fulfill({
           status: 503,
@@ -59,12 +69,24 @@ async function checkViewport(browser, viewport) {
           json: { detail: "Documents temporarily unavailable" },
         });
       }
-      if (phase === "hold") {
-        markRetryRequested();
-        await held;
-      }
       return route.continue();
     });
+
+    async function whileDocumentsHeld(trigger, check) {
+      let release;
+      let markRequested;
+      const held = new Promise((resolve) => { release = resolve; });
+      const requested = new Promise((resolve) => { markRequested = resolve; });
+      gate = { held, markRequested };
+      try {
+        await Promise.all([page.waitForRequest(isDocumentsGet), trigger()]);
+        await requested;
+        await check();
+      } finally {
+        gate = undefined;
+        release();
+      }
+    }
 
     await page.goto(`${frontend}/knowledge`);
     await page.getByRole("navigation", { name: "Knowledge libraries" })
@@ -74,18 +96,13 @@ async function checkViewport(browser, viewport) {
     assert.equal(await empty.count(), 0, "a failed lookup is not an empty library");
     assert.doesNotMatch((await status.allTextContents()).join(" "), /Retry failed/);
 
-    phase = "hold";
+    phase = "pass";
     await retry.focus();
     const originalRetry = await retry.elementHandle();
     let pending;
-    try {
+    await whileDocumentsHeld(() => page.keyboard.press("Enter"), async () => {
       // Waiting for the actual GET and then for either UI transition lets the same
       // test capture the broken state on main without expecting it to pass.
-      await Promise.all([
-        page.waitForRequest((request) => request.method() === "GET" && request.url() === new URL(documents, api).href),
-        page.keyboard.press("Enter"),
-      ]);
-      await retryRequested;
       await retrying.or(loading).waitFor();
       if (evidence) {
         await section.scrollIntoViewIfNeeded();
@@ -103,10 +120,7 @@ async function checkViewport(browser, viewport) {
       };
       await page.keyboard.press("Enter");
       assert.equal(attempts, 4, "a second Enter while the GET is held must not send another request");
-    } finally {
-      phase = "pass";
-      releaseRetry();
-    }
+    });
     await documentRow.waitFor();
     assert.equal(attempts, 4, "recovery must use the single held Retry request");
     if (evidence) {
@@ -124,6 +138,14 @@ async function checkViewport(browser, viewport) {
     await page.getByRole("navigation", { name: "Knowledge libraries" })
       .getByRole("button", { name }).click();
     await retry.waitFor();
+    await whileDocumentsHeld(() => saveSettings("Background failure without clicking Retry"), async () => {
+      await retrying.waitFor();
+    });
+    await retry.waitFor();
+    assert(await error.isVisible(), "a background refetch failure keeps the documents error visible");
+    assert.doesNotMatch((await status.allTextContents()).join(" "), /Retry failed/,
+      "a background refetch failure must not announce that the user retried");
+
     await retry.focus();
     await page.keyboard.press("Enter");
     await status.filter({ hasText: /^Retry failed\. Try again\.$/ }).waitFor({ state: "attached" });
@@ -138,6 +160,16 @@ async function checkViewport(browser, viewport) {
     await empty.waitFor();
     assert.equal(await error.count(), 0, "only a successful empty lookup shows the empty state");
     console.log(`${viewport.width}px PASS — Retry retained focus, gated duplicate Enter, recovered the real document, announced a repeated failure, and showed empty after a successful empty lookup`);
+
+    await Promise.all([
+      page.waitForResponse((response) => isDocumentsGet(response.request()) && response.ok()),
+      whileDocumentsHeld(() => saveSettings("Keep the known empty result"), async () => {
+        assert(await empty.isVisible(), "a settings-triggered refetch must keep the last known empty result visible");
+        assert.equal(await loading.count(), 0, "a background refetch is not an initial load");
+      }),
+    ]);
+    await empty.waitFor();
+    console.log(`${viewport.width}px PASS — settings-triggered refetch failure did not announce Retry failed; cached empty state stayed visible during refetch`);
   } finally {
     try {
       await page.close();
