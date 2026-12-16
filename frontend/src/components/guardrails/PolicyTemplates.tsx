@@ -34,7 +34,6 @@ function toConfig(template: GuardrailPolicyTemplate): PlaygroundConfig {
       : "rules") as GuardrailType,
     mode: (r.mode === "input" ? "input" : "output") as GuardrailMode,
     blocked_keywords: keywords,
-    sample: "",
   };
 }
 
