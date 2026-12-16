@@ -1,15 +1,16 @@
 // With a production frontend and disposable local API running:
 // npm install --no-save --package-lock=false playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/node-inspector-reference-gating.mjs
-// Optional: FRONTEND_ORIGIN, API_ORIGIN, and an existing SCREENSHOT_DIR.
+// Optional: FRONTEND_ORIGIN, API_ORIGIN (match the frontend build), and an existing SCREENSHOT_DIR.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
-const api = process.env.API_ORIGIN ?? "http://127.0.0.1:8000";
+const api = new URL(process.env.API_ORIGIN ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").origin;
 const screenshotDir = process.env.SCREENSHOT_DIR;
 const viewports = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 const endpoints = ["credentials", "eval-presets", "knowledge", "prompts", "workflows"];
@@ -58,33 +59,72 @@ async function checkOption(page, panel, [field, option]) {
   await page.keyboard.press("Escape");
 }
 
-async function checkScenario(browser, viewport, workflowId, steps, checkInitial) {
-  const page = await browser.newPage({ viewport, reducedMotion: "reduce" });
-  page.setDefaultTimeout(8_000);
+function trackReferenceRequests(page) {
   const requests = [];
-  const counts = (label, since, expected) => {
-    const seen = requests.slice(since).sort();
-    console.log(`${viewport.width}px | ${label} | ${seen.length} | ${seen.join(", ") || "—"}`);
-    if (JSON.stringify(seen) !== JSON.stringify([...expected].sort())) {
-      failures.push(`${viewport.width}px ${label}: expected ${expected.join(", ") || "no list GETs"}, got ${seen.join(", ") || "no list GETs"}`);
-    }
-  };
+  const pending = new Map();
+  let lastActivity = 0;
   page.on("request", request => {
     const url = new URL(request.url());
     if (url.origin !== api || request.method() !== "GET") return;
     const endpoint = endpoints.find(resource => url.pathname === `/api/${resource}`);
-    if (endpoint) requests.push(endpoint);
+    if (!endpoint) return;
+    const record = { endpoint };
+    requests.push(record);
+    pending.set(request, record);
+    lastActivity = performance.now();
   });
+  page.on("response", response => {
+    const record = pending.get(response.request());
+    if (record) record.status = response.status();
+  });
+  const finish = request => {
+    if (pending.delete(request)) lastActivity = performance.now();
+  };
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+
+  async function settle(label) {
+    // After the UI is ready, allow a bounded quiet period for unexpected GETs.
+    // Every observed request must finish, even if the quiet window has elapsed.
+    const start = performance.now();
+    while (pending.size || performance.now() - Math.max(start, lastActivity) < 500) {
+      assert(performance.now() - start < 8_000, `${label}: reference requests did not settle`);
+      await delay(25);
+    }
+  }
+
+  return { requests, settle };
+}
+
+async function checkScenario(browser, viewport, workflowId, steps, checkInitial) {
+  const page = await browser.newPage({ viewport, reducedMotion: "reduce" });
+  page.setDefaultTimeout(8_000);
+  const { requests, settle } = trackReferenceRequests(page);
+  const counts = (label, since, expected) => {
+    const observed = requests.slice(since);
+    const seen = observed.map(({ endpoint }) => endpoint).sort();
+    console.log(`${viewport.width}px | ${label} | ${seen.length} | ${seen.join(", ") || "—"}`);
+    if (JSON.stringify(seen) !== JSON.stringify([...expected].sort())) {
+      failures.push(`${viewport.width}px ${label}: expected ${expected.join(", ") || "no list GETs"}, got ${seen.join(", ") || "no list GETs"}`);
+    }
+    for (const { endpoint, status } of observed) {
+      assert.equal(status, 200, `${label}: ${endpoint} GET should succeed`);
+    }
+  };
   try {
     const panel = page.getByRole("tabpanel", { name: "Configure" });
-    await page.goto(`${frontend}/workflows/${workflowId}`);
+    const [workflowResponse] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === "GET" &&
+        new URL(response.url()).pathname === `/api/workflows/${workflowId}`),
+      page.goto(`${frontend}/workflows/${workflowId}`),
+    ]);
+    assert.equal(new URL(workflowResponse.url()).origin, api, "API_ORIGIN must match the frontend build's API origin");
     await page.locator('.react-flow__node[data-id="step-0"]').waitFor();
     assert.equal(await panel.isVisible(), false, "The workflow opens without a selection");
-    // Give mount effects time to issue requests even when there is nothing to await.
-    await delay(350);
+    await settle("No selection");
     if (checkInitial) counts("No selection", 0, []);
+    let before = requests.length;
     for (const { index, label, options = [], expected, screenshot } of steps) {
-      const before = requests.length;
       const node = page.locator(`.react-flow__node[data-id="step-${index}"]`);
       await node.press("Enter");
       await panel.waitFor();
@@ -97,10 +137,12 @@ async function checkScenario(browser, viewport, workflowId, steps, checkInitial)
         await page.screenshot({ path: join(screenshotDir, `node-inspector-${viewport.width}.png`), animations: "disabled" });
         await page.keyboard.press("Escape");
       }
-      await delay(350);
-      counts(label, before, expected);
+      await settle(label);
       await page.getByRole("button", { name: "Close panel" }).click();
       await panel.waitFor({ state: "hidden" });
+      await settle(label);
+      counts(label, before, expected);
+      before = requests.length;
     }
   } finally {
     await page.close();
