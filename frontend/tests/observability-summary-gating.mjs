@@ -11,7 +11,6 @@ import { chromium } from "playwright-core";
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const api = process.env.API_ORIGIN ?? "http://127.0.0.1:8000";
 const screenshotDir = process.env.SCREENSHOT_DIR;
-const summaryUrl = `${api}/api/observability/summary`;
 const views = [
   ["trust", "Quality"],
   ["sessions", "Sessions"],
@@ -30,9 +29,36 @@ async function post(path, body) {
   return response.json();
 }
 
+async function createWorkflow(width, slow = false) {
+  const nodes = [
+    { id: "trigger", data: { nodeType: "trigger", triggerType: "manual", label: "Start" } },
+    ...(slow ? [{ id: "delay", data: { nodeType: "delay", delaySeconds: 8, label: "Delay" } }] : []),
+    { id: "end", data: { nodeType: "end", label: "End" } },
+  ];
+  return post("/api/workflows", {
+    name: `Summary benchmark ${width}px ${randomUUID().slice(0, 8)}`,
+    graph_json: {
+      nodes,
+      edges: nodes.slice(1).map(({ id }, i) => ({ id: `edge-${i}`, source: nodes[i].id, target: id })),
+    },
+  });
+}
+
+async function startRun(workflowId) {
+  const { id } = await post("/api/runs", { workflow_id: workflowId, input_text: "Summary benchmark" });
+  return id;
+}
+
+async function deleteWorkflow(id) {
+  const response = await fetch(`${api}/api/workflows/${id}`, { method: "DELETE" });
+  assert.equal(response.status, 204, "Delete the benchmark workflow and runs");
+}
+
+const isSummary = request => request.method() === "GET" && new URL(request.url()).pathname === "/api/observability/summary";
+
 // Observe a copy of the actual browser stream, without replacing any response.
-function observeCompletedRuns() {
-  window.completedRunIds = new Set();
+function observeRunEvents() {
+  window.runEvents = new Set();
   const originalFetch = window.fetch;
   window.fetch = async (...args) => {
     const response = await originalFetch(...args);
@@ -48,7 +74,9 @@ function observeCompletedRuns() {
           for (const line of lines) {
             if (!line.startsWith("data: ")) continue;
             const event = JSON.parse(line.slice(6));
-            if (event.type === "run_completed") window.completedRunIds.add(event.run_id);
+            if (event.type === "run_started" || event.type === "run_completed") {
+              window.runEvents.add(`${event.type}:${event.run_id}`);
+            }
           }
         }
       })().catch(() => {}); // The browser aborts the stream when the page closes.
@@ -57,7 +85,10 @@ function observeCompletedRuns() {
   };
 }
 
-async function checkWidth(browser, viewport) {
+const waitForRunEvent = (page, type, id) => page.waitForFunction(key => window.runEvents.has(key), `${type}:${id}`);
+const runStatus = (page, id, status) => page.locator(`a[href="/runs/${id}"]`).getByText(status, { exact: true });
+
+async function checkDirectViews(browser, viewport) {
   const counts = {};
   for (const [view, label] of views) {
     const page = await browser.newPage({ viewport, reducedMotion: "reduce" });
@@ -65,10 +96,9 @@ async function checkWidth(browser, viewport) {
     try {
       const requests = [];
       const responses = [];
-      const isSummary = request => request.method() === "GET" && request.url() === summaryUrl;
       page.on("request", request => { if (isSummary(request)) requests.push(request); });
       page.on("response", response => { if (isSummary(response.request())) responses.push(response); });
-      if (view === "traces") await page.addInitScript(observeCompletedRuns);
+      if (view === "traces") await page.addInitScript(observeRunEvents);
       await page.goto(`${frontend}/observability?view=${view}`);
       const tab = page.getByRole("button", { name: label, exact: true });
       const live = page.getByRole("status").filter({ hasText: /^Live updates$/ });
@@ -77,18 +107,9 @@ async function checkWidth(browser, viewport) {
       counts[label] = requests.length;
       if (view !== "traces") continue;
 
-      ({ id: workflowId } = await post("/api/workflows", {
-        name: `Summary benchmark ${viewport.width}px ${randomUUID().slice(0, 8)}`,
-        graph_json: {
-          nodes: [
-            { id: "trigger", data: { nodeType: "trigger", triggerType: "manual", label: "Start" } },
-            { id: "end", data: { nodeType: "end", label: "End" } },
-          ],
-          edges: [{ id: "trigger-end", source: "trigger", target: "end" }],
-        },
-      }));
-      const { id: runId } = await post("/api/runs", { workflow_id: workflowId, input_text: "Summary benchmark" });
-      await page.waitForFunction(id => window.completedRunIds.has(id), runId);
+      ({ id: workflowId } = await createWorkflow(viewport.width));
+      const runId = await startRun(workflowId);
+      await waitForRunEvent(page, "run_completed", runId);
       // Encompass the 500 ms terminal-event debounce before switching views.
       await delay(1_000);
       assert.equal(await tab.getAttribute("aria-pressed"), "true", "Stay on Traces through completion");
@@ -96,7 +117,7 @@ async function checkWidth(browser, viewport) {
       counts["Traces after completion"] = beforeSwitch - counts.Traces;
 
       await page.getByRole("button", { name: "Runs", exact: true }).click();
-      await page.locator(`a[href="/runs/${runId}"]`).getByText("completed", { exact: true }).waitFor();
+      await runStatus(page, runId, "completed").waitFor();
       await live.waitFor();
       counts["Switch to Runs"] = requests.length - beforeSwitch;
       console.log(`${viewport.width}px ${JSON.stringify(counts)}; completed run visible: ${runId}`);
@@ -117,11 +138,68 @@ async function checkWidth(browser, viewport) {
       try {
         await page.close();
       } finally {
-        if (workflowId) {
-          const response = await fetch(`${api}/api/workflows/${workflowId}`, { method: "DELETE" });
-          assert.equal(response.status, 204, "Delete the benchmark workflow and run");
-        }
+        if (workflowId) await deleteWorkflow(workflowId);
       }
+    }
+  }
+}
+
+async function checkWarmCache(browser, viewport) {
+  const page = await browser.newPage({ viewport, reducedMotion: "reduce" });
+  const workflowIds = [];
+  let laterRunId;
+  try {
+    const { id: workflowId } = await createWorkflow(viewport.width);
+    workflowIds.push(workflowId);
+    const { id: slowWorkflowId } = await createWorkflow(viewport.width, true);
+    workflowIds.push(slowWorkflowId);
+    let requests = 0;
+    page.on("request", request => { if (isSummary(request)) requests++; });
+    await page.addInitScript(observeRunEvents);
+    const [initialResponse] = await Promise.all([
+      page.waitForResponse(response => isSummary(response.request())),
+      page.goto(`${frontend}/observability?view=triage`),
+    ]);
+    assert(initialResponse.ok());
+    const initialTotal = (await initialResponse.json()).run_count;
+    await page.getByRole("status").filter({ hasText: /^Live updates$/ }).waitFor();
+    const initialRequests = requests;
+
+    await page.getByRole("button", { name: "Traces", exact: true }).click();
+    const completedId = await startRun(workflowId);
+    await waitForRunEvent(page, "run_started", completedId);
+    await waitForRunEvent(page, "run_completed", completedId);
+    // Send a nonterminal event after the terminal invalidation debounce.
+    await delay(1_000);
+    laterRunId = await startRun(slowWorkflowId);
+    await waitForRunEvent(page, "run_started", laterRunId);
+    const beforeSwitch = requests;
+
+    const [returnResponse] = await Promise.all([
+      page.waitForResponse(response => isSummary(response.request()), { timeout: 2_000 }).catch(error => {
+        if (error.name !== "TimeoutError") throw error;
+        return null;
+      }),
+      page.getByRole("button", { name: "Runs", exact: true }).click(),
+    ]);
+    await runStatus(page, completedId, "completed").waitFor();
+    await runStatus(page, laterRunId, "running").waitFor();
+    const freshTotal = returnResponse ? (await returnResponse.json()).run_count : null;
+    const total = page.getByText("Total runs", { exact: true }).locator("..").locator("dd").first();
+    if (freshTotal !== null) await total.and(page.getByText(freshTotal.toLocaleString(), { exact: true })).waitFor();
+    const displayedTotal = await total.textContent();
+    const counts = [initialRequests, beforeSwitch - initialRequests, requests - beforeSwitch];
+    console.log(`${viewport.width}px warm cache: initial/Traces/return GETs=${counts.join("/")}; displayed=${displayedTotal}, fetched=${freshTotal}, expected=${initialTotal + 1}`);
+    assert.deepEqual(counts, [1, 0, 1]);
+    assert(returnResponse.ok());
+    assert.equal(freshTotal, initialTotal + 1);
+    assert.equal(displayedTotal, freshTotal.toLocaleString());
+  } finally {
+    try {
+      if (laterRunId) await waitForRunEvent(page, "run_completed", laterRunId);
+    } finally {
+      await page.close();
+      for (const id of workflowIds) await deleteWorkflow(id);
     }
   }
 }
@@ -129,11 +207,13 @@ async function checkWidth(browser, viewport) {
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
 try {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-    try {
-      await checkWidth(browser, viewport);
-    } catch (error) {
-      console.error(`FAIL ${viewport.width}px:`, error);
-      process.exitCode = 1;
+    for (const check of [checkDirectViews, checkWarmCache]) {
+      try {
+        await check(browser, viewport);
+      } catch (error) {
+        console.error(`FAIL ${viewport.width}px ${check.name}:`, error);
+        process.exitCode = 1;
+      }
     }
   }
 } finally {
