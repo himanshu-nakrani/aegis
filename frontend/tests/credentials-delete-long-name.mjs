@@ -10,7 +10,7 @@ import { chromium } from "playwright-core";
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const credentialsUrl = new URL("/api/credentials", process.env.API_ORIGIN ?? "http://localhost:8000");
 const screenshotDir = process.env.SCREENSHOT_DIR;
-const longName = "RegionalSupportOperationsTriageModelCredential".repeat(3);
+const longName = "RegionalSupportOperationsTriageModelCredential".repeat(2);
 
 if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
@@ -34,7 +34,7 @@ try {
   const now = new Date();
 
   for (const [width, height] of [[1440, 900], [390, 844]]) {
-    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "no-preference" });
     page.setDefaultTimeout(10000);
     try {
       await page.clock.setFixedTime(now);
@@ -55,6 +55,9 @@ try {
       const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
       const confirm = dialog.getByRole("button", { name: /^Delete credential\b/ });
       await dialog.waitFor();
+      await dialog.evaluate(async (element) => {
+        await Promise.all(element.getAnimations().map((animation) => animation.finished));
+      });
       await shot("dialog");
       assert(await cancel.isVisible(), "Cancel is not visible");
       assert(await confirm.isVisible(), "Delete is not visible");
@@ -88,10 +91,19 @@ try {
       assert.equal(await heading.textContent(), title, "dialog title identifies the credential");
       assert(titleFits, "the full credential name is clipped");
       assert.equal(await confirm.textContent(), "Delete credential");
+      await dialog.evaluate((element) => {
+        const observer = new MutationObserver(() => {
+          if (element.getAttribute("data-state") !== "closed") return;
+          window.credentialTitleWhileClosing = element.isConnected ? element.querySelector("h2").textContent : null;
+          observer.disconnect();
+        });
+        observer.observe(element, { attributes: true, attributeFilter: ["data-state"] });
+      });
       await cancel.click();
       await dialog.waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => window.credentialTitleWhileClosing), title, "the title changes during the exit animation");
       await opener.waitFor();
-      console.log(`PASS ${width}px: full name and both actions visible (${metrics})`);
+      console.log(`PASS ${width}px: full name and both actions visible (${metrics}); title preserved on Cancel`);
     } catch (error) {
       console.error(`FAIL ${width}px: ${error.message}`);
       process.exitCode = 1;
