@@ -60,12 +60,14 @@ export function AlertsCard() {
   const pendingToggles = useRef(new Set<string>());
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
 
-  const {
-    data: rules = [],
-    isLoading: rulesLoading,
-    isError: rulesError,
-    refetch: refetchRules,
-  } = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
+  const rulesQuery = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
+  const { data: rules = [] } = rulesQuery;
+  const rulesError = rulesQuery.isError || (rulesQuery.isPending && rulesQuery.isFetched);
+  const rulesRetryState = rulesQuery.isFetching
+    ? "retrying"
+    : rulesQuery.isError && rulesQuery.errorUpdateCount > 1
+      ? "failed"
+      : "idle";
   const hasScopedRules = rules.some((rule) => rule.workflow_id !== null);
   const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
@@ -125,9 +127,10 @@ export function AlertsCard() {
       ),
     [rules, metric, operator, thresholdValue, windowValue, comparison, baselineValue]
   );
+  const canCreateRule = rulesQuery.isSuccess && !draftIsDuplicate;
 
   const create = async () => {
-    if (saving || draftIsDuplicate) return;
+    if (saving || !canCreateRule) return;
     if (!thresholdIsValid) {
       toast.error("Threshold must be a number");
       return;
@@ -315,7 +318,7 @@ export function AlertsCard() {
         <div className="flex justify-end">
           <Button
             type="submit"
-            disabled={saving || !thresholdIsValid || windowValue === null || baselineIsInvalid || draftIsDuplicate}
+            disabled={saving || !canCreateRule || !thresholdIsValid || windowValue === null || baselineIsInvalid}
             title={
               draftIsDuplicate
                 ? "An identical rule already exists in the list below"
@@ -423,13 +426,14 @@ export function AlertsCard() {
               </div>
             );
           })}
-          {rulesLoading ? (
-            <LoadingState variant="list" label="Loading alert rules…" />
-          ) : rulesError ? (
+          {rulesError ? (
             <InlineQueryError
               message="Couldn't load alert rules"
-              onRetry={() => void refetchRules()}
+              onRetry={() => void rulesQuery.refetch({ cancelRefetch: false })}
+              retryState={rulesRetryState}
             />
+          ) : rulesQuery.isPending ? (
+            <LoadingState variant="list" label="Loading alert rules…" />
           ) : rules.length === 0 ? (
             <EmptyState
               compact
