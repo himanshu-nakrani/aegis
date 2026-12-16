@@ -191,6 +191,7 @@ async function checkWarmCache(browser, viewport) {
     const counts = [initialRequests, beforeSwitch - initialRequests, requests - beforeSwitch];
     console.log(`${viewport.width}px warm cache: initial/Traces/return GETs=${counts.join("/")}; displayed=${displayedTotal}, fetched=${freshTotal}, expected=${initialTotal + 1}`);
     assert.deepEqual(counts, [1, 0, 1]);
+    assert(returnResponse, "Timed out waiting for the summary GET response after switching to Runs");
     assert(returnResponse.ok());
     assert.equal(freshTotal, initialTotal + 1);
     assert.equal(displayedTotal, freshTotal.toLocaleString());
