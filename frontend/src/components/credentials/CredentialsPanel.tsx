@@ -365,9 +365,9 @@ export function CredentialsPanel() {
           event.preventDefault();
           target.focus();
         }}
-        title="Delete credential?"
+        title={deleteTarget ? `Delete credential “${deleteTarget.name}”?` : "Delete credential?"}
         description="This will break any workflow that uses this credential. The change cannot be undone."
-        confirmLabel={deleteTarget ? `Delete credential '${deleteTarget.name}'` : "Delete"}
+        confirmLabel="Delete credential"
         loadingLabel="Deleting credential…"
         variant="destructive"
         onConfirm={async () => {
