@@ -83,11 +83,10 @@ async function run(browser, width, height) {
     await page.keyboard.press("Enter");
     await confirm.focus();
     const outcome = {};
-    const firstRequest = page.waitForRequest(isDelete);
     const firstResponse = waitForDelete();
+    void firstResponse.catch(() => {});
     try {
-      await page.keyboard.press("Enter");
-      await firstRequest;
+      await Promise.all([page.waitForRequest(isDelete), page.keyboard.press("Enter")]);
       const pending = dialog.getByRole("button", { name: "Deleting…", exact: true });
       await pending.waitFor();
       const duplicate = page.waitForRequest(isDelete, { timeout: 500 }).then(
@@ -102,8 +101,8 @@ async function run(browser, width, height) {
       outcome.pendingFocus = await isFocused(pending);
     } finally {
       releaseFailure();
-      assert.equal((await firstResponse).status(), 503, "first DELETE returns the injected failure");
     }
+    assert.equal((await firstResponse).status(), 503, "first DELETE returns the injected failure");
 
     await confirm.waitFor();
     const failureToasts = page.locator('[data-sonner-toast][data-type="error"]').filter({
