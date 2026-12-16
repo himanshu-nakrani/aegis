@@ -95,7 +95,7 @@ async function inspect(browser, [build, origin], viewport, name, kind) {
     }
     const { textFits, queueFits, clientWidth, scrollWidth } = metrics;
     return {
-      origin, width: viewport.width, ...metrics,
+      origin, kind, width: viewport.width, ...metrics,
       result: textFits && queueFits && scrollWidth <= clientWidth ? "PASS" : "FAIL",
     };
   } finally {
@@ -107,14 +107,14 @@ let browser;
 const results = [];
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
-  if (screenshots && builds.length > 1) {
-    const shortName = `Support triage ${token.slice(0, 8)}`;
-    const shortId = await seed(shortName, `Short answer ${token}`);
-    for (const build of builds) {
-      for (const viewport of viewports) await inspect(browser, build, viewport, shortName, "short");
+  const shortName = `Support triage ${token.slice(0, 8)}`;
+  const shortId = await seed(shortName, `Short answer ${token}`);
+  for (const build of builds) {
+    for (const viewport of viewports) {
+      results.push(await inspect(browser, build, viewport, shortName, "short"));
     }
-    await removeWorkflow(shortId);
   }
+  await removeWorkflow(shortId);
   await seed(longName, `Repeated weak answer ${token}`);
   for (const build of builds) {
     for (const viewport of viewports) {
