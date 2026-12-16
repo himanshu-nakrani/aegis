@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { History } from "lucide-react";
 import { toast } from "sonner";
 
@@ -63,6 +63,15 @@ function PlaygroundInner() {
   const response = output?.response;
 
   const promptsQuery = useQuery({ queryKey: queryKeys.prompts, queryFn: () => api.listPrompts() });
+  const retryPrompts = useMutation({
+    mutationFn: () => promptsQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const promptsLoadFailed = promptsQuery.isError || (promptsQuery.isPending && promptsQuery.isFetched);
+  const promptsRetryState = promptsQuery.isFetching
+    ? "retrying"
+    : promptsQuery.isError && retryPrompts.error === promptsQuery.error
+      ? "failed"
+      : "idle";
   const historyQuery = useQuery({
     queryKey: queryKeys.playgroundRuns,
     queryFn: () => api.listPlaygroundRuns(),
@@ -175,12 +184,13 @@ function PlaygroundInner() {
               </h2>
             </div>
 
-            {promptsQuery.isError && (
+            {promptsLoadFailed && (
               <div className="mb-4">
                 <InlineQueryError
                   message="Couldn't load saved prompts"
-                  detail={promptsQuery.error.message}
-                  onRetry={() => void promptsQuery.refetch()}
+                  detail={promptsQuery.error?.message}
+                  onRetry={() => retryPrompts.mutate()}
+                  retryState={promptsRetryState}
                 />
               </div>
             )}
