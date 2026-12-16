@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Plus } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -57,7 +57,8 @@ export function AlertsCard() {
   const [channelUrl, setChannelUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const pendingToggles = useRef(new Set<string>());
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
 
   const {
     data: rules = [],
@@ -95,8 +96,9 @@ export function AlertsCard() {
   const refetchEvents = eventsQuery.refetch;
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.alertRules });
+    const rulesRefetch = queryClient.invalidateQueries({ queryKey: queryKeys.alertRules });
     void queryClient.invalidateQueries({ queryKey: queryKeys.alertEvents });
+    return rulesRefetch;
   };
 
   const trimmedThreshold = threshold.trim();
@@ -144,7 +146,7 @@ export function AlertsCard() {
         channel_url: channelUrl.trim() || null,
         enabled: true,
       });
-      refresh();
+      void refresh();
       toast.success("Alert rule created");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to create rule");
@@ -381,19 +383,23 @@ export function AlertsCard() {
                   <Switch
                     size="sm"
                     checked={rule.enabled}
-                    disabled={togglingId === rule.id}
+                    aria-disabled={togglingIds.has(rule.id) || undefined}
                     aria-label={controlName}
+                    className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                     onCheckedChange={async (next) => {
-                      setTogglingId(rule.id);
+                      if (pendingToggles.current.has(rule.id)) return;
+                      pendingToggles.current.add(rule.id);
+                      setTogglingIds(new Set(pendingToggles.current));
                       try {
                         await api.updateAlertRule(rule.id, { enabled: next });
-                        refresh();
+                        await refresh();
                       } catch (error) {
                         toast.error(
                           error instanceof Error ? error.message : "Failed to update rule"
                         );
                       } finally {
-                        setTogglingId(null);
+                        pendingToggles.current.delete(rule.id);
+                        setTogglingIds(new Set(pendingToggles.current));
                       }
                     }}
                   />
@@ -404,7 +410,7 @@ export function AlertsCard() {
                       setDeletingId(rule.id);
                       try {
                         await api.deleteAlertRule(rule.id);
-                        refresh();
+                        void refresh();
                         toast.success("Rule deleted");
                       } catch (error) {
                         toast.error(error instanceof Error ? error.message : "Failed to delete rule");
