@@ -96,8 +96,9 @@ export function AlertsCard() {
   const refetchEvents = eventsQuery.refetch;
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.alertRules });
+    const rulesRefetch = queryClient.invalidateQueries({ queryKey: queryKeys.alertRules });
     void queryClient.invalidateQueries({ queryKey: queryKeys.alertEvents });
+    return rulesRefetch;
   };
 
   const trimmedThreshold = threshold.trim();
@@ -145,7 +146,7 @@ export function AlertsCard() {
         channel_url: channelUrl.trim() || null,
         enabled: true,
       });
-      refresh();
+      void refresh();
       toast.success("Alert rule created");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to create rule");
@@ -391,7 +392,7 @@ export function AlertsCard() {
                       setTogglingIds(new Set(pendingToggles.current));
                       try {
                         await api.updateAlertRule(rule.id, { enabled: next });
-                        refresh();
+                        await refresh();
                       } catch (error) {
                         toast.error(
                           error instanceof Error ? error.message : "Failed to update rule"
@@ -409,7 +410,7 @@ export function AlertsCard() {
                       setDeletingId(rule.id);
                       try {
                         await api.deleteAlertRule(rule.id);
-                        refresh();
+                        void refresh();
                         toast.success("Rule deleted");
                       } catch (error) {
                         toast.error(error instanceof Error ? error.message : "Failed to delete rule");

@@ -82,12 +82,23 @@ async function checkViewport(browser, { width, height, startsEnabled }) {
     await control.focus();
     assert.equal(await readFocus(control), "switch", "the switch receives initial focus");
 
-    const [response, [pendingFocus, pendingDisabled]] = await Promise.all([
+    const rulesUrl = new URL("/api/alerts", api).href;
+    const isRulesGet = (request) => request.url() === rulesUrl && request.method() === "GET";
+    let releaseRefetch;
+    const refetchPending = new Promise((resolve) => { releaseRefetch = resolve; });
+    await page.route(rulesUrl, async (route) => {
+      if (isRulesGet(route.request())) await refetchPending;
+      await route.continue();
+    });
+
+    const [response, , [pendingFocus, pendingDisabled]] = await Promise.all([
       page.waitForResponse((response) => isPatch(response.request())),
+      page.waitForRequest(isRulesGet),
       (async () => {
         try {
           await Promise.all([page.waitForRequest(isPatch), page.keyboard.press("Space")]);
           await control.and(page.locator(':disabled, [aria-disabled="true"]')).waitFor();
+          // On main, Chromium can briefly keep focus on the newly disabled button.
           await page.waitForFunction(() =>
             !document.activeElement?.matches("button:disabled"));
           const focus = await readFocus(control);
@@ -100,8 +111,23 @@ async function checkViewport(browser, { width, height, startsEnabled }) {
       })(),
     ]);
 
-    assert.equal(response.status(), 200, "the real backend accepted the PATCH");
-    assert.equal((await response.json()).enabled, !startsEnabled, "the backend flipped the rule");
+    const [rulesResponse, [refetchFocus, refetchDisabled]] = await Promise.all([
+      page.waitForResponse((response) => isRulesGet(response.request())),
+      (async () => {
+        try {
+          assert.equal(response.status(), 200, "the real backend accepted the PATCH");
+          assert.equal((await response.json()).enabled, !startsEnabled, "the backend flipped the rule");
+          await control.waitFor();
+          const focus = await readFocus(control);
+          const disabled = await control.getAttribute("aria-disabled");
+          await page.keyboard.press("Space");
+          return [focus, disabled];
+        } finally {
+          releaseRefetch();
+        }
+      })(),
+    ]);
+    assert.equal(rulesResponse.status(), 200, "the real backend returned the updated rules list");
     const updated = namedSwitch(!startsEnabled);
     await updated.waitFor();
     const settledFocus = await readFocus(updated);
@@ -109,10 +135,12 @@ async function checkViewport(browser, { width, height, startsEnabled }) {
       await page.screenshot({ path: join(evidence, `after-${width}.png`), animations: "disabled" });
     }
 
-    console.log(`${width}px: ${startsEnabled} → ${!startsEnabled}; HTTP ${response.status()}; PATCH count ${patches}; focus pending: ${pendingFocus}, settled: ${settledFocus}`);
+    console.log(`${width}px: ${startsEnabled} → ${!startsEnabled}; HTTP ${response.status()}; PATCH count ${patches}; focus during PATCH: ${pendingFocus}, during refetch: ${refetchFocus}, settled: ${settledFocus}; aria-disabled during refetch: ${refetchDisabled}`);
     assert.equal(pendingFocus, "switch", "focus stays on the switch while the PATCH is pending");
     assert.equal(pendingDisabled, "true", "the pending switch is aria-disabled");
-    assert.equal(patches, 1, "a second Space while pending sends no second PATCH");
+    assert.equal(patches, 1, "Space during the PATCH and during the rules refetch sends no duplicate PATCH");
+    assert.equal(refetchFocus, "switch", "focus stays on the switch while the rules refetch is pending");
+    assert.equal(refetchDisabled, "true", "the switch stays aria-disabled until the rules refetch finishes");
     assert.equal(settledFocus, "switch", "focus stays on the switch after success");
     assert.equal(await updated.isEnabled(), true, "the switch is enabled again after success");
     console.log(`${width}px PASS`);
