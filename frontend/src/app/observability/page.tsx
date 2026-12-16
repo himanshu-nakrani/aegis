@@ -456,6 +456,7 @@ export default function ObservabilityPage() {
   } = useQuery({
     queryKey: queryKeys.observabilitySummary,
     queryFn: api.getObservabilitySummary,
+    enabled: resolvedView === "triage",
   });
 
   const { data: costs } = useQuery({
@@ -578,7 +579,7 @@ export default function ObservabilityPage() {
         <TraceSearch />
       ) : view === "review" ? (
         <div className="space-y-6"><TraceInsights /><AnnotationQueue /></div>
-      ) : loading ? (
+      ) : resolvedView === null || loading ? (
         <LoadingState variant="card" label="Loading observability…" />
       ) : isError ? (
         <ApiConnectionState
