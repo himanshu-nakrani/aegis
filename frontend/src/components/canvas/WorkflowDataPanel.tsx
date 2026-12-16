@@ -42,6 +42,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const confirmOpenerRef = useRef<HTMLButtonElement | null>(null);
   const refreshButtonRef = useRef<HTMLButtonElement>(null);
+  const summaryRef = useRef<HTMLElement>(null);
 
   const openConfirm = (opener: HTMLButtonElement, action: ConfirmAction) => {
     confirmOpenerRef.current = opener;
@@ -205,27 +206,29 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
 
   return (
     <div className="space-y-6">
-      <InspectorSection
-        title="Workflow data"
-        action={
-          <Button
-            ref={refreshButtonRef}
-            variant="ghost"
-            size="icon-sm"
-            onClick={refresh}
-            disabled={loading}
-            aria-label="Refresh workflow data"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </Button>
-        }
-      >
-        <PanelStatGrid>
-          <PanelStat label="Docs" value={docsLoadFailed ? "—" : docs.length} />
-          <PanelStat label="Embedded" value={docsLoadFailed ? "—" : embeddedDocs} />
-          <PanelStat label="Memory" value={memoryCountUnknown ? "—" : memoryKeyCount} />
-        </PanelStatGrid>
-      </InspectorSection>
+      <section ref={summaryRef} tabIndex={-1} aria-label="Workflow data summary">
+        <InspectorSection
+          title="Workflow data"
+          action={
+            <Button
+              ref={refreshButtonRef}
+              variant="ghost"
+              size="icon-sm"
+              onClick={refresh}
+              disabled={loading}
+              aria-label="Refresh workflow data"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </Button>
+          }
+        >
+          <PanelStatGrid>
+            <PanelStat label="Docs" value={docsLoadFailed ? "—" : docs.length} />
+            <PanelStat label="Embedded" value={docsLoadFailed ? "—" : embeddedDocs} />
+            <PanelStat label="Memory" value={memoryCountUnknown ? "—" : memoryKeyCount} />
+          </PanelStatGrid>
+        </InspectorSection>
+      </section>
 
       <Card className="overflow-hidden p-0">
         <CardHeader className="bg-surface-input/80 shadow-sheen">
@@ -503,7 +506,12 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
         onCloseAutoFocus={(event) => {
           const opener = confirmOpenerRef.current;
           confirmOpenerRef.current = null;
-          const target = opener?.isConnected ? opener : refreshButtonRef.current;
+          const refreshButton = refreshButtonRef.current;
+          const target = opener?.isConnected
+            ? opener
+            : refreshButton && !refreshButton.disabled
+              ? refreshButton
+              : summaryRef.current;
           if (!target) return;
           event.preventDefault();
           target.focus();

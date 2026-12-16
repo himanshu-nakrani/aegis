@@ -3,6 +3,7 @@
 // CHROME_BIN="$(command -v google-chrome)" node tests/workflow-data-delete-retry.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium, errors } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
@@ -29,6 +30,69 @@ const graph = {
   edges: [{ id: "start-end", source: "start", target: "end" }],
 };
 
+const memoryGraph = {
+  nodes: [
+    graph.nodes[0],
+    ...["refunds", "shipping"].map((namespace, index) => ({
+      id: namespace,
+      type: "baseNode",
+      position: { x: 200 + index * 100, y: 100 },
+      data: {
+        nodeType: "memory_store",
+        label: namespace,
+        memoryNamespace: namespace,
+        memoryKey: "policy",
+        memoryValue: "Active",
+        memoryPersistent: true,
+      },
+    })),
+    graph.nodes[1],
+  ],
+  edges: [["start", "refunds"], ["refunds", "shipping"], ["shipping", "end"]].map(
+    ([source, target]) => ({ id: `${source}-${target}`, source, target }),
+  ),
+};
+
+const focused = (locator) => locator.and(locator.page().locator(":focus"));
+const refreshButton = (page) => page.getByRole("button", { name: "Refresh workflow data" });
+const deleteButton = (page) => page.getByRole("button", { name: "Delete Refund policy" });
+const isDeleteFor = (url) => (req) => req.method() === "DELETE" && req.url() === url;
+const errorToast = (page, text) => page.locator('[data-sonner-toast][data-type="error"]').filter({ hasText: text });
+
+async function openData(page, width, workflowPath) {
+  await page.goto(`${frontend}/workflows/${workflowPath.split("/").at(-1)}`);
+  if (width === 390) await page.getByRole("button", { name: "Show workflow tools" }).click();
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+}
+
+async function seedDocument(workflowPath) {
+  const knowledgePath = `${workflowPath}/knowledge`;
+  await request(knowledgePath, "POST", {
+    title: "Refund policy",
+    text: "Customers can request a refund within 30 days of purchase.",
+  });
+  const [doc] = await request(knowledgePath);
+  return doc;
+}
+
+async function seedMemory(workflowPath) {
+  const { id } = await request("/api/runs", "POST", {
+    workflow_id: workflowPath.split("/").at(-1),
+    input_text: "Seed persisted memory",
+  });
+  let status;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    ({ status } = await request(`/api/runs/${id}`));
+    if (!["pending", "running"].includes(status)) break;
+    await delay(250);
+  }
+  assert.equal(status, "completed", "memory seed run completes");
+  assert.deepEqual((await request(`${workflowPath}/memory`)).namespaces, {
+    refunds: { policy: "Active" },
+    shipping: { policy: "Active" },
+  });
+}
+
 async function run(browser, width, height, workflowPath) {
   const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce", hasTouch: width === 390 });
   page.setDefaultTimeout(10_000);
@@ -37,7 +101,6 @@ async function run(browser, width, height, workflowPath) {
       await page.screenshot({ path: `${screenshotPrefix}-${state}-${width}.png`, animations: "disabled" });
     }
   };
-  const focused = (locator) => locator.and(page.locator(":focus"));
   const openerRegainedFocus = (opener) => focused(opener).waitFor({ timeout: 1000 }).then(
     () => true,
     (error) => {
@@ -52,23 +115,17 @@ async function run(browser, width, height, workflowPath) {
 
   try {
     const knowledgePath = `${workflowPath}/knowledge`;
-    await request(knowledgePath, "POST", {
-      title: "Refund policy",
-      text: "Customers can request a refund within 30 days of purchase.",
-    });
-    const [doc] = await request(knowledgePath);
+    const doc = await seedDocument(workflowPath);
     const url = `${api}${knowledgePath}/${doc.id}`;
-    const isDelete = (req) => req.method() === "DELETE" && req.url() === url;
+    const isDelete = isDeleteFor(url);
     let deleteRequests = 0;
     page.on("request", (req) => {
       if (isDelete(req)) deleteRequests++;
     });
     const waitForDelete = () => page.waitForResponse((response) => isDelete(response.request()));
 
-    await page.goto(`${frontend}/workflows/${workflowPath.split("/").at(-1)}`);
-    if (width === 390) await page.getByRole("button", { name: "Show workflow tools" }).click();
-    await page.getByRole("tab", { name: "Data", exact: true }).click();
-    const opener = page.getByRole("button", { name: "Delete Refund policy" });
+    await openData(page, width, workflowPath);
+    const opener = deleteButton(page);
     const dialog = page.getByRole("dialog", { name: "Delete document?" });
     const confirm = dialog.getByRole("button", { name: "Delete document", exact: true });
     await opener.waitFor();
@@ -124,9 +181,7 @@ async function run(browser, width, height, workflowPath) {
     }
     assert.equal((await firstResponse).status(), 500);
 
-    const failureToasts = page.locator('[data-sonner-toast][data-type="error"]').filter({
-      hasText: "Failed to delete document",
-    });
+    const failureToasts = errorToast(page, "Failed to delete document");
     await failureToasts.first().waitFor();
     await settleFocus();
     outcome.errorToasts = await failureToasts.count();
@@ -152,7 +207,7 @@ async function run(browser, width, height, workflowPath) {
     assert.equal((await retryResponse).status(), 200, "focused Enter retries against the real API");
     await dialog.waitFor({ state: "hidden" });
     await opener.waitFor({ state: "detached" });
-    await focused(page.getByRole("button", { name: "Refresh workflow data" })).waitFor();
+    await focused(refreshButton(page)).waitFor();
     assert(!(await request(knowledgePath)).some(({ id }) => id === doc.id), "real retry deletes the document");
     assert.equal(deleteRequests, 2, "one failed DELETE and one successful retry");
     console.log(`PASS ${width}×${height}: Escape/Cancel restore Delete; pending Enter/Escape are guarded; 500 gives one toast and preserves confirm focus; real retry 200 restores Refresh`);
@@ -161,30 +216,116 @@ async function run(browser, width, height, workflowPath) {
   }
 }
 
+async function runWithMemoryLoading(browser, width, height, workflowPath) {
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce", hasTouch: width === 390 });
+  page.setDefaultTimeout(10_000);
+  let releaseMemory;
+  const held = new Promise((resolve) => { releaseMemory = resolve; });
+  try {
+    const doc = await seedDocument(workflowPath);
+    const memoryUrl = `${api}${workflowPath}/memory`;
+    await page.route(memoryUrl, async (route) => {
+      await held;
+      return route.continue();
+    });
+    await Promise.all([
+      page.waitForRequest((req) => req.method() === "GET" && req.url() === memoryUrl),
+      openData(page, width, workflowPath),
+    ]);
+    const refresh = refreshButton(page);
+    assert(await refresh.isDisabled(), "the initial memory request keeps Refresh disabled");
+    await deleteButton(page).press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Delete document?" });
+    const isDelete = isDeleteFor(`${api}${workflowPath}/knowledge/${doc.id}`);
+    const [response] = await Promise.all([
+      page.waitForResponse((res) => isDelete(res.request())),
+      dialog.getByRole("button", { name: "Delete document", exact: true }).press("Enter"),
+    ]);
+    assert.equal(response.status(), 200);
+    await dialog.waitFor({ state: "hidden" });
+    await deleteButton(page).waitFor({ state: "detached" });
+    await focused(page.getByRole("region", { name: "Workflow data summary" })).waitFor({ timeout: 1500 });
+    assert(await refresh.isDisabled(), "focus reaches the summary before Refresh becomes enabled");
+    console.log(`PASS ${width}×${height}: delete 200 focuses the Data summary while Refresh is disabled`);
+  } finally {
+    releaseMemory();
+    await page.close();
+  }
+}
+
+async function runMemoryClear(browser, width, height, workflowPath, namespace) {
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce", hasTouch: width === 390 });
+  page.setDefaultTimeout(10_000);
+  try {
+    await seedMemory(workflowPath);
+    const memoryPath = `${workflowPath}/memory`;
+    const url = `${api}${memoryPath}${namespace ? `?namespace=${namespace}` : ""}`;
+    const isDelete = isDeleteFor(url);
+    await page.route(url, (route) => isDelete(route.request()) ? route.fulfill({
+      status: 500,
+      headers: { "Access-Control-Allow-Origin": frontend },
+      json: { detail: "Injected memory DELETE failure" },
+    }) : route.continue());
+
+    await openData(page, width, workflowPath);
+    const opener = namespace
+      ? page.getByText(namespace, { exact: true }).and(page.getByRole("tabpanel", { name: "Data" }).locator("span"))
+        .locator("..").getByRole("button", { name: "Clear", exact: true })
+      : page.getByRole("button", { name: "Clear all memory", exact: true });
+    await opener.press("Enter");
+    const dialog = page.getByRole("dialog", { name: namespace ? `Clear namespace "${namespace}"?` : "Clear all memory?" });
+    const confirm = dialog.getByRole("button", { name: "Clear", exact: true });
+    const [failed] = await Promise.all([
+      page.waitForResponse((res) => isDelete(res.request())),
+      confirm.press("Enter"),
+    ]);
+    assert.equal(failed.status(), 500);
+    const failureToasts = errorToast(page, "Failed to clear memory");
+    await failureToasts.first().waitFor();
+    await focused(confirm).waitFor({ timeout: 1500 });
+    assert.equal(await failureToasts.count(), 1);
+    assert.equal((await request(memoryPath)).entries.length, 2, "failed clear preserves both namespaces");
+
+    await page.unroute(url);
+    const [retried] = await Promise.all([
+      page.waitForResponse((res) => isDelete(res.request())),
+      page.keyboard.press("Enter"),
+    ]);
+    assert.equal(retried.status(), 200);
+    await dialog.waitFor({ state: "hidden" });
+    await focused(refreshButton(page)).waitFor();
+    assert.deepEqual((await request(memoryPath)).namespaces, namespace ? { shipping: { policy: "Active" } } : {});
+    console.log(`PASS ${width}×${height}: ${namespace ? "namespace clear" : "clear all"} 500 gives one toast and keeps confirm focused; real retry 200 restores Refresh`);
+  } finally {
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
-let workflowPath;
 try {
-  const workflow = await request("/api/workflows", "POST", {
-    name: `Workflow Data delete ${randomUUID().slice(0, 8)}`,
-    graph_json: graph,
-  });
-  workflowPath = `/api/workflows/${workflow.id}`;
   for (const [width, height] of [[1440, 900], [390, 844]]) {
-    try {
-      await run(browser, width, height, workflowPath);
-    } catch (error) {
-      console.error(`FAIL ${width}×${height}: ${error.message}`);
-      process.exitCode = 1;
-      // Main leaves the first document intact, so do not share it with the next viewport.
-      for (const { id } of await request(`${workflowPath}/knowledge`)) {
-        await request(`${workflowPath}/knowledge/${id}`, "DELETE");
+    for (const [name, fixture, scenario, namespace] of [
+      ["delete retry", graph, run],
+      ["delete with memory loading", graph, runWithMemoryLoading],
+      ["namespace clear", memoryGraph, runMemoryClear, "refunds"],
+      ["clear all", memoryGraph, runMemoryClear],
+    ]) {
+      let workflowPath;
+      try {
+        const workflow = await request("/api/workflows", "POST", {
+          name: `Workflow Data delete ${randomUUID().slice(0, 8)}`,
+          graph_json: fixture,
+        });
+        workflowPath = `/api/workflows/${workflow.id}`;
+        await scenario(browser, width, height, workflowPath, namespace);
+      } catch (error) {
+        console.error(`FAIL ${width}×${height} ${name}: ${error.message}`);
+        process.exitCode = 1;
+      } finally {
+        if (workflowPath) await request(workflowPath, "DELETE");
       }
     }
   }
 } finally {
-  try {
-    if (workflowPath) await request(workflowPath, "DELETE");
-  } finally {
-    await browser.close();
-  }
+  await browser.close();
 }
