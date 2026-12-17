@@ -410,7 +410,7 @@ export function TraceSearch() {
           </ul>
           <div className="flex items-center justify-between border-t border-border px-4 py-2">
             <span aria-live="polite" className="font-mono text-2xs text-subtle tabular-nums">
-              {isPlaceholderData ? "Loading next page…" : `${pageStart}–${pageEnd} of ${total}`}
+              {isPlaceholderData ? "Loading page…" : `${pageStart}–${pageEnd} of ${total}`}
             </span>
             <div className="flex items-center gap-1">
               <Button

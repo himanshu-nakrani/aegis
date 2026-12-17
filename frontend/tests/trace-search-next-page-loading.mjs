@@ -16,7 +16,7 @@ const model = `paging-${randomBytes(4).toString("hex")}`;
 const now = Date.now();
 const pageOneRange = "1–50 of 51";
 const pageTwoRange = "51–51 of 51";
-const loadingLabel = "Loading next page…";
+const loadingLabel = "Loading page…";
 let workflowId;
 
 async function ingestFixtures() {
@@ -103,6 +103,7 @@ async function checkViewport(browser, origin, prefix, viewport, runs) {
     assert(await next.isDisabled());
     assert.deepEqual(await visibleRuns(), firstPage);
     const pending = await label.textContent();
+    const ariaLive = await label.getAttribute("aria-live");
     await shot("loading");
 
     releasePageTwo();
@@ -113,8 +114,8 @@ async function checkViewport(browser, origin, prefix, viewport, runs) {
     assert(await next.isDisabled());
     await shot("page-two");
 
-    console.log(`${prefix} ${viewport.width}px: pending ${JSON.stringify(pending)} over 50 page-one rows; settled ${pageTwoRange} over the page-two row`);
-    return pending;
+    console.log(`${prefix} ${viewport.width}px: pending ${JSON.stringify(pending)} (aria-live=${JSON.stringify(ariaLive)}) over 50 page-one rows; settled ${pageTwoRange} over the page-two row`);
+    return { pending, ariaLive };
   } finally {
     releasePageTwo();
     await page.close();
@@ -123,12 +124,12 @@ async function checkViewport(browser, origin, prefix, viewport, runs) {
 
 if (screenshots) await mkdir(screenshots, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
-const pendingLabels = [];
+const results = [];
 try {
   const runs = await ingestFixtures();
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     if (baseline) await checkViewport(browser, baseline, "main", viewport, runs);
-    pendingLabels.push(await checkViewport(browser, frontend, "target", viewport, runs));
+    results.push(await checkViewport(browser, frontend, "target", viewport, runs));
   }
 } finally {
   try {
@@ -140,4 +141,5 @@ try {
     await browser.close();
   }
 }
-assert.deepEqual(pendingLabels, [loadingLabel, loadingLabel], "The footer must show loading while page-one rows are retained");
+assert.deepEqual(results.map(({ pending }) => pending), [loadingLabel, loadingLabel], "The footer must show loading while page-one rows are retained");
+assert.deepEqual(results.map(({ ariaLive }) => ariaLive), ["polite", "polite"], "The footer must announce the loading state politely");
