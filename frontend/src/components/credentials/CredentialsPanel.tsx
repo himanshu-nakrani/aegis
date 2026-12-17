@@ -83,10 +83,8 @@ export function CredentialsPanel() {
   const [credConfig, setCredConfig] = useState<Record<string, string>>({});
   const [savingCred, setSavingCred] = useState(false);
   const [credentialFormOpen, setCredentialFormOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteTargetName, setDeleteTargetName] = useState<string | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const addCredentialButtonRef = useRef<HTMLButtonElement>(null);
   const deletePendingRef = useRef(false);
@@ -248,7 +246,8 @@ export function CredentialsPanel() {
                   aria-label={`Delete credential ${cred.name}`}
                   onClick={(event) => {
                     deleteButtonRef.current = event.currentTarget;
-                    setDeleteTarget({ id: cred.id, name: cred.name });
+                    setDeleteTargetId(cred.id);
+                    setDeleteTargetName(cred.name);
                   }}
                   className="absolute right-2 top-1/2 -translate-y-1/2"
                 />
@@ -353,9 +352,9 @@ export function CredentialsPanel() {
       <MCPServersPanel />
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={deleteTargetId !== null}
         onOpenChange={(open) => {
-          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTargetId(null);
         }}
         onCloseAutoFocus={(event) => {
           const opener = deleteButtonRef.current;
@@ -365,14 +364,14 @@ export function CredentialsPanel() {
           event.preventDefault();
           target.focus();
         }}
-        title="Delete credential?"
+        title={deleteTargetName !== null ? `Delete credential “${deleteTargetName}”?` : "Delete credential?"}
         description="This will break any workflow that uses this credential. The change cannot be undone."
-        confirmLabel={deleteTarget ? `Delete credential '${deleteTarget.name}'` : "Delete"}
+        confirmLabel="Delete credential"
         loadingLabel="Deleting credential…"
         variant="destructive"
         onConfirm={async () => {
-          if (!deleteTarget) return;
-          await handleDeleteCredential(deleteTarget.id);
+          if (!deleteTargetId) return;
+          await handleDeleteCredential(deleteTargetId);
         }}
       />
     </div>
