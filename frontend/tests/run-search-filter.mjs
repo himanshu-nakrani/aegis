@@ -189,8 +189,11 @@ try {
     }
   }
 } finally {
-  if (fixture) {
-    for (const id of fixture.workflowIds) await deleteWorkflow(id);
+  try {
+    await browser.close();
+  } finally {
+    if (fixture) {
+      for (const id of fixture.workflowIds) await deleteWorkflow(id);
+    }
   }
-  await browser.close();
 }
