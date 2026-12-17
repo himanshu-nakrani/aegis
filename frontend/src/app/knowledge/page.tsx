@@ -752,19 +752,19 @@ export default function KnowledgePage() {
                       <div className="space-y-2">
                         <Label htmlFor="kb-min">Minimum score</Label>
                         <Input
+                          key={selected.id}
                           id="kb-min"
                           type="number"
                           min={0}
                           step="0.01"
-                          value={settings.min_score ?? ""}
+                          value={Number.isNaN(settings.min_score) ? "" : settings.min_score ?? ""}
                           placeholder="No filter"
                           aria-invalid={!minScoreValid || undefined}
                           aria-describedby={minScoreValid ? undefined : "kb-min-hint"}
-                          onChange={(e) =>
-                            patchSettings({
-                              min_score: e.target.value === "" ? null : Number(e.target.value),
-                            })
-                          }
+                          onInput={(e) => {
+                            const { value, valueAsNumber, validity } = e.currentTarget;
+                            patchSettings({ min_score: value === "" && !validity.badInput ? null : valueAsNumber });
+                          }}
                         />
                         {!minScoreValid && (
                           <p id="kb-min-hint" className="text-xs text-destructive">

@@ -1,4 +1,5 @@
 // Run against a frontend and disposable local API with playwright-core installed:
+// npm install --no-save --package-lock=false playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/knowledge-minimum-score.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -50,47 +51,56 @@ try {
       const serverError = page.getByText("min_score must be >= 0", { exact: true });
       assert.equal(await score.inputValue(), "0.5");
 
-      await score.fill("-0.1");
-      const disabled = await save.isDisabled();
-      const describedBy = await score.getAttribute("aria-describedby");
-      const invalid = await score.getAttribute("aria-invalid");
-      const errorVisible = await inlineError.isVisible();
-      const errorId = errorVisible ? await inlineError.getAttribute("id") : null;
-      let status = null;
-      if (disabled) {
-        await save.evaluate((button) => button.click());
-      } else {
-        const [response] = await Promise.all([
-          page.waitForResponse((response) => isSave(response.request())),
-          save.click(),
-        ]);
-        status = response.status();
-        if (status === 400) await serverError.waitFor();
-      }
-      if (screenshotDir) {
-        await score.evaluate((input) => {
-          input.blur();
-          window.scrollBy(0, input.getBoundingClientRect().top - 190);
-        });
-        await page.screenshot({
-          path: join(screenshotDir, `${process.env.SCREENSHOT_PREFIX ?? "minimum-score"}-${width}.png`),
-          animations: "disabled",
-        });
+      async function checkRejected(input, expectedServerError) {
+        const disabled = await save.isDisabled();
+        const describedBy = await score.getAttribute("aria-describedby");
+        const invalid = await score.getAttribute("aria-invalid");
+        const errorVisible = await inlineError.isVisible();
+        const errorId = errorVisible ? await inlineError.getAttribute("id") : null;
+        let status = null;
+        if (disabled) {
+          await save.evaluate((button) => button.click());
+        } else {
+          const [response] = await Promise.all([
+            page.waitForResponse((response) => isSave(response.request())),
+            save.click(),
+          ]);
+          status = response.status();
+          if (expectedServerError && status === 400) await serverError.waitFor();
+        }
+        if (screenshotDir && expectedServerError) {
+          await score.evaluate((input) => {
+            input.blur();
+            window.scrollBy(0, input.getBoundingClientRect().top - 190);
+          });
+          await page.screenshot({
+            path: join(screenshotDir, `${process.env.SCREENSHOT_PREFIX ?? "minimum-score"}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+
+        const rejected = {
+          disabled,
+          fieldError: errorVisible && invalid === "true" && !!errorId && describedBy === errorId,
+          saves: saves.splice(0),
+          status,
+        };
+        try {
+          assert.deepEqual(rejected, { disabled: true, fieldError: true, saves: [], status: null });
+          console.log(`PASS ${width}×${height}: ${input} disables Save, shows the associated inline error, and sends no PATCH`);
+        } catch {
+          console.error(`FAIL ${width}×${height}: ${input} should disable Save and show an associated inline error without a PATCH; got ${JSON.stringify(rejected)}`);
+          process.exitCode = 1;
+        }
       }
 
-      const rejected = {
-        disabled,
-        fieldError: errorVisible && invalid === "true" && !!errorId && describedBy === errorId,
-        saves: saves.splice(0),
-        status,
-      };
-      try {
-        assert.deepEqual(rejected, { disabled: true, fieldError: true, saves: [], status: null });
-        console.log(`PASS ${width}×${height}: -0.1 disables Save, shows the associated inline error, and sends no PATCH`);
-      } catch {
-        console.error(`FAIL ${width}×${height}: -0.1 should disable Save and show an associated inline error without a PATCH; got ${JSON.stringify(rejected)}`);
-        process.exitCode = 1;
-      }
+      await score.fill("-0.1");
+      await checkRejected("-0.1", true);
+
+      await score.fill("");
+      await score.press("-");
+      assert(await score.evaluate((input) => input.validity.badInput), "a lone minus is incomplete input");
+      await checkRejected("a lone minus", false);
 
       for (const [input, stored] of [["", null], ["0", 0], ["0.1", 0.1]]) {
         await score.fill(input);
