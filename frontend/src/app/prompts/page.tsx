@@ -77,6 +77,9 @@ export default function PromptsPage() {
     },
     onError: (error) => toast.error(error.message),
   });
+  const isSavingCreateForm =
+    createMutation.isPending &&
+    createMutation.variables.interaction === createInteractionRef.current;
 
   const versionMutation = useMutation({
     mutationFn: ({ promptId, template }: {
@@ -291,6 +294,7 @@ export default function PromptsPage() {
                   <Input
                     id="prompt-name"
                     value={newName}
+                    readOnly={isSavingCreateForm}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="support-triage"
                   />
@@ -302,6 +306,7 @@ export default function PromptsPage() {
                     rows={12}
                     className="font-mono text-sm leading-6"
                     value={newTemplate}
+                    readOnly={isSavingCreateForm}
                     onChange={(e) => setNewTemplate(e.target.value)}
                     placeholder="You are a triage assistant. Classify: {{input}}"
                   />
@@ -318,7 +323,7 @@ export default function PromptsPage() {
                     createMutation.isPending
                   }
                 >
-                  Create prompt
+                  {isSavingCreateForm ? "Creating…" : "Create prompt"}
                 </Button>
               </div>
             </div>
