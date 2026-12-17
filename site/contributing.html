@@ -64,9 +64,10 @@
   <li>Match the commit style already in history: <code>feat(canvas):</code>, <code>fix(ui):</code>, <code>docs:</code>.</li>
 </ol>
 <p>From <code>backend/</code>, with the virtualenv active:</p>
-<pre><code>DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q</code></pre>
+<pre><code>python -m app.services.code_runtime --fetch
+DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q</code></pre>
 <p>From <code>frontend/</code>:</p>
-<pre><code>npm run typecheck && npm run lint</code></pre>
+<pre><code>npm run typecheck && npm run lint && NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build</code></pre>
 <p>Schema changes are Alembic revisions in <code>backend/alembic/</code>. Keep the numbered sequence. The API refuses to boot when the database is behind head, and it does not create tables itself.</p>
 
 <h2>A new node type</h2>
@@ -77,7 +78,7 @@
 </ul>
 
 <h2>These pages</h2>
-<p>Edit <code>site/render.py</code> (and <code>CODE_OF_CONDUCT.md</code> for the conduct page), then run <code>python3 site/render.py</code> and commit the HTML with the generator.</p>
+<p>Edit <code>site/render.py</code> (and <code>CODE_OF_CONDUCT.md</code> for the conduct page), then run <code>python3 site/render.py</code> and commit the HTML with the generator. CI runs <code>python3 site/render.py --check</code>.</p>
   <nav class="pager" aria-label="Documents"><a href="/operate.html">Operate</a><a href="/code-of-conduct.html">Code of Conduct</a></nav>
   </main>
   <footer class="colophon">

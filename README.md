@@ -24,7 +24,7 @@ Aegis is an **instrument for agent workflows** — not a chat wrapper. You compo
 | Visual graph canvas | Inline & worker execution | Multi-dimension evals | Live triage & traces |
 | Templates & versions | Durable runs & restart recovery | Guardrail policies (PII/rules) | SSE, OTLP & LangSmith |
 | Prompt registry, knowledge libraries & playground | Database-backed approval gates | Tool-call & injection checks | Failure clusters, trace insights & annotations |
-| Sub-workflows, loops & structured output | Webhook, cron & MCP triggers | CI regression gate (`aegis gate`) | Cost breakdown & search |
+| Sub-workflows, loops & structured output | Webhooks, cron & published MCP tools | CI regression gate (`aegis gate`) | Cost breakdown & search |
 
 ---
 
@@ -44,20 +44,20 @@ The UI language is intentional: warm near-black, bone primary, monochrome chrome
 
 ## Quick start
 
-**Prerequisites:** Node 20+, Python 3.12+, Docker (for Postgres), a [Google API key](https://ai.google.dev/) with Gemini access (the default provider — OpenAI, Anthropic, Ollama, and LiteLLM providers are optional per-node).
+**Prerequisites:** Node 20+ and Python 3.12+. Docker is only needed for the Compose Postgres option. A [Google API key](https://ai.google.dev/) is needed for features that call Gemini, the default model provider. Other providers are selected per node.
 
 ```bash
 git clone https://github.com/himanshu-nakrani/aegis.git
 cd aegis
 cp .env.example .env
-# set GOOGLE_API_KEY (and DATABASE_URL if not using local Postgres)
+# Set GOOGLE_API_KEY for Gemini. The example uses SQLite by default.
 ```
 
-**Database**
+**Database (optional Postgres instead of SQLite)**
 
 ```bash
 docker compose up -d postgres
-# DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis
+# Set DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis in .env
 ```
 
 **Backend** — http://127.0.0.1:8000
@@ -71,7 +71,7 @@ alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-**Frontend** — http://localhost:3000
+**Frontend** — http://localhost:3000 (from the repository root, in another terminal)
 
 ```bash
 cd frontend
@@ -137,26 +137,29 @@ Pin shortcuts are stored locally in your browser.
 ```mermaid
 flowchart LR
   UI[Next.js workbench] --> API[FastAPI backend]
-  API --> Compiler[Graph compiler]
-  API --> Executor[Run executor]
-  API --> Scheduler[Cron worker]
-  API --> MCPServer[Published MCP server /mcp]
+  API -->|inline| Executor[Run executor]
+  API -->|enqueue in worker mode| DB[(PostgreSQL / SQLite)]
+  API --> Scheduler[Cron scheduler]
+  API --> MCPServer["Published MCP server (/mcp)"]
+  MCPServer -->|creates runs| DB
+  MCPServer -->|dispatches in inline mode| Executor
+  Scheduler -->|creates scheduled runs| DB
+  Scheduler -->|dispatches in inline mode| Executor
+  Worker["Worker process (worker.py)"] -->|claims queued runs| DB
+  Worker --> Executor
+  Executor --> Compiler[Graph compiler]
   Compiler --> ADK[Google ADK 2.11]
-  Executor --> ADK
-  ADK --> LLM[Gemini native + LiteLLM + Ollama]
-  ADK --> MCPClient[MCP client - stdio / HTTP]
-  Executor --> DB[(PostgreSQL / SQLite)]
-  Executor --> Checkpoints[(Run checkpoints)]
-  Scheduler --> DB
+  ADK --> LLM["Gemini native; other providers via LiteLLM"]
+  ADK --> MCPClient["MCP client (HTTP; stdio opt-in)"]
+  Executor -->|"events, checkpoints, approvals, results"| DB
+  DB -->|"event replay and Postgres notifications"| API
   API --> Obs[Observability & traces]
   Obs --> DB
   Executor -.-> OTLP[OTLP / OpenTelemetry]
   Executor -.-> LangSmith[LangSmith OTLP export]
-  Worker[Worker process worker.py] -.-> DB
-  Worker -.-> Executor
 ```
 
-Graphs live in Postgres. On run, the compiler validates the DAG and hands execution to **Google ADK 2.11**; each node's LLM provider resolves through `llm_providers` (Gemini natively, other providers via LiteLLM, or local keyless Ollama) while node events stream over SSE and quality signals update the ops surfaces.
+Graphs live in PostgreSQL or SQLite. The compiler validates the DAG and builds a **Google ADK 2.11** workflow for the executor. Model-backed nodes resolve a provider through `llm_providers` (Gemini natively; others, including keyless Ollama, via LiteLLM). Node events stream over SSE and quality signals update the ops surfaces. See [System Architecture](docs/architecture.md) for the run path and data model.
 
 | Layer | Stack |
 |-------|--------|
@@ -165,7 +168,7 @@ Graphs live in Postgres. On run, the compiler validates the DAG and hands execut
 | Runtime | Google ADK 2.11 · Gemini native + LiteLLM (OpenAI, Anthropic, Fireworks, OpenRouter, Featherless, Vercel AI Gateway) + local Ollama |
 | Execution modes | `inline` (in API process) or `worker` (`worker.py` headless daemon via DB poll & `FOR UPDATE SKIP LOCKED` claiming) |
 | Durability | Database checkpoints (`run_checkpoints`), restart recovery frontier re-wiring, database-backed `approval_requests` |
-| Data & Vectors | PostgreSQL (SQLite for local/tests) · Vector retrieval: `auto` (pgvector on Postgres, sqlite-vec on SQLite, JSON fallback) |
+| Data & Vectors | PostgreSQL (SQLite for local/tests) · Vector retrieval: `auto` (pgvector on Postgres when enabled and available, sqlite-vec on SQLite, JSON fallback) |
 | Telemetry | Structured logs · OpenTelemetry (OTLP) · LangSmith OTLP export with deep secret sanitization |
 | Integrations | MCP client (stdio & Streamable HTTP) · Published workflow MCP server (`/mcp`) · Slack · Discord · Email · Postgres |
 
@@ -182,11 +185,11 @@ DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis
 
 | Variable | Notes |
 |----------|--------|
-| `GOOGLE_API_KEY` | **Required** — Gemini (default provider) |
+| `GOOGLE_API_KEY` | Required by features that call Gemini (default provider), not by every workflow |
 | `DATABASE_URL` | Postgres (or SQLite for quick local dev) |
 | `GEMINI_MODEL` | Default `gemini-2.5-flash` |
 | `OPENAI_API_KEY` · `ANTHROPIC_API_KEY` · `FIREWORKS_AI_API_KEY` · `OPENROUTER_API_KEY` · `FEATHERLESS_API_KEY` · `AI_GATEWAY_API_KEY` | Optional extra LLM providers — per-node selection; a bound credential overrides env |
-| `OLLAMA_API_BASE` | Local or remote keyless Ollama base URL (default `http://localhost:11434`) |
+| `OLLAMA_API_BASE` | Operator-configured keyless Ollama base URL (default `http://localhost:11434`); node and experiment endpoint overrides are not supported |
 | `AUTH_ENABLED` / `AEGIS_API_KEY` | Optional API-key auth (`X-Aegis-API-Key`); the root key is the instance admin |
 | `AEGIS_API_KEY_USER_MAP` | JSON map of extra keys to `{"user_id", "role"}`, role `viewer`, `editor` (default) or `admin`; only admin keys (and the root key) can change instance-wide settings such as the online eval sample rate |
 | `APP_ENCRYPTION_KEY` | Fernet key for credential secrets, MCP headers/env, and deployment webhook signing secrets |
@@ -199,7 +202,7 @@ DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis
 | `DEPLOYMENT_ENVIRONMENT` | `development` by default; set `production` to hard-block unavailable safety judges, timeouts, and unusable verdicts |
 | `ONLINE_EVAL_SAMPLE_RATE` | Default `0.05`; Settings → Operational config persists an instance-wide override in `[0,1]`. `0` disables extra judge calls |
 | `RETENTION_ENABLED` / `RUN_RETENTION_DAYS` | Purge runs and their spans past N days (off by default, `90`) |
-| `VECTOR_STORE` / `PGVECTOR_ENABLED` | Vector store backend (`auto`, `pgvector`, `sqlite_vec`, `none`); `auto` selects pgvector on Postgres, sqlite-vec on SQLite, or JSON fallback |
+| `VECTOR_STORE` / `PGVECTOR_ENABLED` | Vector store backend (`auto`, `pgvector`, `sqlite_vec`, `none`); using pgvector requires `PGVECTOR_ENABLED=true` and the extension installed in Postgres |
 | `OTEL_*` | Optional OpenTelemetry trace export (`OTEL_ENABLED`, `OTEL_EXPORTER_ENDPOINT`, `OTEL_EXPORTER_HEADERS`, `OTEL_UI_BASE_URL`) |
 | `LANGSMITH_*` | Direct LangSmith OTLP export (`LANGSMITH_ENABLED`, `LANGSMITH_ENDPOINT`, `LANGSMITH_PROJECT`, `LANGSMITH_API_KEY`, `LANGSMITH_CAPTURE_CONTENT`) |
 | `PRESIDIO_ENABLED` | Microsoft Presidio entity-based PII guardrails |
@@ -227,11 +230,10 @@ Provision once from `backend/` with `python -m app.services.code_runtime --fetch
 
 ```bash
 # Backend tests
-cd backend && source .venv/bin/activate
-DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q
+(cd backend && source .venv/bin/activate && python -m app.services.code_runtime --fetch && DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q)
 
 # Frontend
-cd frontend && npm run typecheck && npm run lint && npm run build
+(cd frontend && npm run typecheck && npm run lint && npm run build)
 ```
 
 ```bash
@@ -261,21 +263,24 @@ aegis/
 | `POST` | `/api/runs` | Start a run (inline execution or worker queue) |
 | `GET` | `/api/runs/{id}/stream` | Run SSE (supports `?after_seq=` replay) |
 | `POST` | `/api/runs/{id}/approve` | Resume/deny a run paused at a human-approval or tool gate (`approval_id` required) |
-| `GET` | `/api/observability/*` · `/api/annotation/*` | Summary, quality, errors, stream, costs, spans (`/spans`) · annotation queue (`/queue`, `/enqueue`, `/{id}/label`) |
-| `GET/POST` | `/api/prompts` · `/api/prompts/{id}/versions` | Versioned prompt registry & rollback |
+| `GET` | `/api/observability/*` · `/api/annotation/queue` | Summary, quality, errors, stream, costs, spans (`/spans`) · annotation queue |
+| `POST` | `/api/annotation/enqueue` · `/api/annotation/{id}/label` | Queue a run and submit a human label |
+| `GET/POST` | `/api/prompts` · `/api/prompts/{id}/versions` | Versioned prompt registry (rollback: `POST /api/prompts/{id}/versions/{version}/rollback`) |
 | `POST` | `/api/playground/run` | Ephemeral multi-model prompt test run |
 | `GET` | `/api/playground/runs` | Persisted recent playground comparison runs |
 | `POST` | `/api/workflows/{id}/knowledge/upload` | Knowledge base document upload (PDF, DOCX, MD, TXT) and sentence chunking |
-| `GET/POST/PATCH/DELETE` | `/api/knowledge` · `/api/knowledge/{id}` | Knowledge library CRUD |
-| `POST` | `/api/knowledge/{id}/documents` · `/documents/upload` · `/documents/url` | Library ingest: pasted text, file upload, or public URL |
+| `GET/POST` | `/api/knowledge` | List or create knowledge libraries |
+| `PATCH/DELETE` | `/api/knowledge/{id}` | Update or delete a library |
+| `POST` | `/api/knowledge/{id}/documents` · `/api/knowledge/{id}/documents/upload` · `/api/knowledge/{id}/documents/url` | Library ingest: pasted text, file upload, or public URL |
 | `POST` | `/api/knowledge/{id}/query` · `/api/knowledge/{id}/reindex` | Library query bench (unsaved-settings trial) · refresh embeddings |
 | `GET` · `POST` | `/api/observability/insights` · `/api/observability/insights/queue` | Trace insights on repeated low-quality outputs · queue an insight to annotation |
 | `GET` | `/api/meta/models` | LLM provider/model catalog for the node picker |
-| `POST` | `/api/workflows/{id}/publish` | Promote a version to live deployment |
+| `POST` | `/api/workflows/{id}/publish` | Promote a version to live deployment; gated repair versions need a passing release check |
+| `POST` | `/api/run-repairs` · `/api/run-repairs/{id}/release-checks` | Open a run repair · start a release check |
 | `POST/DELETE` | `/api/workflows/{id}/deploy/credentials/{invoke_key\|webhook_secret\|chat_token}` | Issue/rotate once or revoke deployment credentials |
 | `POST` | `/v1/workflows/{id}/invoke` · `/v1/invoke` | Invoke the published version with scoped credentials |
 | `POST` | `/v1/webhooks/{workflow_id}` | Inbound event webhook trigger (HMAC or token; `?source=slack` maps Slack events, and channel+thread sessions continue the hosted-chat history) |
-| `POST` | `/v1/chat/session` · `/v1/chat/invoke` | Hosted chat: exchange a chat token for a session cookie, then invoke the pinned workflow |
+| `POST` | `/v1/chat/session` · `/v1/chat/invoke` | Exchange a chat token for a JSON session token; send it as `X-Aegis-Chat-Session` to invoke |
 | `POST` | `/mcp` · `/mcp/` | Published workflow MCP server (Streamable HTTP JSON-RPC) |
 | `POST` | `/api/datasets/{id}/import-csv` | Atomic CSV import (`csv_text`, maximum 500 rows / 2 MB text) |
 | `GET` | `/api/experiments/{id}/gate` | Evaluate CI regression gate verdict |
@@ -324,12 +329,15 @@ A ready-made `workflow_dispatch` GitHub Action lives at
 
 ```bash
 cd backend && docker build -t aegis-backend .
+docker run --rm --env-file ../.env aegis-backend alembic upgrade head
 docker run -p 8000:8000 --env-file ../.env aegis-backend
 ```
 
+Set `DATABASE_URL` to a database reachable **from the containers** before running these commands. A local SQLite file in a disposable container won't survive to the next command.
+
 **Before production**
 
-- [ ] `GOOGLE_API_KEY` + production `DATABASE_URL`  
+- [ ] Production `DATABASE_URL` and keys for the model providers you use (including `GOOGLE_API_KEY` for Gemini)
 - [ ] `alembic upgrade head`  
 - [ ] `AUTH_ENABLED=true` and a strong `AEGIS_API_KEY`  
 - [ ] `DEPLOYMENT_ENVIRONMENT=production` and usable guardrail judge credentials  
@@ -345,7 +353,9 @@ Publish a version, then open **More actions → Deploy details** to issue a scop
 
 For signed webhooks, concatenate UTF-8 `POST\n{request_path}\n{deployment_id}\n{version_id}\n{timestamp}\n{nonce}\n` with the **exact raw request body**. Set `X-Aegis-Signature` to `sha256=` followed by the hex HMAC-SHA256 digest using the deployment secret. Send `X-Aegis-Timestamp` as Unix seconds (within ±300 seconds) and `X-Aegis-Nonce` as a fresh URL-safe 16–128-character value. Reused nonces return HTTP 409.
 
-Hosted chat (`/chat/[deploymentId]`) exchanges a scoped chat token for an HTTP-only session cookie (`/v1/chat/session`), bound to the deployment. The chat UI can run standalone or in an iframe with cookie fallback, calling `/v1/chat/invoke` to interact with the pinned workflow version.
+Hosted chat (`/chat/[deploymentId]`) uses the Next.js `/api/chat/session` endpoint, which exchanges a scoped chat token with the backend and sets an HTTP-only session cookie. The UI calls Next.js `/api/chat/invoke`, which forwards the session token to FastAPI to invoke the pinned version.
+
+**Fix this run** opens an eval-backed repair. After paired validation and adoption, publishing a repair candidate or a version at or after an adopted repair requires a passing release check bound to the current draft, baseline publication, and dependencies. Supply its `release_check_id` when publishing; an ordinary experiment gate does not replace it.
 
 ---
 
@@ -354,7 +364,7 @@ Hosted chat (`/chat/[deploymentId]`) exchanges a scoped chat token for an HTTP-o
 Aegis implements durable execution with database-backed checkpoints and human approvals across process restarts and separate API/worker nodes.
 
 1. **Checkpoints & Restart Recovery:**
-   Every node execution records a row in `run_checkpoints` (`started` upon entry, `completed` with node output alongside `NodeResult`, or `skipped` for conditional branches). Checkpoints snapshot context state and pending memory writes. On application boot or worker recovery (`recover_stale_runs`), orphaned runs are re-queued. `compute_resume` identifies the uncompleted execution frontier and pins outputs from completed checkpoints. Graph execution rewires triggers into the frontier, restoring context and avoiding redundant node re-execution.
+   Node execution records a row in `run_checkpoints` (`started` upon entry, `completed` with node output alongside `NodeResult`, or `skipped` for authored pins). Checkpoints snapshot context state and pending memory writes. On application boot or worker recovery (`recover_stale_runs`), orphaned runs can be re-queued. `compute_resume` identifies the uncompleted execution frontier and pins outputs from completed checkpoints. Graph execution rewires triggers into the frontier, restoring context and avoiding redundant node re-execution.
 
 2. **Database-Backed Approval Gates & Notifications:**
    Human Approval nodes and pre-execution tool review gates persist their wait state in the `approval_requests` database table.
@@ -376,8 +386,9 @@ Aegis includes built-in RAG capabilities for document indexing and grounded retr
 
 - **Document Ingestion:** Upload PDF, DOCX, Markdown, or plain text documents in the workflow data panel. Files are chunked using sentence-aware boundary detection (800 characters, 120 character overlap) and tracked with source provenance and metadata.
 - **Knowledge libraries:** User-owned libraries on the `/knowledge` page, separate from per-workflow documents. Ingest by pasting text, uploading a file (PDF, DOCX, MD, TXT up to 8 MB), or fetching a public URL. Chunk strategy (sentence, paragraph, or fixed; 200–4000 chars, overlap below size) applies on the next ingest; reindex refreshes embeddings only. Up to 12 lowercase tags per library AND-filter queries, and ingest enforces a 5000-chunk cap.
+- **Google Drive:** The connection flow is incomplete. The backend can start an OAuth attempt when configured, but the callback does not exchange a code or save a grant. You cannot sync Drive documents from the workbench yet.
 - **Retrieval methods:** keyword, BM25, TF-IDF, embedding, and hybrid (reciprocal rank fusion, candidate pool up to 200, default 60), with optional LLM rerank (pool of 1–50) and query rewrite — both degrade to the original order with a recorded note when no model key exists or the call fails. The minimum-score filter applies before reranking so a ranker cannot promote hits back over the threshold. A query bench tries unsaved settings before committing them.
-- **Pluggable Vector Stores:** Configured via `VECTOR_STORE=auto|pgvector|sqlite_vec|none`. On PostgreSQL, `auto` uses `pgvector` with cosine distance indexes (`vector(768)`). On SQLite, `auto` utilizes `sqlite-vec` for native local KNN vector queries, falling back to JSON similarity search when extensions are unavailable.
+- **Pluggable Vector Stores:** Configured via `VECTOR_STORE=auto|pgvector|sqlite_vec|none`. On PostgreSQL, `auto` uses `pgvector` with cosine distance when enabled and installed. On SQLite, `auto` uses `sqlite-vec` for native local KNN vector queries. The per-workflow retrieval path falls back to JSON similarity search when no vector store is available.
 - **Retrieval Nodes:** `kb_retrieve` nodes query indexed collections with top-k ranking, relevance thresholds, and formatted citation output for downstream LLM synthesis — optionally pinned to a source library with a method override.
 
 ---
