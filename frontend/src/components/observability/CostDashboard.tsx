@@ -71,10 +71,11 @@ export function CostDashboard({
   const setFilters = onFiltersChange ?? setUncontrolledFilters;
 
   const [dimension, setDimension] = useState<CostDimension>("workflow");
+  const [lastLoadError, setLastLoadError] = useState<{ filtersHash: string; error: Error } | null>(null);
 
   const filtersHash = useMemo(() => hashFilters(filters), [filters]);
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
+  const { data, isLoading, isPending, isError, isSuccess, isFetching, isPaused, error, refetch } = useQuery({
     queryKey: queryKeys.observabilityDashboards(filtersHash),
     queryFn: () => api.getObservabilityDashboards(filters),
     staleTime: 30_000,
@@ -84,18 +85,25 @@ export function CostDashboard({
     filters.status || filters.workflow_id || filters.start_date || filters.end_date
   );
 
-  if (isLoading) {
+  const previousError = lastLoadError?.filtersHash === filtersHash ? lastLoadError.error : null;
+  if (error && error !== previousError) {
+    setLastLoadError({ filtersHash, error });
+  } else if (lastLoadError && (isSuccess || !previousError)) {
+    setLastLoadError(null);
+  }
+  const loadError = error ?? previousError;
+
+  if (isLoading && !loadError) {
     return <LoadingState label="Loading cost & usage…" />;
   }
 
-  if (isError) {
+  if (isError || (isPending && loadError)) {
     return (
       <ApiConnectionState
         description="Cost & usage dashboards could not be loaded. Check the API target, then retry."
-        error={error}
-        onRetry={() => {
-          void refetch();
-        }}
+        error={loadError}
+        retryPending={isFetching || isPaused}
+        onRetry={() => void refetch({ cancelRefetch: false })}
       />
     );
   }
