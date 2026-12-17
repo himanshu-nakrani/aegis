@@ -176,9 +176,10 @@ async function check(browser, width, height, fixture) {
   }
 }
 
-const fixture = await seedRuns();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+let fixture;
 try {
+  fixture = await seedRuns();
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     try {
       await check(browser, width, height, fixture);
@@ -188,6 +189,8 @@ try {
     }
   }
 } finally {
+  if (fixture) {
+    for (const id of fixture.workflowIds) await deleteWorkflow(id);
+  }
   await browser.close();
-  for (const id of fixture.workflowIds) await deleteWorkflow(id);
 }
