@@ -331,14 +331,13 @@ export function WorkflowLibraryList({
           target.focus();
         }}
         title="Delete workflow?"
-        description={
-          deleteTarget
-            ? `"${deleteTarget.name}" and its versions will be permanently removed. This cannot be undone.`
-            : ""
-        }
-        confirmLabel={
-          deleteTarget ? `Delete '${deleteTarget.name}'` : "Delete workflow"
-        }
+        description={deleteTarget && (
+          <>
+            <span className="[overflow-wrap:anywhere]">{`"${deleteTarget.name}"`}</span>
+            {" and its versions will be permanently removed. This cannot be undone."}
+          </>
+        )}
+        confirmLabel="Delete"
         loadingLabel="Deleting workflow…"
         variant="destructive"
         onConfirm={async () => {
