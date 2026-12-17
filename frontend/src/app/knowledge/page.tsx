@@ -56,6 +56,12 @@ type LibrarySettingsDraft = {
 
 type LibrarySearchScope = Pick<KnowledgeBase, "id" | "active_revision_id" | "updated_at">;
 
+function sameSearchScope(a: LibrarySearchScope | null, b: LibrarySearchScope | null) {
+  return a?.id === b?.id &&
+    a?.active_revision_id === b?.active_revision_id &&
+    a?.updated_at === b?.updated_at;
+}
+
 function parseNumberSetting(value: string) {
   const trimmed = value.trim();
   return trimmed === "" ? NaN : Number(trimmed);
@@ -302,9 +308,7 @@ export default function KnowledgePage() {
   const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
   const { scope: searchScope, result: queryResult } = librarySearch;
-  if (searchScope?.id !== selected?.id ||
-      searchScope?.active_revision_id !== selected?.active_revision_id ||
-      searchScope?.updated_at !== selected?.updated_at) {
+  if (!sameSearchScope(searchScope, selected)) {
     setLibrarySearch({ scope: selected, result: null });
   }
   if (draft.libraryId !== selectedId) {
@@ -470,7 +474,9 @@ export default function KnowledgePage() {
         ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
       }),
     onSuccess: (result, scope) =>
-      setLibrarySearch((current) => current.scope === scope ? { scope, result } : current),
+      setLibrarySearch((current) =>
+        sameSearchScope(current.scope, scope) ? { ...current, result } : current
+      ),
     onError: (error) => toast.error(error.message),
   });
 

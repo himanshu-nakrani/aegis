@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
@@ -24,6 +25,7 @@ try {
     });
     page.setDefaultTimeout(10000);
     let libraryUrl;
+    let otherLibraryUrl;
     let release;
     try {
       const name = `Search revision ${randomUUID().slice(0, 8)}`;
@@ -47,43 +49,95 @@ try {
       assert(original?.active_revision_id, "source created a revision");
 
       await page.goto(`${frontend}/knowledge`);
-      await page.getByRole("navigation", { name: "Knowledge libraries" })
-        .getByRole("button", { name: new RegExp(`^${name}`) }).click();
+      const nav = page.getByRole("navigation", { name: "Knowledge libraries" });
+      const originalLibrary = nav.getByRole("button", { name: new RegExp(`^${name}`) });
+      await originalLibrary.click();
       const revisionLabel = (sequence) => page.getByText(`· revision ${sequence} · shared across workflows`);
       await revisionLabel(original.revision_sequence).waitFor();
       const searchHeading = page.getByText("Search this library", { exact: true });
       const panel = page.locator("details").filter({ has: searchHeading });
+      const query = panel.getByRole("textbox", { name: "Query", exact: true });
       await searchHeading.click();
-      await panel.getByRole("textbox", { name: "Query", exact: true }).fill("orchard");
+      await query.fill("orchard");
       const search = panel.getByRole("button", { name: "Search", exact: true });
       const retiredHit = panel.getByText(text, { exact: true });
       await search.click();
       await retiredHit.waitFor();
 
-      const held = new Promise((resolve) => { release = resolve; });
       const queryPath = `${libraryUrl.pathname}/query`;
       const matchQueryUrl = (url) => url.pathname === queryPath;
       const isQuery = (request) =>
         request.method() === "POST" && matchQueryUrl(new URL(request.url()));
-      let fetched;
-      const oldResponse = new Promise((resolve) => { fetched = resolve; });
-      await page.route(matchQueryUrl, async (route) => {
-        if (!isQuery(route.request())) return route.continue();
-        const response = await route.fetch();
-        fetched(response);
-        await held;
-        await route.fulfill({ response });
-      });
-      await search.click();
-      const old = await oldResponse;
+      const isList = (response) =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === libraries.pathname;
+      async function holdSearch() {
+        const held = new Promise((resolve) => { release = resolve; });
+        let fetched;
+        const responseReady = new Promise((resolve) => { fetched = resolve; });
+        await page.route(matchQueryUrl, async (route) => {
+          if (!isQuery(route.request())) return route.continue();
+          const response = await route.fetch();
+          fetched(response);
+          await held;
+          await route.fulfill({ response });
+        });
+        const [response] = await Promise.all([responseReady, search.click()]);
+        return response;
+      }
+      async function finishSearch() {
+        const delivered = page.waitForResponse((response) => isQuery(response.request()));
+        release();
+        assert.equal((await delivered).status(), 200);
+        await search.waitFor();
+        await page.unroute(matchQueryUrl);
+      }
+
+      const pending = await holdSearch();
+      assert.equal(pending.status(), 200);
+      assert.equal((await pending.json()).revision_id, original.active_revision_id);
+      // SQLite stores library timestamps at second precision; the new library must sort first.
+      await setTimeout(1000);
+      const otherName = `Newer library ${randomUUID().slice(0, 8)}`;
+      await page.getByText("New library", { exact: true }).click();
+      await page.getByRole("textbox", { name: "Library name", exact: true }).fill(otherName);
+      const [createdOther, reorderedList] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.request().method() === "POST" && new URL(response.url()).pathname === libraries.pathname),
+        page.waitForResponse(isList),
+        page.getByRole("button", { name: "Create library", exact: true }).click(),
+      ]);
+      assert.equal(createdOther.status(), 201);
+      const otherId = (await createdOther.json()).id;
+      otherLibraryUrl = new URL(`${libraries.pathname}/${otherId}`, libraries);
+      assert.equal(reorderedList.status(), 200);
+      const reordered = await reorderedList.json();
+      assert(reordered.findIndex((library) => library.id === otherId) <
+        reordered.findIndex((library) => library.id === id), "new library moved original down the list");
+      assert.deepEqual(reordered.find((library) => library.id === id), original);
+      await page.getByRole("heading", { name: otherName, exact: true }).waitFor();
+      await originalLibrary.click();
+      await revisionLabel(original.revision_sequence).waitFor();
+      if (!(await query.isVisible())) await searchHeading.click();
+      await panel.getByRole("button", { name: "Searching…", exact: true }).waitFor();
+      await retiredHit.waitFor({ state: "hidden" });
+      await finishSearch();
+      if (await retiredHit.isVisible()) {
+        console.log(`PASS ${width}×${height}: the pending hit rendered after returning to the same revision`);
+      } else {
+        console.error(`FAIL ${width}×${height}: the pending hit was dropped after returning to the same revision`);
+        process.exitCode = 1;
+        await search.click();
+        await retiredHit.waitFor();
+      }
+
+      const old = await holdSearch();
       assert.equal(old.status(), 200, "held search is a successful real response");
       const oldResult = await old.json();
       assert.equal(oldResult.revision_id, original.active_revision_id);
       assert(oldResult.results.some((hit) => hit.text === text), "held response contains the old hit");
 
       const [refetched] = await Promise.all([
-        page.waitForResponse((response) =>
-          response.request().method() === "GET" && new URL(response.url()).pathname === libraries.pathname),
+        page.waitForResponse(isList),
         page.getByRole("button", { name: `Remove ${title}`, exact: true }).click(),
       ]);
       assert.equal(refetched.status(), 200);
@@ -92,10 +146,7 @@ try {
       assert.notEqual(current.active_revision_id, original.active_revision_id);
       await revisionLabel(current.revision_sequence).waitFor();
       await retiredHit.waitFor({ state: "hidden" });
-      const delivered = page.waitForResponse((response) => isQuery(response.request()));
-      release();
-      assert.equal((await delivered).status(), 200);
-      await search.waitFor();
+      await finishSearch();
 
       if (screenshotDir) {
         await page.getByText("Removed 1 chunk", { exact: true }).waitFor({ state: "hidden" });
@@ -112,7 +163,6 @@ try {
         console.log(`PASS ${width}×${height}: late response did not restore the removed hit`);
       }
 
-      await page.unroute(matchQueryUrl);
       const [fresh] = await Promise.all([
         page.waitForResponse((response) => isQuery(response.request())),
         search.click(),
@@ -126,8 +176,8 @@ try {
         release?.();
         await page.close();
       } finally {
-        if (libraryUrl) {
-          const deleted = await fetch(libraryUrl, { method: "DELETE" });
+        for (const url of [otherLibraryUrl, libraryUrl].filter(Boolean)) {
+          const deleted = await fetch(url, { method: "DELETE" });
           assert.equal(deleted.status, 204, "delete library");
         }
       }
