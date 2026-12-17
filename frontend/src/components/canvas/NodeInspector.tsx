@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import { useReducedMotionStrict } from "@/components/motion";
 import {
@@ -47,7 +48,8 @@ import {
 } from "@/components/ui/select";
 import { TagInput } from "@/components/ui/tag-input";
 import { Textarea } from "@/components/ui/textarea";
-import { api, type CompareVariantResult, type PromptDetail, type PromptSummary } from "@/lib/api";
+import { api, type CompareVariantResult, type PromptDetail } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 import { WorkflowGuardrailField } from "@/components/canvas/WorkflowGuardrailField";
 import {
   NodeDataSection,
@@ -65,7 +67,6 @@ import { isEditableTarget } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import type {
   ConditionOperator,
-  EvalPreset,
   EvalType,
   GuardrailFailBehavior,
   GuardrailMode,
@@ -133,11 +134,7 @@ function FieldError({ message }: { message?: string }) {
 }
 
 /**
- * The inspector's reference lists (credentials, eval rubrics, sub-workflows,
- * knowledge libraries) are plain fetches rather than queries. A failed load
- * used to be swallowed, leaving the picker silently empty — which a user reads
- * as "I have none saved". Say so, and offer a retry rather than forcing a page
- * reload.
+ * Distinguish a failed reference load from an empty picker and offer a retry.
  */
 function ReferenceLoadHint({ label, onRetry }: { label: string; onRetry: () => void }) {
   return (
@@ -1387,99 +1384,71 @@ export function NodeInspector({
   onUpdatePinnedOutput,
 }: NodeInspectorProps) {
   const reduce = useReducedMotionStrict();
-  const [evalPresets, setEvalPresets] = useState<EvalPreset[]>([]);
-  const [prompts, setPrompts] = useState<PromptSummary[]>([]);
-  const [knowledgeBases, setKnowledgeBases] = useState<Array<{ id: string; name: string }>>([]);
-  const [knowledgeBasesStatus, setKnowledgeBasesStatus] = useState<"loading" | "loaded" | "error">("loading");
-  const [knowledgeBasesReloadKey, setKnowledgeBasesReloadKey] = useState(0);
-  const retryKnowledgeBasesLoad = () => setKnowledgeBasesReloadKey((key) => key + 1);
+  const nodeType = nodeId ? data?.nodeType : undefined;
+  const showModelFields =
+    nodeType === "agent" ||
+    nodeType === "router" ||
+    nodeType === "classifier" ||
+    nodeType === "summarizer" ||
+    nodeType === "translator" ||
+    nodeType === "extractor" ||
+    nodeType === "evaluation";
+  const showGuardrailModelFields =
+    nodeType === "guardrail" &&
+    ["llm", "prompt_injection", "moderation"].includes(data?.rules?.guardrail_type || "rules");
+  const showEvalRubric = nodeType === "evaluation" && (data?.evalType || "llm") === "llm";
+  const evalPresetsQuery = useQuery({
+    queryKey: queryKeys.evalPresets,
+    queryFn: api.listEvalPresets,
+    enabled: showEvalRubric,
+  });
+  const credentialsQuery = useQuery({
+    queryKey: queryKeys.credentials,
+    queryFn: api.listCredentials,
+    enabled:
+      nodeType === "agent" ||
+      nodeType === "integration" ||
+      nodeType === "human_approval" ||
+      (showModelFields && getProvider(data?.provider).needsCredential) ||
+      (showGuardrailModelFields && getProvider(data?.rules?.guardrail_provider).needsCredential),
+  });
+  const workflowsQuery = useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: api.listWorkflows,
+    enabled: nodeType === "sub_workflow" || nodeType === "iteration",
+  });
+  const { data: prompts = [] } = useQuery({
+    queryKey: queryKeys.prompts,
+    queryFn: api.listPrompts,
+    enabled: nodeType === "agent",
+  });
+  const knowledgeBasesQuery = useQuery({
+    queryKey: queryKeys.knowledgeBases,
+    queryFn: api.listKnowledgeBases,
+    enabled: nodeType === "kb_retrieve" && data?.kbSource === "library",
+  });
+  const { data: evalPresets = [] } = evalPresetsQuery;
+  const { data: credentials = [] } = credentialsQuery;
+  const { data: workflows = [] } = workflowsQuery;
+  const { data: knowledgeBases = [] } = knowledgeBasesQuery;
+  const knowledgeBasesStatus = knowledgeBasesQuery.isPending
+    ? "loading"
+    : knowledgeBasesQuery.isError
+      ? "error"
+      : "loaded";
+
   const [schemaText, setSchemaText] = useState("");
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [promptDetails, setPromptDetails] = useState<Record<string, PromptDetail>>({});
   const [promptDetailError, setPromptDetailError] = useState<Record<string, boolean>>({});
   const [promptDetailReloadKey, setPromptDetailReloadKey] = useState(0);
   const retryPromptDetail = () => setPromptDetailReloadKey((key) => key + 1);
-  const [credentials, setCredentials] = useState<Array<{ id: string; name: string; type: string }>>([]);
-  const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
   const [compareOpen, setCompareOpen] = useState(false);
-  const [referenceLoadError, setReferenceLoadError] = useState<{
-    evalPresets: boolean;
-    credentials: boolean;
-    workflows: boolean;
-  }>({ evalPresets: false, credentials: false, workflows: false });
-  const [referenceReloadKey, setReferenceReloadKey] = useState(0);
-  const retryReferenceLoad = () => setReferenceReloadKey((key) => key + 1);
 
   // Compare mode is per-node; close it whenever the selection changes.
   useEffect(() => {
     setCompareOpen(false);
   }, [nodeId]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const mark = (key: "evalPresets" | "credentials" | "workflows", failed: boolean) => {
-      if (cancelled) return;
-      setReferenceLoadError((prev) => (prev[key] === failed ? prev : { ...prev, [key]: failed }));
-    };
-
-    api
-      .listEvalPresets()
-      .then((rows) => {
-        if (cancelled) return;
-        setEvalPresets(rows);
-        mark("evalPresets", false);
-      })
-      .catch(() => mark("evalPresets", true));
-    api
-      .listCredentials()
-      .then((rows) => {
-        if (cancelled) return;
-        setCredentials(rows);
-        mark("credentials", false);
-      })
-      .catch(() => mark("credentials", true));
-    api
-      .listWorkflows()
-      .then((rows) => {
-        if (cancelled) return;
-        setWorkflows(rows.map((w) => ({ id: w.id, name: w.name })));
-        mark("workflows", false);
-      })
-      .catch(() => mark("workflows", true));
-    api
-      .listPrompts()
-      .then((rows) => {
-        if (cancelled) return;
-        setPrompts(rows);
-      })
-      .catch(() => {
-        /* prompt registry picker degrades to inline-only */
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [referenceReloadKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setKnowledgeBasesStatus("loading");
-    api
-      .listKnowledgeBases()
-      .then((rows) => {
-        if (cancelled) return;
-        setKnowledgeBases(rows.map((row) => ({ id: row.id, name: row.name })));
-        setKnowledgeBasesStatus("loaded");
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setKnowledgeBasesStatus("error");
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [knowledgeBasesReloadKey]);
 
   useEffect(() => {
     const schema = data?.outputSchema;
@@ -2034,8 +2003,8 @@ export function NodeInspector({
                     ))}
                 </SelectContent>
               </Select>
-              {referenceLoadError.workflows && (
-                <ReferenceLoadHint label="workflows" onRetry={retryReferenceLoad} />
+              {workflowsQuery.isError && (
+                <ReferenceLoadHint label="workflows" onRetry={() => workflowsQuery.refetch()} />
               )}
               {data.subWorkflowId && (
                 <Button asChild variant="ghost" size="xs" className="-ml-1 self-start">
@@ -2311,7 +2280,7 @@ export function NodeInspector({
                 {knowledgeBasesStatus === "error" && (
                   <ReferenceLoadHint
                     label="knowledge libraries"
-                    onRetry={retryKnowledgeBasesLoad}
+                    onRetry={() => knowledgeBasesQuery.refetch()}
                   />
                 )}
                 {knowledgeBasesStatus === "loaded" && knowledgeBases.length === 0 && (
@@ -2453,8 +2422,8 @@ export function NodeInspector({
                   ))}
               </SelectContent>
             </Select>
-            {referenceLoadError.workflows && (
-              <ReferenceLoadHint label="workflows" onRetry={retryReferenceLoad} />
+            {workflowsQuery.isError && (
+              <ReferenceLoadHint label="workflows" onRetry={() => workflowsQuery.refetch()} />
             )}
             {data.subWorkflowId && (
               <Button asChild variant="ghost" size="xs" className="-ml-1 self-start">
@@ -2539,8 +2508,8 @@ export function NodeInspector({
               </Link>
               .
             </p>
-            {referenceLoadError.credentials && (
-              <ReferenceLoadHint label="credentials" onRetry={retryReferenceLoad} />
+            {credentialsQuery.isError && (
+              <ReferenceLoadHint label="credentials" onRetry={() => credentialsQuery.refetch()} />
             )}
           </div>
           </InspectorSection>
@@ -2666,7 +2635,7 @@ export function NodeInspector({
             </div>
           ))}
           <p className="form-hint">The workflow webhook is notified automatically. Optional channels use bound <Link href="/credentials" className="underline underline-offset-2">credentials</Link>; email requires SMTP configuration. Waits are in-process, not restart-safe.</p>
-          {referenceLoadError.credentials && <ReferenceLoadHint label="credentials" onRetry={retryReferenceLoad} />}
+          {credentialsQuery.isError && <ReferenceLoadHint label="credentials" onRetry={() => credentialsQuery.refetch()} />}
         </div>
       )}
 
@@ -2715,15 +2684,7 @@ export function NodeInspector({
         </div>
       )}
 
-      {[
-        "agent",
-        "router",
-        "classifier",
-        "summarizer",
-        "translator",
-        "extractor",
-        "evaluation",
-      ].includes(data.nodeType) && (
+      {showModelFields && (
         <ModelProviderFields
           provider={data.provider}
           model={data.model}
@@ -2731,8 +2692,8 @@ export function NodeInspector({
           credentials={credentials}
           fieldId={fieldId}
           keyPrefix="node"
-          credentialsLoadFailed={referenceLoadError.credentials}
-          onRetryCredentials={retryReferenceLoad}
+          credentialsLoadFailed={credentialsQuery.isError}
+          onRetryCredentials={() => credentialsQuery.refetch()}
           onChange={(patch) => update(patch)}
         />
       )}
@@ -2981,7 +2942,7 @@ export function NodeInspector({
               </Select>
             </div>
 
-            {(data.evalType || "llm") === "llm" && (
+            {showEvalRubric && (
               <div className="space-y-2">
                 <Label htmlFor={fieldId("eval-preset")}>Eval rubric</Label>
                 <Select
@@ -3003,8 +2964,8 @@ export function NodeInspector({
                     ))}
                   </SelectContent>
                 </Select>
-                {referenceLoadError.evalPresets && (
-                  <ReferenceLoadHint label="eval rubrics" onRetry={retryReferenceLoad} />
+                {evalPresetsQuery.isError && (
+                  <ReferenceLoadHint label="eval rubrics" onRetry={() => evalPresetsQuery.refetch()} />
                 )}
               </div>
             )}
@@ -3518,9 +3479,7 @@ export function NodeInspector({
             </div>
           </div>
 
-          {["llm", "prompt_injection", "moderation"].includes(
-            data.rules?.guardrail_type || "rules"
-          ) && (
+          {showGuardrailModelFields && (
             <ModelProviderFields
               provider={data.rules?.guardrail_provider}
               model={data.rules?.guardrail_model}
@@ -3528,8 +3487,8 @@ export function NodeInspector({
               credentials={credentials}
               fieldId={fieldId}
               keyPrefix="guardrail"
-              credentialsLoadFailed={referenceLoadError.credentials}
-              onRetryCredentials={retryReferenceLoad}
+              credentialsLoadFailed={credentialsQuery.isError}
+              onRetryCredentials={() => credentialsQuery.refetch()}
               onChange={(patch) => {
                 const rules = { ...data.rules };
                 if ("provider" in patch) rules.guardrail_provider = patch.provider;
