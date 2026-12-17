@@ -429,10 +429,11 @@ export default function KnowledgePage() {
   });
 
   const deleteSourceMutation = useMutation({
-    mutationFn: (sourceId: string) => api.deleteKnowledgeSource(selectedId!, sourceId),
-    onSuccess: (result) => {
+    mutationFn: ({ libraryId, sourceId }: { libraryId: string; sourceId: string }) =>
+      api.deleteKnowledgeSource(libraryId, sourceId),
+    onSuccess: (result, { libraryId }) => {
       toast.success(`Removed ${result.deleted_chunks} chunk${result.deleted_chunks === 1 ? "" : "s"}`);
-      invalidate();
+      invalidate(libraryId);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -890,7 +891,10 @@ export default function KnowledgePage() {
                             variant="ghost"
                             size="sm"
                             aria-label={`Remove ${doc.title || "document"}`}
-                            onClick={() => deleteSourceMutation.mutate(doc.source_document_id)}
+                            onClick={() => deleteSourceMutation.mutate({
+                              libraryId: selected.id,
+                              sourceId: doc.source_document_id,
+                            })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
