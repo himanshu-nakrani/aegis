@@ -147,7 +147,7 @@ export function TraceSearch() {
 
   const searchHash = applied ? filtersHash(applied) : "idle";
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, refetch, isFetching, isPlaceholderData } = useQuery({
     queryKey: queryKeys.traceSearch(searchHash, offset),
     queryFn: () => api.searchObservabilitySpans({ ...applied, offset }),
     enabled: applied !== null,
@@ -409,8 +409,8 @@ export function TraceSearch() {
             ))}
           </ul>
           <div className="flex items-center justify-between border-t border-border px-4 py-2">
-            <span className="font-mono text-2xs text-subtle tabular-nums">
-              {pageStart}–{pageEnd} of {total}
+            <span aria-live="polite" className="font-mono text-2xs text-subtle tabular-nums">
+              {isPlaceholderData ? "Loading page…" : `${pageStart}–${pageEnd} of ${total}`}
             </span>
             <div className="flex items-center gap-1">
               <Button
