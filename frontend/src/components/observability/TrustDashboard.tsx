@@ -37,11 +37,13 @@ function countTone(count: number, toneClass: string): string {
  * stays data-only (eval pass / guardrail severity / failure); chrome stays mono.
  */
 export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } = {}) {
-  const { data: trust, isLoading, isError, error, refetch } = useQuery({
+  const { data: trust, isLoading, isError, isStale, fetchStatus, isFetchedAfterMount, error, refetch } = useQuery({
     queryKey: queryKeys.trustDashboard(""),
     queryFn: api.getObservabilityTrust,
     refetchInterval: 60_000,
   });
+  const isEmpty = trust?.runs_scanned === 0 && trust.guardrail_events.total === 0;
+  const isRefreshingStaleTrust = isStale && fetchStatus !== "idle" && !isFetchedAfterMount;
 
   const {
     data: errors,
@@ -51,6 +53,7 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
   } = useQuery({
     queryKey: queryKeys.observabilityErrors,
     queryFn: api.getObservabilityErrors,
+    enabled: !!trust && !isError && !isEmpty && !isRefreshingStaleTrust,
     refetchInterval: 60_000,
   });
 
@@ -81,7 +84,7 @@ export function TrustDashboard({ onOpenTriage }: { onOpenTriage?: () => void } =
 
   // Nothing has ever been scanned — dash tiles over "last 0 runs" read as a
   // broken dashboard rather than an empty one.
-  if (scanned === 0 && g.total === 0) {
+  if (isEmpty) {
     return (
       <EmptyState
         icon={ShieldCheck}
