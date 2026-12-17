@@ -22,6 +22,7 @@ interface RunsTableProps {
   search: string;
   onSearchChange: (value: string) => void;
   isSearchResults: boolean;
+  searchHasMore?: boolean;
   totalRunCount: number;
   recentCount: number;
   loading?: boolean;
@@ -30,17 +31,24 @@ interface RunsTableProps {
   onFilterChange: (value: RunFilter) => void;
 }
 
-export function RunsTable({ runs, search, onSearchChange, isSearchResults, totalRunCount, recentCount, loading = false, searchError, filter, onFilterChange }: RunsTableProps) {
+export function RunsTable({ runs, search, onSearchChange, isSearchResults, searchHasMore = false, totalRunCount, recentCount, loading = false, searchError, filter, onFilterChange }: RunsTableProps) {
   const items = useMemo(() => {
-    if (filter === "all") return runs;
+    if (isSearchResults || filter === "all") return runs;
     if (filter === "running") return runs.filter((run) => ["running", "pending", "queued", "awaiting_approval"].includes(run.status));
     return runs.filter((run) => run.status === "failed" || run.status === "cancelled" || run.guardrail_blocked || run.eval_passed === false);
-  }, [runs, filter]);
-  const countLabel = filter !== "all"
-    ? `${items.length} of ${runs.length} ${isSearchResults ? "matches" : "recent runs"}`
-    : isSearchResults ? `${runs.length} matching ${runs.length === 1 ? "run" : "runs"}`
-    : recentCount < totalRunCount ? `${recentCount} most recent of ${totalRunCount} runs`
-    : `${recentCount} ${recentCount === 1 ? "run" : "runs"}`;
+  }, [runs, filter, isSearchResults]);
+  const searchPluralNoun =
+    filter === "failed" ? "matching issues" : filter === "running" ? "matching active runs" : "matching runs";
+  const searchSingularNoun =
+    filter === "failed" ? "matching issue" : filter === "running" ? "matching active run" : "matching run";
+  const countLabel = isSearchResults
+    ? searchHasMore
+      ? `${items.length} most recent ${searchPluralNoun} (more exist)`
+      : `${items.length} ${items.length === 1 ? searchSingularNoun : searchPluralNoun}`
+    : filter !== "all"
+      ? `${items.length} of ${runs.length} recent runs`
+      : recentCount < totalRunCount ? `${recentCount} most recent of ${totalRunCount} runs`
+      : `${recentCount} ${recentCount === 1 ? "run" : "runs"}`;
 
   return (
     <section aria-label="Run history" className="min-w-0">

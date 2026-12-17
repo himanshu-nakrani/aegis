@@ -1265,10 +1265,22 @@ export const api = {
   getObservabilityTrust: () => request<TrustSummary>("/api/observability/trust"),
   getGuardrailViolations: () =>
     request<GuardrailViolations>("/api/observability/violations"),
-  searchObservabilityRuns: (search: string, limit = 50) =>
-    request<{ recent_runs: Array<Record<string, unknown>> }>(
-      `/api/observability/runs?search=${encodeURIComponent(search)}&limit=${limit}`
-    ),
+  searchObservabilityRuns: (
+    search: string,
+    options: { limit?: number; filter?: "all" | "failed" | "running"; signal?: AbortSignal } = {}
+  ) => {
+    const params = new URLSearchParams({
+      search,
+      limit: String(options.limit ?? 50),
+    });
+    if (options.filter && options.filter !== "all") {
+      params.set("filter", options.filter);
+    }
+    return request<{ recent_runs: Array<Record<string, unknown>>; has_more?: boolean }>(
+      `/api/observability/runs?${params.toString()}`,
+      options.signal ? { signal: options.signal } : undefined
+    );
+  },
   listObservabilityRuns: (limit = 100) =>
     request<{ recent_runs: Array<Record<string, unknown>> }>(
       `/api/observability/runs?limit=${limit}`

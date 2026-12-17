@@ -24,6 +24,8 @@ from app.services.schedule_worker import scheduler_status
 from app.services.tracing import is_tracing_enabled
 
 _SUMMARY_RUN_LIMIT = 100
+_ACTIVE_RUN_STATUSES = ("running", "pending", "queued", "awaiting_approval")
+_ISSUE_RUN_STATUSES = ("failed", "cancelled")
 
 
 def _user_workflow_ids(db: Session, user_id: UUID) -> list[UUID]:
@@ -32,7 +34,12 @@ def _user_workflow_ids(db: Session, user_id: UUID) -> list[UUID]:
 
 
 def _user_runs_query(
-    db: Session, user_id: UUID, *, limit: int = _SUMMARY_RUN_LIMIT, search: str | None = None
+    db: Session,
+    user_id: UUID,
+    *,
+    limit: int = _SUMMARY_RUN_LIMIT,
+    search: str | None = None,
+    run_filter: str = "all",
 ):
     query = (
         db.query(models.WorkflowRun)
@@ -46,6 +53,17 @@ def _user_runs_query(
         query = query.filter(
             models.WorkflowRun.input_text.ilike(needle)
             | models.WorkflowRun.final_output.ilike(needle)
+        )
+    if run_filter == "running":
+        query = query.filter(models.WorkflowRun.status.in_(_ACTIVE_RUN_STATUSES))
+    elif run_filter == "failed":
+        metrics = models.WorkflowRun.metrics_json
+        query = query.filter(
+            or_(
+                models.WorkflowRun.status.in_(_ISSUE_RUN_STATUSES),
+                metrics["guardrail_blocked"].as_boolean().is_(True),
+                metrics["eval_passed"].as_boolean().is_(False),
+            )
         )
     return query.order_by(models.WorkflowRun.created_at.desc()).limit(limit)
 
@@ -155,11 +173,33 @@ def build_quality(
     return merged
 
 
+def build_recent_runs_page(
+    db: Session,
+    user_id: UUID,
+    *,
+    limit: int = 20,
+    search: str | None = None,
+    run_filter: str = "all",
+) -> tuple[list[dict[str, Any]], bool]:
+    rows = _user_runs_query(
+        db, user_id, limit=limit + 1, search=search, run_filter=run_filter
+    ).all()
+    has_more = len(rows) > limit
+    return [enrich_run_summary(r) for r in rows[:limit]], has_more
+
+
 def build_recent_runs(
-    db: Session, user_id: UUID, *, limit: int = 20, search: str | None = None
+    db: Session,
+    user_id: UUID,
+    *,
+    limit: int = 20,
+    search: str | None = None,
+    run_filter: str = "all",
 ) -> list[dict[str, Any]]:
-    runs = _user_runs_query(db, user_id, limit=limit, search=search).all()
-    return [enrich_run_summary(r) for r in runs]
+    runs, _ = build_recent_runs_page(
+        db, user_id, limit=limit, search=search, run_filter=run_filter
+    )
+    return runs
 
 
 def build_summary(db: Session, user_id: UUID) -> dict[str, Any]:

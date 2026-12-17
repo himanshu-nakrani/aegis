@@ -57,11 +57,11 @@ const AnnotationQueue = dynamic(
 type ObservabilitySummary = Awaited<ReturnType<typeof api.getObservabilitySummary>>;
 
 type RunSearchResult =
-  | { status: "success"; runs: RecentRun[] }
+  | { status: "success"; runs: RecentRun[]; hasMore: boolean }
   | { status: "error"; detail: string };
 
 type RunSearchState = {
-  request: { term: string };
+  request: { term: string; filter: RunFilter; immediate?: boolean };
   result?: RunSearchResult;
 };
 
@@ -394,8 +394,21 @@ function ObservabilityContent() {
     setRunSearch(value);
     const term = value.trim();
     setSearchState((current) =>
-      !term ? null : current?.request.term === term ? current : { request: { term } }
+      !term
+        ? null
+        : current?.request.term === term && current.request.filter === streamFilter
+          ? current
+          : { request: { term, filter: streamFilter } }
     );
+  }
+
+  function changeStreamFilter(next: RunFilter) {
+    if (next === streamFilter) return;
+    setStreamFilter(next);
+    const term = runSearch.trim();
+    if (term) {
+      setSearchState({ request: { term, filter: next, immediate: true } });
+    }
   }
 
   useEffect(() => {
@@ -422,22 +435,39 @@ function ObservabilityContent() {
 
   useEffect(() => {
     if (!searchRequest) return;
+    const controller = new AbortController();
     const finishSearch = (result: RunSearchResult) => {
+      if (controller.signal.aborted) return;
       setSearchState((current) =>
         current?.request === searchRequest ? { request: searchRequest, result } : current
       );
     };
-    const timer = window.setTimeout(() => {
+    const runFetch = () => {
       api
-        .searchObservabilityRuns(searchRequest.term)
+        .searchObservabilityRuns(searchRequest.term, {
+          filter: searchRequest.filter,
+          signal: controller.signal,
+        })
         .then((data) => {
-          finishSearch({ status: "success", runs: data.recent_runs as unknown as RecentRun[] });
+          finishSearch({
+            status: "success",
+            runs: data.recent_runs as unknown as RecentRun[],
+            hasMore: Boolean(data.has_more),
+          });
         })
         .catch((err: unknown) => {
           finishSearch({ status: "error", detail: err instanceof Error ? err.message : "Search failed" });
         });
-    }, 300);
-    return () => window.clearTimeout(timer);
+    };
+    if (searchRequest.immediate) {
+      runFetch();
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(runFetch, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [searchRequest]);
 
   const {
@@ -679,15 +709,16 @@ function ObservabilityContent() {
             search={runSearch}
             onSearchChange={changeRunSearch}
             isSearchResults={searchResult?.status === "success"}
+            searchHasMore={searchResult?.status === "success" && searchResult.hasMore}
             totalRunCount={summary.run_count}
             recentCount={summary.recent_runs.length}
             loading={Boolean(searchRequest && !searchResult)}
             searchError={searchRequest && searchResult?.status === "error" ? {
               detail: searchResult.detail,
-              onRetry: () => setSearchState({ request: { term: searchRequest.term } }),
+              onRetry: () => setSearchState({ request: { term: searchRequest.term, filter: searchRequest.filter, immediate: true } }),
             } : undefined}
             filter={streamFilter}
-            onFilterChange={setStreamFilter}
+            onFilterChange={changeStreamFilter}
           />
           <FailureAnalysis />
         </>
