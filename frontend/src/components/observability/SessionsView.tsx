@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import type { RunSession } from "@/types/workflow";
 
-const SESSION_RUN_PAGE = 200;
+const SESSION_RUN_PAGE_SIZE = 199;
 
 /** Runs of one session, loaded lazily when the session is expanded. */
 function SessionRuns({ session }: { session: RunSession }) {
@@ -27,12 +27,10 @@ function SessionRuns({ session }: { session: RunSession }) {
   const runsQuery = useInfiniteQuery({
     queryKey: queryKeys.sessionRuns(sessionId),
     queryFn: ({ pageParam }) =>
-      api.listRuns({ session_id: sessionId, limit: SESSION_RUN_PAGE, offset: pageParam }),
+      api.listRuns({ session_id: sessionId, limit: SESSION_RUN_PAGE_SIZE + 1, offset: pageParam }),
     initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) =>
-      lastPage.length < SESSION_RUN_PAGE
-        ? undefined
-        : allPages.reduce((count, page) => count + page.length, 0),
+    getNextPageParam: (lastPage, _allPages, lastOffset) =>
+      lastPage.length > SESSION_RUN_PAGE_SIZE ? lastOffset + SESSION_RUN_PAGE_SIZE : undefined,
   });
   const { fetchStatus, refetch } = runsQuery;
   useEffect(() => {
@@ -40,7 +38,7 @@ function SessionRuns({ session }: { session: RunSession }) {
     previousCounts.current = counts;
     void refetch();
   }, [counts, fetchStatus, refetch]);
-  const runs = runsQuery.data?.pages.flat() ?? [];
+  const runs = runsQuery.data?.pages.flatMap((page) => page.slice(0, SESSION_RUN_PAGE_SIZE)) ?? [];
 
   if (runsQuery.isLoading) return <LoadingState variant="list" label="Loading runs…" />;
   // A failed fetch must never read as "this session has no runs" — the row above
