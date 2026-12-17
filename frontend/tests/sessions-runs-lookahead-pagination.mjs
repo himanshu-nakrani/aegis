@@ -100,6 +100,7 @@ const options = {
   env: {
     ...process.env,
     DATABASE_URL: `sqlite:///${join(directory, "test.db")}`,
+    AUTH_ENABLED: "false",
     AEGIS_API_KEY: "",
     AEGIS_API_KEY_USER_MAP: "",
     CORS_ORIGINS: new URL(frontend).origin,
