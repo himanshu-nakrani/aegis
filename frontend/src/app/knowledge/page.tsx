@@ -54,6 +54,8 @@ type LibrarySettingsDraft = {
   settings?: SettingsDraft;
 };
 
+type LibrarySearchScope = Pick<KnowledgeBase, "id" | "active_revision_id" | "updated_at">;
+
 function parseNumberSetting(value: string) {
   const trimmed = value.trim();
   return trimmed === "" ? NaN : Number(trimmed);
@@ -286,10 +288,10 @@ export default function KnowledgePage() {
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
-  const [queryResponse, setQueryResponse] = useState<{
-    libraryId: string;
-    result: KnowledgeQueryResult;
-  } | null>(null);
+  const [librarySearch, setLibrarySearch] = useState<{
+    scope: LibrarySearchScope | null;
+    result: KnowledgeQueryResult | null;
+  }>({ scope: null, result: null });
 
   const basesQuery = useQuery({
     queryKey: queryKeys.knowledgeBases,
@@ -299,7 +301,12 @@ export default function KnowledgePage() {
   // A failed read is not an empty list: only a successful empty response means "no libraries yet".
   const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
-  const queryResult = queryResponse?.libraryId === selectedId ? queryResponse.result : null;
+  const { scope: searchScope, result: queryResult } = librarySearch;
+  if (searchScope?.id !== selected?.id ||
+      searchScope?.active_revision_id !== selected?.active_revision_id ||
+      searchScope?.updated_at !== selected?.updated_at) {
+    setLibrarySearch({ scope: selected, result: null });
+  }
   if (draft.libraryId !== selectedId) {
     setDraft({ libraryId: selectedId });
   }
@@ -362,10 +369,6 @@ export default function KnowledgePage() {
       setSelectedId(bases[0].id);
     }
   }, [bases, selectedId, basesQuery.isFetching]);
-
-  useEffect(() => {
-    setQueryResponse(null);
-  }, [selected?.id, selected?.updated_at]);
 
   const invalidate = (libraryId = selectedId) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
@@ -459,14 +462,15 @@ export default function KnowledgePage() {
   });
 
   const queryMutation = useMutation({
-    mutationFn: (libraryId: string) =>
-      api.queryKnowledgeBase(libraryId, {
+    mutationFn: (scope: LibrarySearchScope) =>
+      api.queryKnowledgeBase(scope.id, {
         query: queryText.trim(),
         settings,
         tags: splitTags(queryTags),
         ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
       }),
-    onSuccess: (result, libraryId) => setQueryResponse({ libraryId, result }),
+    onSuccess: (result, scope) =>
+      setLibrarySearch((current) => current.scope === scope ? { scope, result } : current),
     onError: (error) => toast.error(error.message),
   });
 
@@ -978,8 +982,8 @@ export default function KnowledgePage() {
                   className="w-full sm:w-fit"
                   disabled={!queryText.trim() || !numericSettingsValid || queryMutation.isPending}
                   onClick={() => {
-                    if (!queryText.trim() || !numericSettingsValid || queryMutation.isPending) return;
-                    queryMutation.mutate(selected.id);
+                    if (!searchScope || !queryText.trim() || !numericSettingsValid || queryMutation.isPending) return;
+                    queryMutation.mutate(searchScope);
                   }}
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
