@@ -33,7 +33,9 @@ jobs:
   # silently accepts things Postgres rejects (server_default rendering, type
   # coercion, index predicates), so a SQLite-only gate lets dialect-specific
   # migration bugs reach production. Image is pgvector/pgvector rather than plain
-  # postgres because 006_jobs_pgvector_retention runs CREATE EXTENSION vector.
+  # postgres because 006_jobs_pgvector_retention runs CREATE EXTENSION vector,
+  # pulled via mirror.gcr.io to avoid anonymous Docker Hub pull rate limits on
+  # GitHub-hosted runners.
   migrations-postgres:
     runs-on: ubuntu-latest
     defaults:
@@ -41,7 +43,7 @@ jobs:
         working-directory: backend
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           POSTGRES_USER: aegis
           POSTGRES_PASSWORD: aegis
