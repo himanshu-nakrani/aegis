@@ -63,6 +63,10 @@ function validInteger(value: number, min: number, max: number) {
   return Number.isInteger(value) && value >= min && value <= max;
 }
 
+function validMinimumScore(value: number | null) {
+  return value === null || (Number.isFinite(value) && value >= 0);
+}
+
 function NumberSettingInput({
   id,
   label,
@@ -324,11 +328,10 @@ export default function KnowledgePage() {
   const topKValid = validInteger(settings.top_k, 1, 20);
   const rrfKValid = validInteger(settings.rrf_k, 1, 200);
   const rerankCandidatesValid = validInteger(settings.rerank_candidates, 1, 50);
+  const minScoreValid = validMinimumScore(settings.min_score);
   const numericSettingsValid = chunkSizeValid && overlapValid && topKValid &&
-    rrfKValid && rerankCandidatesValid;
+    rrfKValid && rerankCandidatesValid && minScoreValid;
   const isValid = !!name.trim() && numericSettingsValid;
-  const querySettingsValid = numericSettingsValid && (settings.min_score === null ||
-    (Number.isFinite(settings.min_score) && settings.min_score >= 0));
 
   const documentsQuery = useQuery({
     queryKey: queryKeys.knowledgeDocuments(selectedId ?? ""),
@@ -736,7 +739,7 @@ export default function KnowledgePage() {
                 <details className="group mt-5 rounded-md border border-border bg-surface-input p-3">
                   <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
                     <span>Advanced retrieval settings</span>
-                    {(!rrfKValid || !rerankCandidatesValid) && (
+                    {(!rrfKValid || !rerankCandidatesValid || !minScoreValid) && (
                       <span className="ml-auto text-xs font-normal text-destructive">Check values</span>
                     )}
                     <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
@@ -755,12 +758,19 @@ export default function KnowledgePage() {
                           step="0.01"
                           value={settings.min_score ?? ""}
                           placeholder="No filter"
+                          aria-invalid={!minScoreValid || undefined}
+                          aria-describedby={minScoreValid ? undefined : "kb-min-hint"}
                           onChange={(e) =>
                             patchSettings({
                               min_score: e.target.value === "" ? null : Number(e.target.value),
                             })
                           }
                         />
+                        {!minScoreValid && (
+                          <p id="kb-min-hint" className="text-xs text-destructive">
+                            Enter a number greater than or equal to 0.
+                          </p>
+                        )}
                       </div>
                       {(settings.retrieval_method === "hybrid" || !rrfKValid ||
                         draft.settings?.rrf_k !== undefined) && (
@@ -966,15 +976,15 @@ export default function KnowledgePage() {
                   type="button"
                   size="sm"
                   className="w-full sm:w-fit"
-                  disabled={!queryText.trim() || !querySettingsValid || queryMutation.isPending}
+                  disabled={!queryText.trim() || !numericSettingsValid || queryMutation.isPending}
                   onClick={() => {
-                    if (!queryText.trim() || !querySettingsValid || queryMutation.isPending) return;
+                    if (!queryText.trim() || !numericSettingsValid || queryMutation.isPending) return;
                     queryMutation.mutate(selected.id);
                   }}
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
                 </Button>
-                {!querySettingsValid && (
+                {!numericSettingsValid && (
                   <p className="text-xs text-destructive">
                     Correct the number fields in Library settings before searching.
                   </p>
