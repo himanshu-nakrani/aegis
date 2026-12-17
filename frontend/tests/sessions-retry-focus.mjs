@@ -19,14 +19,20 @@ async function checkRetry(browser, viewport) {
   const requests = { initial: 0, failedRetry: 0, recovery: 0 };
   let releaseRetry;
   const hold = new Promise(resolve => { releaseRetry = resolve; });
+  let releasePoll;
+  const pollHold = new Promise(resolve => { releasePoll = resolve; });
   let phase = "initial";
 
   try {
+    await page.clock.install();
     await page.route(url => url.pathname === sessionsPath, async route => {
       if (!isSessionsGet(route.request())) return route.continue();
       const current = phase;
       requests[current]++;
-      if (current === "recovery") return route.continue();
+      if (current === "recovery") {
+        await pollHold;
+        return route.continue();
+      }
       if (current === "failedRetry") await hold;
       return route.fulfill({
         status: 503,
@@ -39,6 +45,7 @@ async function checkRetry(browser, viewport) {
     const errorRow = page.getByText("Couldn't load sessions.", { exact: true });
     const retry = page.getByRole("button", { name: "Retry", exact: true });
     const retrying = page.getByRole("button", { name: "Retrying…", exact: true });
+    const retryAnnouncement = page.getByRole("status").filter({ hasText: "Retry in progress" });
     const loading = page.getByLabel("Loading sessions…", { exact: true });
     const empty = page.getByText("No sessions yet", { exact: true });
     await errorRow.waitFor();
@@ -70,7 +77,7 @@ async function checkRetry(browser, viewport) {
     assert(held.mounted && held.focused, `${width}px: expected the same Retry to keep focus, got ${held.activeTag}`);
     assert.equal(held.disabled, false, "Retry must remain natively focusable");
     assert.equal(held.ariaDisabled, "true");
-    await page.getByRole("status").filter({ hasText: "Retry in progress" }).waitFor({ state: "attached" });
+    await retryAnnouncement.waitFor({ state: "attached" });
     assert(await errorRow.isVisible());
     assert.equal(await loading.isVisible(), false);
     assert.equal(await empty.isVisible(), false);
@@ -84,8 +91,24 @@ async function checkRetry(browser, viewport) {
     assert(await retry.isEnabled(), "a failed retry must be available again");
 
     phase = "recovery";
+    const pollStarted = page.waitForRequest(isSessionsGet);
+    await page.clock.fastForward(60_001);
+    await pollStarted;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await button.evaluate(el => ({
+      label: el.textContent,
+      ariaDisabled: el.getAttribute("aria-disabled"),
+    })), { label: "Retry", ariaDisabled: null }, "a background poll must keep Retry idle");
+    assert.equal(await retryAnnouncement.count(), 0, "a background poll must not announce a manual retry");
+    assert(await isFocused(), "background polling must not move focus");
+    console.log(`PASS ${width}px: background poll kept Retry focused and enabled without announcing a manual retry`);
+
     const recovered = page.waitForResponse(response => isSessionsGet(response.request()));
     await page.keyboard.press("Enter");
+    await retrying.waitFor();
+    assert.equal(await retrying.getAttribute("aria-disabled"), "true");
+    assert(await isFocused(), "manually joining the poll must preserve focus");
+    releasePoll();
     const response = await recovered;
     assert.equal(response.status(), 200, "recovery must come from the real backend");
     assert.deepEqual((await response.json()).sessions, [], "run against a fresh disposable database");
@@ -95,6 +118,7 @@ async function checkRetry(browser, viewport) {
     console.log(`PASS ${width}px: Retry stayed focused, ignored repeat activation, recovered from HTTP 503, and rendered the empty state after real HTTP 200`);
   } finally {
     releaseRetry();
+    releasePoll();
     await page.close();
   }
 }

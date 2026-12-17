@@ -141,7 +141,7 @@ export function SessionsView() {
   });
   const loading = sessionsQuery.isPending && !sessionsQuery.isFetched;
   const loadFailed = sessionsQuery.isError || (sessionsQuery.isPending && sessionsQuery.isFetched);
-  const retryState = sessionsQuery.isFetching
+  const retryState = retrySessions.isPending
     ? "retrying"
     : sessionsQuery.isError && retrySessions.error === sessionsQuery.error
       ? "failed"
