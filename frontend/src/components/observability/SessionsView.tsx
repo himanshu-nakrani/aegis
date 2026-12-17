@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { ChevronRight, MessagesSquare } from "lucide-react";
 import { SectionCard } from "@/components/ui/section-card";
 import { InlineQueryError } from "@/components/ui/inline-error";
@@ -131,12 +131,22 @@ function StatusMix({ counts }: { counts: Record<string, number> }) {
  * shared session_id (e.g. the invoke API's session field for a conversation).
  */
 export function SessionsView() {
-  const { data, isLoading, isError, refetch } = useQuery({
+  const sessionsQuery = useQuery({
     queryKey: queryKeys.runSessions,
     queryFn: api.getRunSessions,
     refetchInterval: 60_000,
   });
-  const sessions: RunSession[] = data?.sessions ?? [];
+  const retrySessions = useMutation({
+    mutationFn: () => sessionsQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const loading = sessionsQuery.isPending && !sessionsQuery.isFetched;
+  const loadFailed = sessionsQuery.isError || (sessionsQuery.isPending && sessionsQuery.isFetched);
+  const retryState = retrySessions.isPending
+    ? "retrying"
+    : sessionsQuery.isError && retrySessions.error === sessionsQuery.error
+      ? "failed"
+      : "idle";
+  const sessions = sessionsQuery.data?.sessions ?? [];
   const [expanded, setExpanded] = useState<string | null>(null);
 
   return (
@@ -146,22 +156,23 @@ export function SessionsView() {
       flush
       actions={
         <span className="font-mono text-2xs tabular-nums text-muted">
-          {isError ? "—" : sessions.length}
+          {loadFailed ? "—" : sessions.length}
         </span>
       }
     >
-      {isLoading ? (
+      {loading ? (
         <div className="p-4">
           <LoadingState variant="list" label="Loading sessions…" />
         </div>
-      ) : isError ? (
+      ) : loadFailed ? (
         <div className="p-3">
           <InlineQueryError
             message="Couldn't load sessions."
-            onRetry={() => void refetch()}
+            onRetry={() => retrySessions.mutate()}
+            retryState={retryState}
           />
         </div>
-      ) : sessions.length === 0 ? (
+      ) : sessionsQuery.isSuccess && sessions.length === 0 ? (
         <EmptyState
           compact
           icon={MessagesSquare}
