@@ -158,7 +158,7 @@ export function GuardrailPlayground() {
     setGuardrailType(config.guardrail_type);
     setMode(config.mode);
     setKeywords(config.blocked_keywords.join(", "));
-    if (config.sample) setSample(config.sample);
+    if (config.sample !== undefined) setSample(config.sample);
     const extras = Object.fromEntries(
       Object.entries(config).filter(
         ([key]) => !["guardrail_type", "mode", "blocked_keywords", "sample"].includes(key)

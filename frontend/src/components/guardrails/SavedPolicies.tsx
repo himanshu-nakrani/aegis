@@ -24,13 +24,13 @@ export interface PlaygroundConfig {
   guardrail_type: GuardrailType;
   mode: GuardrailMode;
   blocked_keywords: string[];
-  sample: string;
+  sample?: string;
   [extra: string]: unknown;
 }
 
 interface SavedPoliciesProps {
   /** Snapshot of the current playground config, saved on "Save as policy". */
-  currentConfig: PlaygroundConfig;
+  currentConfig: PlaygroundConfig & { sample: string };
   /** Load a policy's config back into the playground. */
   onLoad: (config: PlaygroundConfig) => void;
 }
@@ -70,7 +70,7 @@ function configFromRules(rules: Record<string, unknown>): PlaygroundConfig {
     blocked_keywords: Array.isArray(keywords)
       ? keywords.filter((k): k is string => typeof k === "string")
       : [],
-    sample: typeof rules.sample === "string" ? rules.sample : "",
+    sample: typeof rules.sample === "string" ? rules.sample : undefined,
     ...extra,
   };
 }
