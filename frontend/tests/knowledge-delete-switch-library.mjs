@@ -43,7 +43,7 @@ async function checkViewport(browser, viewport) {
     await request(sources, "POST", { title, text: "Customers may return unused items within 30 days." });
     const stored = await request(sources);
     assert.equal(stored.length, 1, `${name} must have one stored source`);
-    return { name, title, sources, deleteUrl: new URL(`${sources}/${stored[0].source_document_id}`, api).href };
+    return { name, title, sources, deletePath: `${sources}/${stored[0].source_document_id}` };
   }
 
   async function select(library) {
@@ -70,13 +70,15 @@ async function checkViewport(browser, viewport) {
     await row.waitFor();
     let release;
     const held = new Promise((resolve) => { release = resolve; });
-    await page.route(a.deleteUrl, async (route) => {
-      if (route.request().method() === "DELETE") await held;
+    const matchesDeletePath = (url) => url.pathname === a.deletePath;
+    const isFixtureDelete = (req) => req.method() === "DELETE" && matchesDeletePath(new URL(req.url()));
+    await page.route(matchesDeletePath, async (route) => {
+      if (isFixtureDelete(route.request())) await held;
       await route.continue();
     });
     try {
       await Promise.all([
-        page.waitForRequest((req) => req.method() === "DELETE" && req.url() === a.deleteUrl),
+        page.waitForRequest(isFixtureDelete),
         remove(a.title).click(),
       ]);
       await select(b);
