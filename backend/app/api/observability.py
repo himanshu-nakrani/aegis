@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,7 +17,7 @@ from app.services.observability_service import (
     build_guardrail_violations,
     build_overview,
     build_quality,
-    build_recent_runs,
+    build_recent_runs_page,
     build_summary,
     build_trust,
     search_traces,
@@ -74,8 +75,12 @@ def observability_runs(
     user_id: UUID = Depends(get_current_user_id),
     limit: int = Query(default=20, ge=1, le=100),
     search: str | None = Query(default=None, max_length=200),
+    run_filter: Literal["all", "failed", "running"] = Query(default="all", alias="filter"),
 ):
-    return {"recent_runs": build_recent_runs(db, user_id, limit=limit, search=search)}
+    runs, has_more = build_recent_runs_page(
+        db, user_id, limit=limit, search=search, run_filter=run_filter
+    )
+    return {"recent_runs": runs, "has_more": has_more}
 
 
 @router.get("/errors")

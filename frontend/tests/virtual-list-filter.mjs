@@ -79,7 +79,7 @@ async function check(browser, width, height, term) {
     assert.deepEqual(await readWindow(list), before, "unchanged filter retains its scroll window");
 
     await history.getByRole("button", { name: "Issues", exact: true }).click();
-    const footer = `${issuesCount} of ${allCount} matches`;
+    const footer = `${issuesCount} matching issues`;
     await history.getByText(footer, { exact: true }).waitFor();
     await waitForOffset(page, list, 0);
     const filtered = await readWindow(list);
