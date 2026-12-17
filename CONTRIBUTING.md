@@ -25,13 +25,14 @@ and the documentation site is covered by the [Code of Conduct](CODE_OF_CONDUCT.m
 Backend, from `backend/` with the virtualenv active:
 
 ```bash
+python -m app.services.code_runtime --fetch
 DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q
 ```
 
 Frontend, from `frontend/`:
 
 ```bash
-npm run typecheck && npm run lint
+npm run typecheck && npm run lint && NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build
 ```
 
 Schema changes go through Alembic (`backend/alembic/`). The app does not create
@@ -50,6 +51,7 @@ The documentation source lives in [`site/`](site/). Page chrome is generated:
 
 ```bash
 python3 site/render.py
+python3 site/render.py --check
 ```
 
 `netlify.toml` publishes `site/` with no build step. Leave the Netlify base

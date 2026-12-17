@@ -46,15 +46,15 @@
   <main id="content">
   
   <h1>Get started</h1>
-  <p>You need Node 20 or newer, Python 3.12 or newer, Docker (for Postgres), and a <a href="https://ai.google.dev/">Google API key</a> with Gemini access. Gemini is the default provider. OpenAI, Anthropic, Ollama, and the other LiteLLM providers are optional and chosen per node.</p>
+  <p>You need Node 20 or newer and Python 3.12 or newer. Docker is optional for the Compose Postgres setup. Features that use Gemini, the default provider, need a <a href="https://ai.google.dev/">Google API key</a>. Other providers are chosen per node.</p>
 
 <h2>Clone and configure</h2>
 <pre><code>git clone https://github.com/himanshu-nakrani/aegis.git
 cd aegis
 cp .env.example .env</code></pre>
-<p>Set <code>GOOGLE_API_KEY</code>. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
+<p>Set <code>GOOGLE_API_KEY</code> if you use Gemini. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
 
-<h2>Database</h2>
+<h2>Database (optional Postgres)</h2>
 <pre><code>docker compose up -d postgres</code></pre>
 <p>Compose publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>. The API uses that database only after <code>DATABASE_URL</code> points there. Starting the container does not change the SQLite URL in <code>.env</code>.</p>
 
@@ -69,7 +69,7 @@ uvicorn app.main:app --reload --port 8000</code></pre>
 <p><code>code_runtime --fetch</code> provisions the pinned CPython-on-WASI runtime used by Code nodes. The fetch checks a SHA-256 before it installs anything. Docker builds and backend CI do this themselves.</p>
 
 <h2>Frontend</h2>
-<p>The workbench listens on <a href="http://localhost:3000">http://localhost:3000</a>.</p>
+<p>In another terminal, start the workbench from the repository root. It listens on <a href="http://localhost:3000">http://localhost:3000</a>.</p>
 <pre><code>cd frontend
 cp .env.local.example .env.local
 npm install && npm run dev</code></pre>
@@ -81,7 +81,7 @@ npm install && npm run dev</code></pre>
 
 <h2>Tests</h2>
 <pre><code>( cd backend && source .venv/bin/activate && DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q )</code></pre>
-<pre><code>( cd frontend && npm run typecheck && npm run lint )</code></pre>
+<pre><code>( cd frontend && npm run typecheck && npm run lint && npm run build )</code></pre>
 <p>Run each block from the repository root. The parentheses keep <code>cd</code> from sticking, so the frontend command does not look for <code>backend/frontend</code>. SQLite and a fake Google key are enough. The suite does not call a live model.</p>
   <nav class="pager" aria-label="Documents"><a href="/">Overview</a><a href="/architecture.html">Architecture</a></nav>
   </main>

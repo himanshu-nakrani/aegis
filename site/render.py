@@ -204,15 +204,15 @@ PAGES: list[dict[str, object]] = [
         "prev": ("/", "Overview"),
         "next": ("/architecture.html", "Architecture"),
         "body": f"""
-<p>You need Node 20 or newer, Python 3.12 or newer, Docker (for Postgres), and a <a href="https://ai.google.dev/">Google API key</a> with Gemini access. Gemini is the default provider. OpenAI, Anthropic, Ollama, and the other LiteLLM providers are optional and chosen per node.</p>
+<p>You need Node 20 or newer and Python 3.12 or newer. Docker is optional for the Compose Postgres setup. Features that use Gemini, the default provider, need a <a href="https://ai.google.dev/">Google API key</a>. Other providers are chosen per node.</p>
 
 <h2>Clone and configure</h2>
 <pre><code>git clone {REPO_URL}.git
 cd aegis
 cp .env.example .env</code></pre>
-<p>Set <code>GOOGLE_API_KEY</code>. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
+<p>Set <code>GOOGLE_API_KEY</code> if you use Gemini. The copied example already sets <code>DATABASE_URL</code> to SQLite. To use the Compose Postgres instead, set <code>DATABASE_URL=postgresql://aegis:aegis@localhost:5432/aegis</code>. Leave the SQLite URL when you are not running Postgres.</p>
 
-<h2>Database</h2>
+<h2>Database (optional Postgres)</h2>
 <pre><code>docker compose up -d postgres</code></pre>
 <p>Compose publishes Postgres at <code>postgresql://aegis:aegis@localhost:5432/aegis</code>. The API uses that database only after <code>DATABASE_URL</code> points there. Starting the container does not change the SQLite URL in <code>.env</code>.</p>
 
@@ -227,7 +227,7 @@ uvicorn app.main:app --reload --port 8000</code></pre>
 <p><code>code_runtime --fetch</code> provisions the pinned CPython-on-WASI runtime used by Code nodes. The fetch checks a SHA-256 before it installs anything. Docker builds and backend CI do this themselves.</p>
 
 <h2>Frontend</h2>
-<p>The workbench listens on <a href="http://localhost:3000">http://localhost:3000</a>.</p>
+<p>In another terminal, start the workbench from the repository root. It listens on <a href="http://localhost:3000">http://localhost:3000</a>.</p>
 <pre><code>cd frontend
 cp .env.local.example .env.local
 npm install && npm run dev</code></pre>
@@ -239,7 +239,7 @@ npm install && npm run dev</code></pre>
 
 <h2>Tests</h2>
 <pre><code>( cd backend && source .venv/bin/activate && DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q )</code></pre>
-<pre><code>( cd frontend && npm run typecheck && npm run lint )</code></pre>
+<pre><code>( cd frontend && npm run typecheck && npm run lint && npm run build )</code></pre>
 <p>Run each block from the repository root. The parentheses keep <code>cd</code> from sticking, so the frontend command does not look for <code>backend/frontend</code>. SQLite and a fake Google key are enough. The suite does not call a live model.</p>
 """,
     },
@@ -262,7 +262,7 @@ npm install && npm run dev</code></pre>
 </ol>
 
 <h2>Model providers</h2>
-<p>Every LLM call goes through <code>app/services/llm_providers/</code>. A node's provider, model, and optional credential resolve to one provider model. The catalog in <code>registry.py</code> is canonical.</p>
+<p>Graph model calls use <code>app/services/llm_providers/</code>. A node's provider, model, and optional credential resolve to one provider model. The catalog in <code>registry.py</code> is canonical.</p>
 <div class="table-wrap">
 <table>
   <thead>
@@ -280,11 +280,11 @@ npm install && npm run dev</code></pre>
   </tbody>
 </table>
 </div>
-<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted only when <code>APP_ENCRYPTION_KEY</code> is a valid urlsafe-base64 32-byte Fernet key. A missing or invalid key is logged, and <code>encrypt_value()</code> stores the secret in plaintext.</p>
+<p>For keyed LiteLLM providers, a bound credential wins over the environment variable. Google is environment-only and Ollama is keyless. Credential secrets are Fernet-encrypted only when <code>APP_ENCRYPTION_KEY</code> is a valid Fernet key. With a missing or invalid key, general credential storage falls back to plaintext and logs a warning.</p>
 
 <h2>Execution modes</h2>
 <p><code>RUN_EXECUTION_MODE=inline</code> (the default) runs the graph in the API process. <code>worker</code> mode moves execution to a separate <code>worker.py</code> process. In that mode the API must not also start the run worker, or two processes can claim the same run.</p>
-<p>Streams and approvals survive that split. <code>/stream</code> replays <code>run_events</code> and can resume with <code>?after_seq=</code>. <code>/approve</code> is a compare-and-swap on the <code>approval_requests</code> row. The executor polls that row once a second. On Postgres, <code>LISTEN</code>/<code>NOTIFY</code> is only a wake-up. On SQLite everything stays in-process.</p>
+<p><code>/stream</code> replays <code>run_events</code> and can resume with <code>?after_seq=</code>. Postgres <code>LISTEN</code>/<code>NOTIFY</code> wakes the API broker for events from other processes; SQLite has no notification listener. <code>/approve</code> is a compare-and-swap on the <code>approval_requests</code> row. The executor polls that row once a second, so the decision does not depend on a notification.</p>
 <p>Boot-time recovery re-queues <code>running</code> and <code>awaiting_approval</code> orphans and resumes them from <code>run_checkpoints</code>, bounded by <code>RESUME_RUNS_ON_BOOT</code> and <code>RESUME_MAX_ATTEMPTS</code>.</p>
 
 <h2>Where code lives</h2>
@@ -322,7 +322,7 @@ npm install && npm run dev</code></pre>
     <tr><td>Observability</td><td>Live stream, regressions, failure clusters, trace search, costs, annotation</td></tr>
     <tr><td>Guardrails</td><td>Rules, PII, prompt injection, classifier, tool-call caps</td></tr>
     <tr><td>Prompts and playground</td><td>Versioned instructions, and an ephemeral run against one or more models</td></tr>
-    <tr><td>Knowledge</td><td>Libraries ingested from paste, file, or a public URL, then retrieved from a node</td></tr>
+    <tr><td>Knowledge</td><td>Libraries ingested from paste, file, or a public URL, then retrieved from a node. Google Drive connection setup does not yet complete authorization or sync documents.</td></tr>
     <tr><td>Credentials</td><td>Provider keys and Slack, Discord, email, Postgres, and MCP server registrations</td></tr>
   </tbody>
 </table>
@@ -330,6 +330,7 @@ npm install && npm run dev</code></pre>
 
 <h2>Publish and invoke</h2>
 <p>Publish promotes a version to the live deployment. From the canvas, Deploy details issues a scoped invoke key, a webhook signing secret, or a chat token. Each value is shown once. Issuing again rotates it. Publishing another version revokes the credentials already issued.</p>
+<p>For a repair candidate or a version at or after an adopted repair, run a release check from <strong>Fix this run</strong> before publishing. The check must pass and match the current draft, baseline publication, and dependencies. Provide its <code>release_check_id</code> to the publish endpoint. The general CI regression gate is separate.</p>
 <p>Callers use <code>POST /v1/workflows/{{id}}/invoke</code> or <code>POST /v1/invoke</code>. Signed webhooks arrive at <code>POST /v1/webhooks/{{workflow_id}}</code>. The hosted chat UI exchanges a token at <code>/api/chat/session</code>, which sets the HTTP-only cookie, and calls <code>/api/chat/invoke</code>. A direct API caller gets a JSON <code>session_token</code> from <code>POST /v1/chat/session</code> and sends it as <code>X-Aegis-Chat-Session</code> to <code>POST /v1/chat/invoke</code>. Published workflows are also MCP tools at <code>/mcp</code>. The signature string and nonce rules are specified in the <a href="{REPO_URL}#published-invocation-credentials-and-hosted-chat">repository README</a>.</p>
 <p>Account <code>X-Aegis-API-Key</code> authenticates management routes. It does not invoke a deployment.</p>
 
@@ -350,10 +351,12 @@ npm install && npm run dev</code></pre>
 </table>
 </div>
 <pre><code>cd backend && docker build -t aegis-backend .
+docker run --rm --env-file ../.env aegis-backend alembic upgrade head
 docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
+<p>Set <code>DATABASE_URL</code> to a database reachable from the containers before running these commands.</p>
 <p>Before you point traffic at the API:</p>
 <ul>
-  <li>Set <code>GOOGLE_API_KEY</code> and a production <code>DATABASE_URL</code>.</li>
+  <li>Set a production <code>DATABASE_URL</code> and credentials for the model providers you use (including <code>GOOGLE_API_KEY</code> for Gemini).</li>
   <li>Run <code>alembic upgrade head</code>.</li>
   <li>Set <code>AUTH_ENABLED=true</code> and a strong <code>AEGIS_API_KEY</code>.</li>
   <li>Set <code>DEPLOYMENT_ENVIRONMENT=production</code> so an unavailable safety judge fails closed, and configure a usable key for every judge provider those workflows select.</li>
@@ -391,9 +394,10 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
   <li>Match the commit style already in history: <code>feat(canvas):</code>, <code>fix(ui):</code>, <code>docs:</code>.</li>
 </ol>
 <p>From <code>backend/</code>, with the virtualenv active:</p>
-<pre><code>DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q</code></pre>
+<pre><code>python -m app.services.code_runtime --fetch
+DATABASE_URL=sqlite:///./test.db GOOGLE_API_KEY=test-key python -m pytest -q</code></pre>
 <p>From <code>frontend/</code>:</p>
-<pre><code>npm run typecheck && npm run lint</code></pre>
+<pre><code>npm run typecheck && npm run lint && NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build</code></pre>
 <p>Schema changes are Alembic revisions in <code>backend/alembic/</code>. Keep the numbered sequence. The API refuses to boot when the database is behind head, and it does not create tables itself.</p>
 
 <h2>A new node type</h2>
@@ -404,7 +408,7 @@ docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
 </ul>
 
 <h2>These pages</h2>
-<p>Edit <code>site/render.py</code> (and <code>CODE_OF_CONDUCT.md</code> for the conduct page), then run <code>python3 site/render.py</code> and commit the HTML with the generator.</p>
+<p>Edit <code>site/render.py</code> (and <code>CODE_OF_CONDUCT.md</code> for the conduct page), then run <code>python3 site/render.py</code> and commit the HTML with the generator. CI runs <code>python3 site/render.py --check</code>.</p>
 """,
     },
     {

@@ -20,4 +20,6 @@ npm run lint        # next lint
 npm run build
 ```
 
-All backend calls go through `src/lib/api.ts`; TanStack Query cache keys live in `src/lib/query-keys.ts`; SSE proxies under `src/app/api/*/stream/route.ts`.
+Workbench requests use `src/lib/api.ts`; TanStack Query cache keys live in `src/lib/query-keys.ts`. SSE goes through Next.js handlers under `src/app/api/*/stream/`, and hosted chat uses the handlers under `src/app/api/chat/`.
+
+The standalone browser checks in `tests/*.mjs` use Playwright and are not npm scripts or part of the frontend CI job. Follow the setup at the top of the check you want to run.

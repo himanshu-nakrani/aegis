@@ -58,7 +58,7 @@
     <tr><td>Observability</td><td>Live stream, regressions, failure clusters, trace search, costs, annotation</td></tr>
     <tr><td>Guardrails</td><td>Rules, PII, prompt injection, classifier, tool-call caps</td></tr>
     <tr><td>Prompts and playground</td><td>Versioned instructions, and an ephemeral run against one or more models</td></tr>
-    <tr><td>Knowledge</td><td>Libraries ingested from paste, file, or a public URL, then retrieved from a node</td></tr>
+    <tr><td>Knowledge</td><td>Libraries ingested from paste, file, or a public URL, then retrieved from a node. Google Drive connection setup does not yet complete authorization or sync documents.</td></tr>
     <tr><td>Credentials</td><td>Provider keys and Slack, Discord, email, Postgres, and MCP server registrations</td></tr>
   </tbody>
 </table>
@@ -66,6 +66,7 @@
 
 <h2>Publish and invoke</h2>
 <p>Publish promotes a version to the live deployment. From the canvas, Deploy details issues a scoped invoke key, a webhook signing secret, or a chat token. Each value is shown once. Issuing again rotates it. Publishing another version revokes the credentials already issued.</p>
+<p>For a repair candidate or a version at or after an adopted repair, run a release check from <strong>Fix this run</strong> before publishing. The check must pass and match the current draft, baseline publication, and dependencies. Provide its <code>release_check_id</code> to the publish endpoint. The general CI regression gate is separate.</p>
 <p>Callers use <code>POST /v1/workflows/{id}/invoke</code> or <code>POST /v1/invoke</code>. Signed webhooks arrive at <code>POST /v1/webhooks/{workflow_id}</code>. The hosted chat UI exchanges a token at <code>/api/chat/session</code>, which sets the HTTP-only cookie, and calls <code>/api/chat/invoke</code>. A direct API caller gets a JSON <code>session_token</code> from <code>POST /v1/chat/session</code> and sends it as <code>X-Aegis-Chat-Session</code> to <code>POST /v1/chat/invoke</code>. Published workflows are also MCP tools at <code>/mcp</code>. The signature string and nonce rules are specified in the <a href="https://github.com/himanshu-nakrani/aegis#published-invocation-credentials-and-hosted-chat">repository README</a>.</p>
 <p>Account <code>X-Aegis-API-Key</code> authenticates management routes. It does not invoke a deployment.</p>
 
@@ -86,10 +87,12 @@
 </table>
 </div>
 <pre><code>cd backend && docker build -t aegis-backend .
+docker run --rm --env-file ../.env aegis-backend alembic upgrade head
 docker run -p 8000:8000 --env-file ../.env aegis-backend</code></pre>
+<p>Set <code>DATABASE_URL</code> to a database reachable from the containers before running these commands.</p>
 <p>Before you point traffic at the API:</p>
 <ul>
-  <li>Set <code>GOOGLE_API_KEY</code> and a production <code>DATABASE_URL</code>.</li>
+  <li>Set a production <code>DATABASE_URL</code> and credentials for the model providers you use (including <code>GOOGLE_API_KEY</code> for Gemini).</li>
   <li>Run <code>alembic upgrade head</code>.</li>
   <li>Set <code>AUTH_ENABLED=true</code> and a strong <code>AEGIS_API_KEY</code>.</li>
   <li>Set <code>DEPLOYMENT_ENVIRONMENT=production</code> so an unavailable safety judge fails closed, and configure a usable key for every judge provider those workflows select.</li>

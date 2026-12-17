@@ -5,8 +5,8 @@
 > against a codebase audit of Aegis. Full research report:
 > `~/Documents/Visual_AI_Agent_Builders_Research_20260723/` (Markdown/HTML/PDF).
 >
-> **Last updated:** 2026-10-31 (P0.2 MCP client+server shipped; P0.1 leftovers — Ollama, provider
-> matrix — shipped; P1.1 RAG depth substantially shipped via phase 6 knowledge libraries).
+> This is the older parity roadmap. See [Future Plan](../FUTURE_PLAN.md) for sequencing and the
+> [README](../README.md) for current product behavior.
 > Re-verify competitor facts before acting — this market moves monthly.
 
 ## Framing
@@ -80,27 +80,21 @@ Priority key: **P0** = table-stakes the app conspicuously lacks; **P1** = depth 
   `/knowledge` with paste/file/URL ingest, configurable chunk strategy (sentence/paragraph/fixed),
   keyword/BM25/TF-IDF/embedding/hybrid-RRF retrieval, optional LLM rerank and query rewrite,
   tag filters, a query bench, and `kb_retrieve` source-library + method overrides. Remaining:
-  multimodal content and Drive/Notion/S3 source connectors.
+  multimodal content and usable Drive/Notion/S3 source connectors. Drive has OAuth scaffolding
+  but does not complete the grant exchange.
 
 ### P1.2 · Evaluation rigor — online evals + CI gates
-- **Gap:** have datasets/experiments/eval scores; likely missing **LLM-as-judge with custom
-  rubrics**, **CI regression gating** (fail a version on quality/latency drop), and **online evals**
-  sampling live production traffic at a configurable rate.
+- **Status:** Custom LLM-judge rubrics, CI regression gating on eval/failure results, and
+  configurable online eval sampling have shipped. Publishing a repair candidate or a version
+  at or after an adopted repair requires a passing release check.
 - **Why it matters:** fastest-rising axis in the research; Vellum/LangSmith lead here and n8n
   shipped native evals. Natural extension of what exists.
-- **Proposed approach:** add LLM-as-judge metric type with editable rubric; a "gate on regression"
-  toggle for publish; an online-eval sampler that scores a fraction of prod runs and feeds the
-  dashboard.
-- **Effort:** M.
 
 ### P1.3 · Durable execution / run resilience
-- **Gap:** runs are in-process asyncio (we just added orphaned-run reconciliation); no
-  checkpointing / resume-after-failure. A restart mid-run loses the run.
+- **Status:** Shipped. Runs checkpoint completed node outputs, can resume after a restart,
+  and can execute in a dedicated worker. This does not provide exactly-once external side effects.
 - **Why it matters:** LangGraph's durable execution (checkpoint at every node, resume exactly where
   it left off) is *the* production-grade differentiator for long-running agents.
-- **Proposed approach:** persist per-node state/checkpoints; on boot, resume in-flight runs instead
-  of only reconciling them to failed. Consider a worker-mode execution path.
-- **Effort:** L.
 
 ### P1.4 · Connector breadth (lean on MCP + HTTP, add a few first-class)
 - **Gap:** ~a dozen native integrations + generic HTTP, vs 1,965 (n8n) → 9,000 (Zapier).
@@ -137,7 +131,5 @@ monetization / pricing UI.
 
 1. ~~**P0.2 MCP client+server**~~ — shipped 2026-10 (was the gap a savvy evaluator noticed
    first). MCP unblocked the P2 prompt-playground and reduces the pressure on P1.4 connector breadth.
-2. **P1.2 eval rigor** and remaining **P1.1 RAG depth** (source connectors, multimodal) — deepen the
-   two axes where a v1 already exists.
-3. **P1.3 durable execution** — when workflows get long-running or worker-mode is needed.
-4. P1.4 / P2 as opportunistic follow-ons.
+2. Remaining **P1.1 RAG depth** (source connectors, multimodal).
+3. P1.4 / P2 as opportunistic follow-ons.

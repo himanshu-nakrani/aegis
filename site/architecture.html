@@ -58,7 +58,7 @@
 </ol>
 
 <h2>Model providers</h2>
-<p>Every LLM call goes through <code>app/services/llm_providers/</code>. A node's provider, model, and optional credential resolve to one provider model. The catalog in <code>registry.py</code> is canonical.</p>
+<p>Graph model calls use <code>app/services/llm_providers/</code>. A node's provider, model, and optional credential resolve to one provider model. The catalog in <code>registry.py</code> is canonical.</p>
 <div class="table-wrap">
 <table>
   <thead>
@@ -76,11 +76,11 @@
   </tbody>
 </table>
 </div>
-<p>A bound credential wins over the environment variable for every provider except Google, which is environment-only. Credential secrets are Fernet-encrypted only when <code>APP_ENCRYPTION_KEY</code> is a valid urlsafe-base64 32-byte Fernet key. A missing or invalid key is logged, and <code>encrypt_value()</code> stores the secret in plaintext.</p>
+<p>For keyed LiteLLM providers, a bound credential wins over the environment variable. Google is environment-only and Ollama is keyless. Credential secrets are Fernet-encrypted only when <code>APP_ENCRYPTION_KEY</code> is a valid Fernet key. With a missing or invalid key, general credential storage falls back to plaintext and logs a warning.</p>
 
 <h2>Execution modes</h2>
 <p><code>RUN_EXECUTION_MODE=inline</code> (the default) runs the graph in the API process. <code>worker</code> mode moves execution to a separate <code>worker.py</code> process. In that mode the API must not also start the run worker, or two processes can claim the same run.</p>
-<p>Streams and approvals survive that split. <code>/stream</code> replays <code>run_events</code> and can resume with <code>?after_seq=</code>. <code>/approve</code> is a compare-and-swap on the <code>approval_requests</code> row. The executor polls that row once a second. On Postgres, <code>LISTEN</code>/<code>NOTIFY</code> is only a wake-up. On SQLite everything stays in-process.</p>
+<p><code>/stream</code> replays <code>run_events</code> and can resume with <code>?after_seq=</code>. Postgres <code>LISTEN</code>/<code>NOTIFY</code> wakes the API broker for events from other processes; SQLite has no notification listener. <code>/approve</code> is a compare-and-swap on the <code>approval_requests</code> row. The executor polls that row once a second, so the decision does not depend on a notification.</p>
 <p>Boot-time recovery re-queues <code>running</code> and <code>awaiting_approval</code> orphans and resumes them from <code>run_checkpoints</code>, bounded by <code>RESUME_RUNS_ON_BOOT</code> and <code>RESUME_MAX_ATTEMPTS</code>.</p>
 
 <h2>Where code lives</h2>
