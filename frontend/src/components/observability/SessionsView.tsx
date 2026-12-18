@@ -33,6 +33,9 @@ function SessionRuns({ session }: { session: RunSession }) {
       lastPage.length > SESSION_RUN_PAGE_SIZE ? lastOffset + SESSION_RUN_PAGE_SIZE : undefined,
   });
   const { fetchStatus, refetch } = runsQuery;
+  const retryRuns = useMutation({
+    mutationFn: () => refetch({ cancelRefetch: false, throwOnError: true }),
+  });
   useEffect(() => {
     if (counts === previousCounts.current || fetchStatus !== "idle") return;
     previousCounts.current = counts;
@@ -40,20 +43,28 @@ function SessionRuns({ session }: { session: RunSession }) {
   }, [counts, fetchStatus, refetch]);
   const runs = runsQuery.data?.pages.flatMap((page) => page.slice(0, SESSION_RUN_PAGE_SIZE)) ?? [];
 
-  if (runsQuery.isLoading) return <LoadingState variant="list" label="Loading runs…" />;
+  if (runsQuery.isPending && !runsQuery.isFetched) {
+    return <LoadingState variant="list" label="Loading runs…" />;
+  }
   // A failed fetch must never read as "this session has no runs" — the row above
   // is displaying a non-zero run_count for the very session we couldn't load.
-  if (runsQuery.isError && runs.length === 0) {
+  if (runs.length === 0 && (runsQuery.isError || (runsQuery.isPending && runsQuery.isFetched))) {
+    const retryState = retryRuns.isPending
+      ? "retrying"
+      : runsQuery.isError && retryRuns.error === runsQuery.error
+        ? "failed"
+        : "idle";
     return (
       <div className="border-t border-border px-3 py-2">
         <InlineQueryError
           message="Couldn't load runs for this session."
-          onRetry={() => void runsQuery.refetch()}
+          onRetry={() => retryRuns.mutate()}
+          retryState={retryState}
         />
       </div>
     );
   }
-  if (runs.length === 0) return <p className="px-3 py-2 text-xs text-subtle">No runs.</p>;
+  if (runsQuery.isSuccess && runs.length === 0) return <p className="px-3 py-2 text-xs text-subtle">No runs.</p>;
 
   return (
     <div className="border-t border-border">
