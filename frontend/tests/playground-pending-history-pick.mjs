@@ -1,24 +1,24 @@
-// Run against a production frontend and a fresh, disposable, unauthenticated local API without model credentials.
+// Run against a production frontend and a disposable, unauthenticated local API without model credentials.
 // npm install --no-save --package-lock=false playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/playground-pending-history-pick.mjs
 // Optional: FRONTEND_ORIGIN, API_ORIGIN, SCREENSHOT_PREFIX (parent directory must exist).
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
 
 const frontend = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
 const api = process.env.API_ORIGIN ?? "http://localhost:8000";
 const screenshotPrefix = process.env.SCREENSHOT_PREFIX;
 const viewports = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
-const savedTemplate = "Summarize last week's customer feedback.";
-const normalTemplate = "Write a short update for the release notes.";
+const fixtureId = randomUUID();
+const savedTemplate = `Summarize last week's customer feedback. [${fixtureId}]`;
 const isRun = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/playground/run";
 
 async function checkViewport(browser, viewport, fixture) {
   const page = await browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: viewport.width === 390 });
   page.setDefaultTimeout(10_000);
-  const submittedTemplate = viewport.width === 1440
-    ? "Draft three interview questions."
-    : "Draft three onboarding questions.";
+  const submittedTemplate = `Draft three ${viewport.width === 1440 ? "interview" : "onboarding"} questions. [${fixtureId}]`;
+  const normalTemplate = `Write a short update for the release notes. [${fixtureId}/${viewport.width}]`;
   let releaseResponse;
   const hold = new Promise((resolve) => { releaseResponse = resolve; });
   try {
