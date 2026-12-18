@@ -58,7 +58,7 @@ function SessionRuns({ session }: { session: RunSession }) {
   return (
     <div className="border-t border-border">
       <ul className="divide-y divide-border">
-        {runs.map((run) => (
+        {runs.map((run, index) => (
           <li key={run.id} className="flex items-center justify-between gap-3 px-3 py-2">
             <div className="min-w-0">
               <p className="truncate text-xs text-foreground">{run.input_text || "—"}</p>
@@ -70,6 +70,7 @@ function SessionRuns({ session }: { session: RunSession }) {
               <Badge variant={runStatusVariant(run.status)}>{runStatusLabel(run.status)}</Badge>
               <Link
                 href={`/runs/${run.id}`}
+                aria-label={`Open run ${index + 1} — ${runStatusLabel(run.status)}`}
                 className="focus-ring text-xs font-medium text-foreground underline-offset-4 hover:underline"
               >
                 Open
