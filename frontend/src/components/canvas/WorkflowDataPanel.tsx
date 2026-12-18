@@ -24,11 +24,12 @@ import { queryKeys } from "@/lib/query-keys";
 
 interface WorkflowDataPanelProps {
   workflowId: string;
+  active: boolean;
 }
 
 type ConfirmAction = { type: "delete-doc"; id: string } | { type: "clear-memory"; namespace?: string };
 
-export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
+export function WorkflowDataPanel({ workflowId, active }: WorkflowDataPanelProps) {
   const queryClient = useQueryClient();
   const baseId = useId();
   const [title, setTitle] = useState("");
@@ -52,12 +53,14 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   const docsQuery = useQuery({
     queryKey: queryKeys.workflowKnowledge(workflowId),
     queryFn: () => api.listKnowledge(workflowId),
+    enabled: active,
   });
   const { data: docs = [], isLoading: docsLoading } = docsQuery;
   const docsLoadFailed = docsQuery.isError || (docsQuery.isPending && docsQuery.isFetched);
   const memoryQuery = useQuery({
     queryKey: queryKeys.workflowMemory(workflowId),
     queryFn: () => api.getWorkflowMemory(workflowId),
+    enabled: active,
   });
   const memoryLoading = memoryQuery.isPending && !memoryQuery.isFetched;
   const memoryLoadFailed = memoryQuery.isError || (memoryQuery.isPending && memoryQuery.isFetched);
