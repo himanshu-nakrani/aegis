@@ -53,7 +53,7 @@ async function checkViewport(browser, origin, prefix, viewport) {
     const next = panel.getByRole("button", { name: "Next page" });
     const previous = panel.getByRole("button", { name: "Previous page" });
     const range = (text) => panel.getByText(text, { exact: true });
-    const nextHasFocus = () => next.evaluate((button) => button === document.activeElement);
+    const hasFocus = (locator) => locator.evaluate((button) => button === document.activeElement);
 
     await panel.getByLabel("Model", { exact: true }).fill(model);
     await panel.getByRole("button", { name: "Search", exact: true }).click();
@@ -62,13 +62,13 @@ async function checkViewport(browser, origin, prefix, viewport) {
     await next.scrollIntoViewIfNeeded();
     await shot("page-one");
     await next.focus();
-    assert(await nextHasFocus(), "Next page must start focused");
+    assert(await hasFocus(next), "Next page must start focused");
     await page.keyboard.press("Enter");
 
     await range("Loading page…").waitFor();
     assert(await next.isDisabled());
     assert(await previous.isDisabled());
-    const pendingFocus = await nextHasFocus();
+    const pendingFocus = await hasFocus(next);
     await page.keyboard.press("Enter");
     await range("Loading page…").waitFor();
 
@@ -77,7 +77,7 @@ async function checkViewport(browser, origin, prefix, viewport) {
     assert.equal((await realResponse).status(), 200);
     await range("51–100 of 110").waitFor();
     assert(await next.isEnabled());
-    const settledFocus = await nextHasFocus();
+    const settledFocus = await hasFocus(next);
     await shot("page-two");
 
     await page.keyboard.press("Enter");
@@ -85,11 +85,28 @@ async function checkViewport(browser, origin, prefix, viewport) {
     if (settledFocus) {
       await range("101–110 of 110").waitFor();
       assert(await next.isDisabled());
+      assert(await hasFocus(next), "Next page must retain focus when it reaches the last page");
+      await page.keyboard.press("Enter");
+      assert(await range("101–110 of 110").isVisible());
     } else {
       assert(await range("51–100 of 110").isVisible());
     }
-    console.log(`${prefix} ${viewport.width}x${viewport.height}: Next focused pending=${pendingFocus}, settled=${settledFocus}; Enter requested offsets [${offsets.join(", ")}]`);
-    return { pendingFocus, settledFocus, offsets, expectedOffsets };
+    const forwardOffsets = [...offsets];
+    if (settledFocus) {
+      await page.keyboard.press("Shift+Tab");
+      assert(await hasFocus(previous), "Shift+Tab must move to Previous at the last page");
+      await page.keyboard.press("Enter");
+      await range("51–100 of 110").waitFor();
+      await previous.and(page.locator(':not([aria-disabled="true"])')).waitFor();
+      await page.keyboard.press("Enter");
+      await range("1–50 of 110").waitFor();
+      assert(await previous.isDisabled());
+      assert(await hasFocus(previous), "Previous page must retain focus when it reaches the first page");
+      await page.keyboard.press("Enter");
+      assert(await range("1–50 of 110").isVisible());
+    }
+    console.log(`${prefix} ${viewport.width}x${viewport.height}: Next focused pending=${pendingFocus}, settled=${settledFocus}; Enter requested offsets [${forwardOffsets.join(", ")}]${settledFocus ? "; both page bounds retained focus" : ""}`);
+    return { pendingFocus, settledFocus, offsets: forwardOffsets, expectedOffsets };
   } finally {
     releasePageTwo();
     await page.close();
