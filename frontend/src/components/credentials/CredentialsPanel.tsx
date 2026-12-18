@@ -277,6 +277,7 @@ export function CredentialsPanel() {
                 <Input
                   id={fieldId("cred-name")}
                   value={credName}
+                  readOnly={savingCred}
                   onChange={(e) => setCredName(e.target.value)}
                   placeholder="slack_default"
                   autoComplete="off"
@@ -286,6 +287,7 @@ export function CredentialsPanel() {
                 <Label htmlFor={fieldId("cred-type")}>Type</Label>
                 <Select
                   value={credType}
+                  disabled={savingCred}
                   onValueChange={(value) => {
                     setCredType(value as ProviderOrIntegrationCredentialType);
                     setCredConfig({});
@@ -324,6 +326,7 @@ export function CredentialsPanel() {
                       id={fid}
                       type={field.secret ? "password" : "text"}
                       value={credConfig[field.key] || ""}
+                      readOnly={savingCred}
                       onChange={(e) =>
                         setCredConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
                       }
