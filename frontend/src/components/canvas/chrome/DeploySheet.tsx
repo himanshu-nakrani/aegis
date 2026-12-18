@@ -191,6 +191,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
   // descriptor loads for a published workflow.
   const loading =
     publishedQuery.isLoading ||
+    (publishedQuery.isSuccess && !publishedVersionId && publishedQuery.isFetching) ||
     (!!publishedVersionId && descriptorQuery.isLoading);
 
   if (loading) {

@@ -33,7 +33,7 @@ function matches(request, method, pathname) {
   return request.method() === method && new URL(request.url()).pathname === pathname;
 }
 
-async function verify(browser, viewport) {
+async function verify(browser, viewport, publishFrom = "versions") {
   let workflow;
   let page;
   try {
@@ -79,24 +79,52 @@ async function verify(browser, viewport) {
       publishedStatuses: publishedResponses.map((response) => response?.status()).join(", "),
       deployGets: deployGets.length,
     };
-    if (evidence) {
+    if (evidence && publishFrom === "versions") {
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: join(evidence, `deploy-reuse-${viewport.width}.png`), animations: "disabled" });
     }
 
     await sheet.getByRole("button", { name: "Close", exact: true }).click();
     await sheet.waitFor({ state: "hidden" });
-    await page.getByTitle(/^Publish v1 —/).click();
-    await page.getByRole("tabpanel", { name: "Versions" }).getByText("published", { exact: true }).waitFor();
+    async function publishAndOpenDeploy() {
+      if (publishFrom === "versions") {
+        await page.getByTitle(/^Publish v1 —/).click();
+        await page.getByRole("tabpanel", { name: "Versions" }).getByText("published", { exact: true }).waitFor();
+        await openDeploy();
+        return;
+      }
+
+      let release;
+      const hold = new Promise((resolve) => { release = resolve; });
+      await page.route((url) => url.pathname === publishedPath, async (route) => {
+        if (route.request().method() === "GET") await hold;
+        await route.continue();
+      });
+      try {
+        await Promise.all([
+          page.waitForRequest((request) => matches(request, "GET", publishedPath)),
+          page.locator("main header").getByRole("button", { name: "Publish", exact: true }).click(),
+        ]);
+        await sheet.waitFor();
+        assert.equal(
+          await sheet.getByText("Nothing published yet", { exact: true }).count(),
+          0,
+          `${viewport.width}px header publish must not show the cached unpublished state during refresh`,
+        );
+        await sheet.locator('[aria-busy="true"]').waitFor();
+      } finally {
+        release();
+      }
+    }
     const [descriptor] = await Promise.all([
       page.waitForResponse((response) => matches(response.request(), "GET", deployPath)),
-      openDeploy(),
+      publishAndOpenDeploy(),
     ]);
     assert.equal(descriptor.status(), 200);
     assert.equal((await descriptor.json()).published_version_number, 1);
     await sheet.getByText("Credentials required", { exact: true }).waitFor();
     await sheet.getByRole("tab", { name: "cURL", exact: true }).waitFor();
-    return { ...result, localPublish: "v1 descriptor and credentials shown" };
+    return { ...result, publishFrom, localPublish: "v1 descriptor and credentials shown" };
   } finally {
     try {
       await page?.close();
@@ -111,6 +139,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN }
 try {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     results.push(await verify(browser, viewport));
+    results.push(await verify(browser, viewport, "header"));
   }
 } finally {
   await browser.close();
