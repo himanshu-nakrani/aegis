@@ -416,8 +416,10 @@ export function TraceSearch() {
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canPrev || isFetching}
-                onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                disabled={!canPrev}
+                aria-disabled={isFetching || undefined}
+                className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+                onClick={() => { if (!isFetching) setOffset((o) => Math.max(0, o - PAGE_SIZE)); }}
                 aria-label="Previous page"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
@@ -425,8 +427,10 @@ export function TraceSearch() {
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canNext || isFetching}
-                onClick={() => setOffset((o) => o + PAGE_SIZE)}
+                disabled={!canNext}
+                aria-disabled={isFetching || undefined}
+                className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+                onClick={() => { if (!isFetching) setOffset((o) => o + PAGE_SIZE); }}
                 aria-label="Next page"
               >
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden />
