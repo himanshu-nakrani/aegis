@@ -59,6 +59,7 @@ function PlaygroundInner() {
   ]);
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<{ response: PlaygroundRunResponse; selectedRunId?: string } | null>(null);
+  const historyPickRevision = useRef(0);
   const outputsHeading = useRef<HTMLHeadingElement>(null);
   const response = output?.response;
 
@@ -127,6 +128,7 @@ function PlaygroundInner() {
     setModels((prev) => prev.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 
   const showSavedRun = (savedRun: PlaygroundRunSummary) => {
+    historyPickRevision.current += 1;
     setOutput({ response: savedRun, selectedRunId: savedRun.id });
     const heading = outputsHeading.current;
     if (!heading) return;
@@ -136,6 +138,7 @@ function PlaygroundInner() {
   };
 
   const run = async () => {
+    const historyPickAtSubmit = historyPickRevision.current;
     setRunning(true);
     setOutput(null);
     try {
@@ -155,9 +158,11 @@ function PlaygroundInner() {
             credential_name: m.credential_name,
           })),
       });
-      setOutput({ response: result });
+      if (historyPickRevision.current === historyPickAtSubmit) {
+        setOutput({ response: result });
+        setSubmittedRun({ result, promptName: detail?.name });
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.playgroundRuns });
-      setSubmittedRun({ result, promptName: detail?.name });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Playground run failed");
     } finally {
