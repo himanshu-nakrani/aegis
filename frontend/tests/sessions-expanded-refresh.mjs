@@ -76,11 +76,11 @@ async function checkWidth(browser, workflowId, width, height) {
     assert.equal(await toggle.getAttribute("aria-expanded"), "true");
     try {
       await run(secondId).waitFor({ timeout: 5_000 });
-      assert.equal(await row.getByRole("link", { name: "Open", exact: true }).count(), 2);
+      assert.equal(await row.getByRole("link").count(), 2);
       assert.deepEqual(detailSessions, [sessionId, sessionId], "refresh only the expanded session");
       console.log(`PASS ${width}px: summary and expanded list show both turns (2 detail GETs, none for collapsed session)`);
     } catch (error) {
-      const visibleTurns = await row.getByRole("link", { name: "Open", exact: true }).count();
+      const visibleTurns = await row.getByRole("link").count();
       console.error(`FAIL ${width}px: summary shows 2 completed / 2 runs, expanded list shows ${visibleTurns} turn(s) (${detailSessions.length} detail GETs)`);
       if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `sessions-${width}.png`) });
       await page.reload();

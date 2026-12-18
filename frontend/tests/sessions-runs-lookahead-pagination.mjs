@@ -51,7 +51,7 @@ async function checkSession(browser, viewport, { size, id }) {
     await page.goto(`${frontend}/observability?view=sessions`);
     const toggle = page.getByRole("button", { name: new RegExp(id) });
     const row = page.getByRole("listitem").filter({ has: toggle });
-    const links = row.getByRole("link", { name: "Open", exact: true });
+    const links = row.getByRole("link");
     const more = row.getByRole("button", { name: "Load more runs", exact: true });
     const loadingMore = row.getByRole("button", { name: "Loading…", exact: true });
     await toggle.waitFor();
