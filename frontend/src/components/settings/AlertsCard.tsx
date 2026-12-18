@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Plus } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -495,10 +495,19 @@ export function OpsConfigCard() {
   const sampleRateId = useId();
   const [percentageDraft, setPercentageDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const { data, isLoading, isError, refetch } = useQuery({
+  const configQuery = useQuery({
     queryKey: queryKeys.opsConfig,
     queryFn: api.getOpsConfig,
   });
+  const { data } = configQuery;
+  const retryConfig = useMutation({
+    mutationFn: () => configQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const retryState = configQuery.isFetching
+    ? "retrying"
+    : configQuery.isError && retryConfig.error === configQuery.error
+      ? "failed"
+      : "idle";
   const percentage = percentageDraft ?? String(Number(((data?.online_eval_sample_rate ?? 0) * 100).toFixed(8)));
   const parsedPercentage = Number(percentage);
   const validPercentage = percentage.trim() !== "" && Number.isFinite(parsedPercentage) && parsedPercentage >= 0 && parsedPercentage <= 100;
@@ -524,10 +533,14 @@ export function OpsConfigCard() {
       title="Operational config"
       description="Tune online evaluation sampling and inspect environment settings."
     >
-      {isLoading ? (
+      {configQuery.isPending && !configQuery.isFetched ? (
         <LoadingState variant="list" label="Loading operational config…" />
-      ) : isError || !data ? (
-        <InlineQueryError message="Couldn't load operational config" onRetry={() => void refetch()} />
+      ) : configQuery.isError || !data ? (
+        <InlineQueryError
+          message="Couldn't load operational config"
+          onRetry={() => retryConfig.mutate()}
+          retryState={retryState}
+        />
       ) : (
         <div className="space-y-4">
           <form
