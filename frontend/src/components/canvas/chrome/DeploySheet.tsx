@@ -141,9 +141,8 @@ function DeployTabList({ tab }: { tab: DeployTab }) {
 
 function DeploySheetBody({ workflowId }: { workflowId: string }) {
   const publishedQuery = useQuery({
-    queryKey: [...queryKeys.deployDescriptor(workflowId), "published"],
+    queryKey: queryKeys.published(workflowId),
     queryFn: () => api.getPublished(workflowId),
-    staleTime: 0,
   });
 
   const publishedVersionId = publishedQuery.isSuccess
