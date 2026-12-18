@@ -2,6 +2,7 @@
 // npm install --no-save playwright-core
 // CHROME_BIN="$(command -v google-chrome)" node tests/sessions-run-link-names.mjs
 // Optional: FRONTEND_ORIGIN, API_ORIGIN, BASELINE_ORIGIN, and an existing SCREENSHOT_DIR.
+// FRONTEND_ORIGIN must have the fix; BASELINE_ORIGIN, if set, must show the old behavior.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -62,21 +63,21 @@ async function inspectLinks(browser, origin, build, viewport, checkTime, statusB
       });
     }
 
+    if (build === "main") {
+      assert.equal(await row.getByRole("link", { name: "Open", exact: true }).count(), fixtures.length,
+        'The baseline must expose all three run links with the accessible name "Open"');
+      console.log(`main ${width}x${height}: baseline confirmed — all three links are named "Open"`);
+      return;
+    }
+
     const qualified = await Promise.all((await links.all()).map(async (link, index) => {
       const href = await link.getAttribute("href");
       const name = `Open run ${index + 1} — ${statusByHref.get(href)}`;
       return link.and(row.getByRole("link", { name, exact: true })).count();
     }));
-    const checkNames = () => assert.deepEqual(qualified, [1, 1, 1],
+    assert.deepEqual(qualified, [1, 1, 1],
       "Each expanded run link must have a distinct accessible name starting with Open");
-    if (build === "main") {
-      assert.equal(await row.getByRole("link", { name: "Open", exact: true }).count(), fixtures.length);
-      assert.throws(checkNames, /Each expanded run link must have a distinct accessible name/);
-      console.log(`main ${width}x${height}: expected FAIL — all three links are named "Open"`);
-    } else {
-      checkNames();
-      console.log(`target ${width}x${height}: PASS — distinct accessible names, visible text still "Open"`);
-    }
+    console.log(`target ${width}x${height}: PASS — distinct accessible names, visible text still "Open"`);
   } finally {
     await page.close();
   }
