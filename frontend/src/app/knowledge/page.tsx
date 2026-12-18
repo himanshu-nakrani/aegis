@@ -548,6 +548,7 @@ export default function KnowledgePage() {
                 id="kb-new-name"
                 value={newName}
                 onChange={(event) => setNewName(event.target.value)}
+                readOnly={createMutation.isPending}
                 placeholder="e.g. Product docs"
               />
               <Button
@@ -607,6 +608,7 @@ export default function KnowledgePage() {
                     id="kb-new-name"
                     value={newName}
                     onChange={(event) => setNewName(event.target.value)}
+                    readOnly={createMutation.isPending}
                     placeholder="e.g. Product docs"
                   />
                   <Button
