@@ -201,7 +201,7 @@ export function CanvasSidebar({
           >
             {mountedTabs.has("data") && (
               <TabPanelFade active={activeTab === "data"}>
-                <data.Panel workflowId={workflowId} />
+                <data.Panel workflowId={workflowId} active={activeTab === "data"} />
               </TabPanelFade>
             )}
           </div>
