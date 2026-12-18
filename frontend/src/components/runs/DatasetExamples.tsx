@@ -7,10 +7,11 @@ import { queryKeys } from "@/lib/query-keys";
 import { InlineQueryError } from "@/components/ui/inline-error";
 
 /** The actual saved rows, including labels and run provenance, not a count-only toast. */
-export function DatasetExamples({ datasetId }: { datasetId: string }) {
+export function DatasetExamples({ datasetId, enabled = true }: { datasetId: string; enabled?: boolean }) {
   const query = useQuery({
     queryKey: queryKeys.dataset(datasetId),
     queryFn: () => api.getDataset(datasetId),
+    enabled,
   });
   if (query.isPending && !query.isFetched) return <p className="text-xs text-muted">Loading dataset examples…</p>;
   if (query.isError || !query.data) {
