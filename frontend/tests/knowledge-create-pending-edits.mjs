@@ -135,13 +135,19 @@ async function testCreate(browser, width, height, populated) {
       await page.unrouteAll({ behavior: "wait" });
       await page.close();
     } finally {
-      for (const id of ids) {
+      const deletions = await Promise.allSettled(ids.map(async (id) => {
         const deleted = await fetch(new URL(`${libraries.pathname}/${id}`, libraries), {
           method: "DELETE",
           signal: AbortSignal.timeout(15_000),
         });
         assert.equal(deleted.status, 204, `delete test library ${id}`);
-      }
+      }));
+      deletions.forEach((result, index) => {
+        if (result.status === "rejected") {
+          console.error(`FAIL ${label} cleanup library ${ids[index]}:`, result.reason);
+          process.exitCode = 1;
+        }
+      });
     }
   }
 }
