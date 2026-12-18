@@ -54,6 +54,16 @@ type LibrarySettingsDraft = {
   settings?: SettingsDraft;
 };
 
+type LibrarySearch = {
+  libraryId: string;
+  payload: {
+    query: string;
+    settings: KnowledgeSettings;
+    tags: string[];
+    method?: string;
+  };
+};
+
 function parseNumberSetting(value: string) {
   const trimmed = value.trim();
   return trimmed === "" ? NaN : Number(trimmed);
@@ -286,10 +296,7 @@ export default function KnowledgePage() {
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
-  const [queryResponse, setQueryResponse] = useState<{
-    libraryId: string;
-    result: KnowledgeQueryResult;
-  } | null>(null);
+  const [queryResponse, setQueryResponse] = useState<(LibrarySearch & { result: KnowledgeQueryResult }) | null>(null);
 
   const basesQuery = useQuery({
     queryKey: queryKeys.knowledgeBases,
@@ -299,7 +306,7 @@ export default function KnowledgePage() {
   // A failed read is not an empty list: only a successful empty response means "no libraries yet".
   const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
-  const queryResult = queryResponse?.libraryId === selectedId ? queryResponse.result : null;
+  const submittedSearch = queryResponse?.libraryId === selectedId ? queryResponse : null;
   if (draft.libraryId !== selectedId) {
     setDraft({ libraryId: selectedId });
   }
@@ -321,6 +328,22 @@ export default function KnowledgePage() {
     rrf_k: parseNumberSetting(rrfK),
     rerank_candidates: parseNumberSetting(rerankCandidates),
   };
+  const queryPayload: LibrarySearch["payload"] = {
+    query: queryText.trim(),
+    settings,
+    tags: Array.from(new Set(splitTags(queryTags))).sort(),
+    ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
+  };
+  const hasQueryEdits = submittedSearch !== null && (
+    submittedSearch.payload.query !== queryPayload.query ||
+    submittedSearch.payload.method !== queryPayload.method ||
+    submittedSearch.payload.tags.length !== queryPayload.tags.length ||
+    queryPayload.tags.some((tag, index) => tag !== submittedSearch.payload.tags[index]) ||
+    (Object.keys(settings) as (keyof KnowledgeSettings)[]).some(
+      (key) => settings[key] !== submittedSearch.payload.settings[key]
+    )
+  );
+  const queryResult = submittedSearch?.result;
   const chunkSizeValid = validInteger(settings.chunk_size, 200, 4000);
   const overlapValid = validInteger(
     settings.chunk_overlap, 0, chunkSizeValid ? settings.chunk_size - 1 : Infinity
@@ -365,7 +388,7 @@ export default function KnowledgePage() {
 
   useEffect(() => {
     setQueryResponse(null);
-  }, [selected?.id, selected?.updated_at]);
+  }, [selected?.id, selected?.active_revision_id]);
 
   const invalidate = (libraryId = selectedId) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
@@ -459,14 +482,8 @@ export default function KnowledgePage() {
   });
 
   const queryMutation = useMutation({
-    mutationFn: (libraryId: string) =>
-      api.queryKnowledgeBase(libraryId, {
-        query: queryText.trim(),
-        settings,
-        tags: splitTags(queryTags),
-        ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
-      }),
-    onSuccess: (result, libraryId) => setQueryResponse({ libraryId, result }),
+    mutationFn: ({ libraryId, payload }: LibrarySearch) => api.queryKnowledgeBase(libraryId, payload),
+    onSuccess: (result, search) => setQueryResponse({ ...search, result }),
     onError: (error) => toast.error(error.message),
   });
 
@@ -976,10 +993,10 @@ export default function KnowledgePage() {
                   type="button"
                   size="sm"
                   className="w-full sm:w-fit"
-                  disabled={!queryText.trim() || !numericSettingsValid || queryMutation.isPending}
+                  disabled={!queryPayload.query || !numericSettingsValid || queryMutation.isPending}
                   onClick={() => {
-                    if (!queryText.trim() || !numericSettingsValid || queryMutation.isPending) return;
-                    queryMutation.mutate(selected.id);
+                    if (!queryPayload.query || !numericSettingsValid || queryMutation.isPending) return;
+                    queryMutation.mutate({ libraryId: selected.id, payload: queryPayload });
                   }}
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
@@ -989,8 +1006,16 @@ export default function KnowledgePage() {
                     Correct the number fields in Library settings before searching.
                   </p>
                 )}
-                {queryResult && (
+                {submittedSearch && queryResult && (
                   <div className="space-y-3 border-t border-border pt-4">
+                    <div>
+                      <h3 className="whitespace-pre-wrap text-base font-semibold leading-6 tracking-tight text-foreground [overflow-wrap:anywhere]">
+                        Results for “{submittedSearch.payload.query}”
+                      </h3>
+                      <p className="text-xs leading-5 text-muted" aria-live="polite">
+                        {hasQueryEdits && "Search again to apply edits"}
+                      </p>
+                    </div>
                     <details className="group rounded-md border border-border bg-surface-input p-3">
                       <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
                         <span>Retrieval details</span>
