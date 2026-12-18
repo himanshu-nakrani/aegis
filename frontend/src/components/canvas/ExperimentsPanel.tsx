@@ -126,7 +126,6 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
     data: datasets = [],
     isError: datasetsError,
     isSuccess: datasetsLoaded,
-    isFetching: datasetsFetching,
     refetch: refetchDatasets,
   } = useQuery({
     queryKey: queryKeys.datasets(workflowId),
@@ -190,7 +189,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
 
   const activeDataset = selectedDataset || datasets[0]?.id || "";
   const activeDatasetRow = datasets.find((dataset) => dataset.id === activeDataset);
-  const datasetIsEmpty = datasetsLoaded && !datasetsFetching && activeDatasetRow?.item_count === 0;
+  const datasetIsEmpty = datasetsLoaded && activeDatasetRow?.item_count === 0;
   const canLaunch = pending === null && !datasetIsEmpty;
 
   const refresh = () => {

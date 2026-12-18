@@ -15,6 +15,7 @@ const shots = process.env.SHOTS_DIR;
 const fixtureSuffix = process.env.FIXTURE_SUFFIX ?? randomUUID().slice(0, 8);
 const viewports = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 const example = "Where is my order?";
+const emptyGuidance = "Add an example to this dataset to run an experiment.";
 const quietPeriodMs = 1_000;
 
 async function request(path, method, payload) {
@@ -31,88 +32,194 @@ async function request(path, method, payload) {
 
 function observeReads(page, paths) {
   const reads = new Map();
+  let rejectMeasurement;
   page.on("request", (req) => {
     const endpoint = paths[new URL(req.url()).pathname];
     if (req.method() === "GET" && endpoint) reads.set(req, { endpoint, status: null });
   });
   page.on("requestfinished", async (req) => {
     const read = reads.get(req);
-    if (read) read.status = (await req.response()).status();
+    if (!read) return;
+    const response = await req.response();
+    if (response) read.status = response.status();
+    else rejectMeasurement?.(new Error(`GET ${req.url()} finished without a response`));
+  });
+  page.on("requestfailed", (req) => {
+    if (reads.has(req)) {
+      rejectMeasurement?.(new Error(`GET ${req.url()} failed: ${req.failure()?.errorText ?? "unknown network error"}`));
+    }
   });
 
   return async (action) => {
     reads.clear();
-    await action();
-    const deadline = Date.now() + 10_000;
-    do {
-      const size = reads.size;
-      const pending = [...reads.values()].some(({ status }) => status === null);
-      await delay(quietPeriodMs);
-      if (!pending && reads.size === size) {
-        const counts = Object.fromEntries(Object.values(paths).map((endpoint) => [endpoint, 0]));
-        for (const { endpoint, status } of reads.values()) {
-          assert.equal(status, 200, endpoint);
-          counts[endpoint]++;
+    const failure = new Promise((_, reject) => { rejectMeasurement = reject; });
+    try {
+      await Promise.race([action(), failure]);
+      const deadline = Date.now() + 10_000;
+      do {
+        const size = reads.size;
+        const pending = [...reads.values()].some(({ status }) => status === null);
+        await Promise.race([delay(quietPeriodMs), failure]);
+        if (!pending && reads.size === size) {
+          const counts = Object.fromEntries(Object.values(paths).map((endpoint) => [endpoint, 0]));
+          for (const { endpoint, status } of reads.values()) {
+            assert.equal(status, 200, endpoint);
+            counts[endpoint]++;
+          }
+          return counts;
         }
-        return counts;
-      }
-    } while (Date.now() < deadline);
-    assert.fail("Quality GETs did not settle");
+      } while (Date.now() < deadline);
+      assert.fail("Quality GETs did not settle");
+    } finally {
+      rejectMeasurement = undefined;
+    }
   };
 }
 
-async function checkReconnect(browser, viewport, workflow, paths, visitQuality) {
-  const page = await browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: viewport.width === 390 });
+function editorPage(browser, viewport) {
+  return browser.newPage({ viewport, reducedMotion: "reduce", hasTouch: viewport.width === 390 });
+}
+
+async function openEditor(page, workflow) {
   page.setDefaultTimeout(15_000);
+  await page.clock.install();
+  await page.goto(`${frontend}/workflows/${workflow.id}`);
+  const show = page.getByRole("button", { name: "Show workflow tools", exact: true });
+  const quality = page.getByRole("tab", { name: "Quality", exact: true });
+  const nodes = page.getByRole("tab", { name: "Nodes", exact: true });
+  await show.or(nodes).filter({ visible: true }).first().waitFor();
+  if (await show.isVisible()) await show.click();
+  const selectedNodes = nodes.and(page.getByRole("tab", { selected: true }));
+  await selectedNodes.waitFor();
+  return { quality, nodes, selectedNodes, panel: page.getByRole("tabpanel", { name: "Quality" }) };
+}
+
+async function screenshot(page, viewport, state) {
+  if (!shots) return;
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({
+    path: join(shots, `${state}-${viewport.width}.png`),
+    animations: "disabled",
+  });
+}
+
+async function checkReconnect(browser, viewport, workflow, paths, visitQuality) {
+  const page = await editorPage(browser, viewport);
   try {
     const measure = observeReads(page, paths);
-    await page.clock.install();
-    await page.goto(`${frontend}/workflows/${workflow.id}`);
-    const show = page.getByRole("button", { name: "Show workflow tools", exact: true });
-    const quality = page.getByRole("tab", { name: "Quality", exact: true });
-    const nodes = page.getByRole("tab", { name: "Nodes", exact: true, selected: true });
-    const panel = page.getByRole("tabpanel", { name: "Quality" });
+    const { quality, nodes, selectedNodes, panel } = await openEditor(page, workflow);
     const input = panel.getByRole("textbox", { name: "Add test input", exact: true });
     const savedExample = panel.getByText(example, { exact: true });
 
-    await show.or(nodes).filter({ visible: true }).first().waitFor();
-    if (await show.isVisible()) await show.click();
-    await nodes.waitFor();
-
-    async function screenshot(state) {
-      if (!shots) return;
-      await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({ path: join(shots, `${state}-${viewport.width}.png`), animations: "disabled" });
-    }
-
     let initial;
+    let loadingFlash;
     if (visitQuality) {
       initial = await measure(async () => {
         await quality.click();
         await input.waitFor();
         await savedExample.waitFor();
       });
-      await page.getByRole("tab", { name: "Nodes", exact: true }).click();
+      loadingFlash = await panel.evaluateHandle((root) => {
+        const loading = "Loading dataset examples…";
+        let seen = root.textContent.includes(loading);
+        const observer = new MutationObserver((records) => {
+          seen ||= records.some((record) =>
+            record.type === "characterData"
+              ? record.target.textContent === loading || record.oldValue === loading
+              : Array.from(record.addedNodes).some((node) => node.textContent?.includes(loading)),
+          );
+        });
+        observer.observe(root, { childList: true, subtree: true, characterData: true, characterDataOldValue: true });
+        return () => {
+          observer.disconnect();
+          return seen;
+        };
+      });
+      await nodes.click();
       await panel.waitFor({ state: "hidden" });
     }
-    await nodes.waitFor();
+    await selectedNodes.waitFor();
     await page.clock.fastForward(31_000);
     const offline = await measure(() => page.evaluate(() => window.dispatchEvent(new Event("offline"))));
     const online = await measure(() => page.evaluate(() => window.dispatchEvent(new Event("online"))));
-    await nodes.waitFor();
+    await selectedNodes.waitFor();
     await panel.waitFor({ state: "hidden" });
     if (!visitQuality) return { offline, online };
 
-    await screenshot("nodes");
+    await screenshot(page, viewport, "nodes");
     const reentry = await measure(async () => {
       await quality.click();
       await input.waitFor();
       await savedExample.waitFor();
     });
+    assert.equal(await loadingFlash.evaluate((stop) => stop()), false, "Dataset examples showed a loading flash on re-entry");
+    console.log("Populated Quality re-entry: no dataset examples loading flash");
     if (shots) await input.evaluate((el) => el.scrollIntoView({ block: "center" }));
-    await screenshot("quality");
+    await screenshot(page, viewport, "quality");
     return { initial, offline, online, reentry };
   } finally {
+    await page.close();
+  }
+}
+
+async function checkEmptyReentry(browser, viewport, workflow) {
+  const page = await editorPage(browser, viewport);
+  let release;
+  let markHeld;
+  let holdRefresh = false;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const responseHeld = new Promise((resolve) => { markHeld = resolve; });
+  const isDatasetList = (req) => req.method() === "GET" && new URL(req.url()).pathname === "/api/datasets";
+  try {
+    await page.route((url) => url.pathname === "/api/datasets", async (route) => {
+      if (!holdRefresh || !isDatasetList(route.request())) return route.continue();
+      const response = await route.fetch().catch((error) => {
+        markHeld({ error });
+        return null;
+      });
+      if (!response) return route.abort();
+      markHeld({ status: response.status() });
+      await hold;
+      await route.fulfill({ response });
+    });
+    const { quality, nodes, panel } = await openEditor(page, workflow);
+    const guidance = panel.getByRole("status").filter({ hasText: emptyGuidance });
+    const batch = panel.getByRole("button", { name: "Batch", exact: true });
+    const regression = panel.getByRole("button", { name: "Regression", exact: true });
+    const assertEmpty = async (phase) => {
+      const state = {
+        guidance: await guidance.isVisible(),
+        batchDisabled: await batch.isDisabled(),
+        regressionDisabled: await regression.isDisabled(),
+      };
+      console.log(`Empty Quality ${phase}: guidance=${state.guidance}, Batch disabled=${state.batchDisabled}, Regression disabled=${state.regressionDisabled}`);
+      assert.deepEqual(state, { guidance: true, batchDisabled: true, regressionDisabled: true }, phase);
+    };
+
+    await quality.click();
+    await guidance.waitFor();
+    await assertEmpty("before hiding");
+    await nodes.click();
+    await panel.waitFor({ state: "hidden" });
+    await page.clock.fastForward(31_000);
+    holdRefresh = true;
+    const refresh = page.waitForRequest(isDatasetList);
+    await quality.click();
+    await refresh;
+    const held = await responseHeld;
+    if (held.error) throw new Error("Dataset list refresh failed", { cause: held.error });
+    assert.equal(held.status, 200, "Dataset list refresh must return HTTP 200");
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    if (shots) await batch.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await screenshot(page, viewport, "empty-held");
+    await assertEmpty("while list response held");
+
+    const delivered = page.waitForResponse((response) => isDatasetList(response.request()));
+    release();
+    assert.equal(await (await delivered).finished(), null);
+    await assertEmpty("after list response delivered");
+  } finally {
+    release();
     await page.close();
   }
 }
@@ -134,7 +241,7 @@ async function runAtViewport(browser, viewport) {
       },
     });
     dataset = await request("/api/datasets", "POST", { workflow_id: workflow.id, name: "Order support" });
-    await request(`/api/datasets/${dataset.id}/items`, "POST", {
+    const item = await request(`/api/datasets/${dataset.id}/items`, "POST", {
       input_text: example,
       expected_output: "Ask for the order number.",
     });
@@ -158,6 +265,8 @@ async function runAtViewport(browser, viewport) {
     for (const endpoint of Object.values(paths)) {
       assert(visited.reentry[endpoint] > 0, `Quality did not refresh on re-entry: ${endpoint}`);
     }
+    await request(`/api/datasets/${dataset.id}/items/${item.id}`, "DELETE");
+    await checkEmptyReentry(browser, viewport, workflow);
   } finally {
     try {
       if (dataset) await request(`/api/datasets/${dataset.id}`, "DELETE");
