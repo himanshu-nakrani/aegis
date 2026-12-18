@@ -126,6 +126,7 @@ function LabelForm({
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <Select
           value={draft.datasetId}
+          disabled={submitting}
           onValueChange={(value) => setDraft((d) => ({ ...d, datasetId: value }))}
         >
           <SelectTrigger
@@ -150,6 +151,7 @@ function LabelForm({
         </Select>
         <Select
           value={draft.rating || "none"}
+          disabled={submitting}
           onValueChange={(value) =>
             setDraft((d) => ({ ...d, rating: value === "none" ? "" : value }))
           }
@@ -168,6 +170,7 @@ function LabelForm({
         </Select>
         <Input
           value={draft.category}
+          readOnly={submitting}
           onChange={(event) =>
             setDraft((d) => ({ ...d, category: event.target.value }))
           }
@@ -178,6 +181,7 @@ function LabelForm({
       </div>
       <Textarea
         value={draft.expectedOutput}
+        readOnly={submitting}
         onChange={(event) =>
           setDraft((d) => ({ ...d, expectedOutput: event.target.value }))
         }
@@ -187,6 +191,7 @@ function LabelForm({
       />
       <Textarea
         value={draft.notes}
+        readOnly={submitting}
         onChange={(event) => setDraft((d) => ({ ...d, notes: event.target.value }))}
         placeholder="Notes (optional)"
         aria-label="Review notes"
