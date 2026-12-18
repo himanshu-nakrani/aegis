@@ -52,11 +52,13 @@ function AddTestInputForm({
   const [newItemInput, setNewItemInput] = useState("");
 
   const addItem = async () => {
-    if (!newItemInput.trim() || pending) return;
+    const submittedInput = newItemInput;
+    const trimmed = submittedInput.trim();
+    if (!trimmed || pending) return;
     setPending("item");
     try {
-      await api.addDatasetItem(datasetId, { input_text: newItemInput.trim() });
-      setNewItemInput("");
+      await api.addDatasetItem(datasetId, { input_text: trimmed });
+      setNewItemInput((current) => (current === submittedInput ? "" : current));
       onAdded();
       toast.success("Item added");
     } catch (error) {
