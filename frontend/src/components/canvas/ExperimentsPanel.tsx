@@ -128,11 +128,11 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
     data: datasets = [],
     isError: datasetsError,
     isSuccess: datasetsLoaded,
-    isFetching: datasetsFetching,
     refetch: refetchDatasets,
   } = useQuery({
     queryKey: queryKeys.datasets(workflowId),
     queryFn: () => api.listDatasets(workflowId),
+    enabled: active,
   });
   const {
     data: experiments = [],
@@ -156,10 +156,12 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
   } = useQuery({
     queryKey: queryKeys.workflowVersions(workflowId),
     queryFn: () => api.listVersions(workflowId),
+    enabled: active,
   });
   const modelCatalogQuery = useQuery({
     queryKey: queryKeys.modelCatalog,
     queryFn: () => api.listModels(),
+    enabled: active,
   });
   const modelCatalogLoading = modelCatalogQuery.isPending ||
     (modelCatalogQuery.isError && modelCatalogQuery.isFetching);
@@ -189,7 +191,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
 
   const activeDataset = selectedDataset || datasets[0]?.id || "";
   const activeDatasetRow = datasets.find((dataset) => dataset.id === activeDataset);
-  const datasetIsEmpty = datasetsLoaded && !datasetsFetching && activeDatasetRow?.item_count === 0;
+  const datasetIsEmpty = datasetsLoaded && activeDatasetRow?.item_count === 0;
   const canLaunch = pending === null && !datasetIsEmpty;
 
   const refresh = () => {
@@ -574,7 +576,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId, active }: Exper
               <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{importError.message}</p>
             )}
             <p className="text-2xs text-subtle">Copied completed runs use their output as expected. Failures and negative feedback are unlabelled; observed output is kept in metadata.</p>
-            <DatasetExamples datasetId={activeDataset} />
+            <DatasetExamples datasetId={activeDataset} enabled={active} />
           </div>
         )}
         </div>
