@@ -344,10 +344,11 @@ export function AnnotationQueue() {
     queryFn: ({ pageParam }) =>
       api.listAnnotationQueue({ ...filters, offset: pageParam }),
     initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) =>
-      lastPage.items.length < PAGE_SIZE
-        ? undefined
-        : allPages.reduce((sum, page) => sum + page.items.length, 0),
+    getNextPageParam: (lastPage, allPages) => {
+      if (lastPage.items.length === 0) return undefined;
+      const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0);
+      return loaded < lastPage.total ? loaded : undefined;
+    },
   });
   const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
