@@ -141,9 +141,8 @@ function DeployTabList({ tab }: { tab: DeployTab }) {
 
 function DeploySheetBody({ workflowId }: { workflowId: string }) {
   const publishedQuery = useQuery({
-    queryKey: [...queryKeys.deployDescriptor(workflowId), "published"],
+    queryKey: queryKeys.published(workflowId),
     queryFn: () => api.getPublished(workflowId),
-    staleTime: 0,
   });
 
   const publishedVersionId = publishedQuery.isSuccess
@@ -192,6 +191,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
   // descriptor loads for a published workflow.
   const loading =
     publishedQuery.isLoading ||
+    (publishedQuery.isSuccess && !publishedVersionId && publishedQuery.isFetching) ||
     (!!publishedVersionId && descriptorQuery.isLoading);
 
   if (loading) {
