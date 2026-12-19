@@ -204,6 +204,8 @@ export function TraceSearch() {
   const pageEnd = Math.min(offset + PAGE_SIZE, total);
   const canPrev = offset > 0;
   const canNext = offset + PAGE_SIZE < total;
+  const prevDisabled = !canPrev || isFetching;
+  const nextDisabled = !canNext || isFetching;
   const invalidFields = NUMBER_FILTERS.filter(({ name }) => errors[name]);
   const errorId = (name: NumberFilterName) => `${errorIdPrefix}-${name}-error`;
 
@@ -416,8 +418,10 @@ export function TraceSearch() {
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canPrev || isFetching}
-                onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                tabIndex={canPrev ? undefined : -1}
+                aria-disabled={prevDisabled || undefined}
+                className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+                onClick={() => { if (!prevDisabled) setOffset((o) => Math.max(0, o - PAGE_SIZE)); }}
                 aria-label="Previous page"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
@@ -425,8 +429,10 @@ export function TraceSearch() {
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canNext || isFetching}
-                onClick={() => setOffset((o) => o + PAGE_SIZE)}
+                tabIndex={canNext ? undefined : -1}
+                aria-disabled={nextDisabled || undefined}
+                className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+                onClick={() => { if (!nextDisabled) setOffset((o) => o + PAGE_SIZE); }}
                 aria-label="Next page"
               >
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden />

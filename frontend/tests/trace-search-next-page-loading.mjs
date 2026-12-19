@@ -99,7 +99,7 @@ async function checkViewport(browser, origin, prefix, viewport, runs) {
       page.waitForRequest((request) => isPageTwo(new URL(request.url()))),
       next.click(),
     ]);
-    await footer.locator('button[aria-label="Previous page"]:disabled').waitFor();
+    await footer.locator('button[aria-label="Previous page"]:is(:disabled, [aria-disabled="true"])').waitFor();
     assert(await next.isDisabled());
     assert.deepEqual(await visibleRuns(), firstPage);
     const pending = await label.textContent();
