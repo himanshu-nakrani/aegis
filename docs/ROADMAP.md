@@ -196,3 +196,19 @@ evals + replay + red-team with a published benchmark. Each release: blog + demo 
 
 **Stop:** more canvas nodes, model providers, SaaS integrations, general
 observability UI, prompt-playground clones, swarm demos, SSO/multi-tenancy/billing.
+
+### From GenAI project specs (2026-12-29)
+
+**Spec 06 — AI software engineering agent → Aegis verification design (not a coding agent):**
+- Pinned-task semantics: record base revision, allowed scope, budget; a changed base
+  invalidates publication approval (exact-action approval applied to diffs/artifacts).
+- Reproduce-first: no patch/action without a failing reproduction or evidence record;
+  "cannot reproduce" is a first-class outcome with evidence attached.
+- Independent grader: clean runner applies the change to the pinned base and runs the
+  trusted suite; the agent cannot edit the grading harness, weaken tests, or skip checks.
+- Bounded attempts: max attempts / files / lines / time; abort repeated identical patches;
+  separate model failure, test failure, flaky test, runner failure, cancellation.
+- Review-before-export: diff + costs + failing tests + limitations shown; export is
+  revision-bound approval, never auto-merge/deploy.
+- Live test case: OpenRoleKB nightly eval (runner crashes, empty report) as the
+  reproduction/grader fixture.
