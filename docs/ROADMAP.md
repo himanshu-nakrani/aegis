@@ -133,3 +133,28 @@ monetization / pricing UI.
    first). MCP unblocked the P2 prompt-playground and reduces the pressure on P1.4 connector breadth.
 2. Remaining **P1.1 RAG depth** (source connectors, multimodal).
 3. P1.4 / P2 as opportunistic follow-ons.
+
+---
+
+## Future scope — approval semantics (noted 2026-12-29)
+
+Ideas worth adopting, seen in Charter (open-source, self-hosted Dify alternative,
+Show HN 2026-12-28). Aegis already has database-backed approval gates; these sharpen
+the semantics rather than adding a new surface:
+
+- **Shadow mode for new workflows/versions** — a newly published version proposes
+  actions without executing side effects, so operators can inspect proposed tool
+  calls, costs and traces before granting it write access. Release is an explicit
+  promotion step, mirroring the existing Drafts → In review → Live lifecycle.
+- **Exact-action approvals** — an approval binds to the exact action (tool, arguments,
+  target) that was shown; if anything changes, approval is void and must be re-granted.
+  Closes the gap where a human approves a plan and the agent executes a modified version.
+- **Hard run budgets** — per-workflow caps on steps, tool calls, tokens, wall-clock
+  time and runs/day. On hitting a cap, finish the current job then stop; a manual
+  kill switch halts immediately. Complements existing cost breakdown with enforcement.
+- **Explicit scope declaration** — `duties` / `not_duties` style fields on a workflow
+  version, checked by guardrails before execution, so intended scope is reviewable
+  alongside the graph rather than implicit in prompts.
+- **Agents-as-code export** — a versioned, git-friendly package format (YAML manifest:
+  duties, model class, budgets, graph) so a workflow can be reviewed, diffed and
+  tested like code, complementing the visual canvas rather than replacing it.
