@@ -158,3 +158,41 @@ the semantics rather than adding a new surface:
 - **Agents-as-code export** — a versioned, git-friendly package format (YAML manifest:
   duties, model class, budgets, graph) so a workflow can be reviewed, diffed and
   tested like code, complementing the visual canvas rather than replacing it.
+
+---
+
+## Future scope — 2027 bets (research 2026-12-29)
+
+Ranked by interview signal × solo-buildable × differentiation. Landscape note:
+Flowise is dead (archived Aug 2026); n8n/Dify/Langflow consolidated the canvas
+market — do not compete on nodes/integrations. Win on the safety/eval plane.
+
+1. **MCP security gateway** — SHA-256 tool-schema/description pinning + rug-pull
+   diff alerts, unpinned-server warnings, per-tool allowlists + argument
+   validation, secret/PII egress scan, session taint (untrusted tool output
+   cannot trigger exfiltration tools), audit log. MCP tool-poisoning is
+   unowned by incumbents; demoable attack → block.
+2. **Trajectory evals** — tool-selection/argument correctness, plan adherence,
+   step grounding, loop/retry detection; judge calibration vs human labels;
+   failure localisation (which step/field failed). Extends existing evals + CI gate.
+3. **Exact-action approvals + shadow mode, rigorously** — see approval-semantics
+   section above; approval bound to hash(tool, args, context, policy version),
+   shadow runs simulate side-effects and diff vs live.
+4. **Replay / fork / time-travel** — fork a run at step N with edited prompt or
+   tool result, compare cost/quality; deterministic replay of recorded outputs
+   for regression.
+5. **Agents-as-code export/import + duties as enforceable policy** — git package
+   (graph, duties/not_duties compiled to tool allowlists/data-scope/approval
+   triggers, eval suite, budgets), PR diff view, CI eval gate on package change.
+6. **Red-team suite** — injection / tool-poisoning / PII-exfil scenarios as a CI
+   eval pack with an ASR dashboard; publish the numbers.
+7. **Durable semantics** — idempotency keys per tool call, compensation/undo,
+   exactly-once effect (not execution), kill-worker-mid-run chaos test.
+8. **OTel GenAI export/import + A2A surface** — interop over rebuilding
+   observability; publish as Agent Card with the same approval/budget policy.
+
+Sequencing: Q1 2027 safety plane (1+3+budgets) with attack demos; Q2 trajectory
+evals + replay + red-team with a published benchmark. Each release: blog + demo + numbers.
+
+**Stop:** more canvas nodes, model providers, SaaS integrations, general
+observability UI, prompt-playground clones, swarm demos, SSO/multi-tenancy/billing.
