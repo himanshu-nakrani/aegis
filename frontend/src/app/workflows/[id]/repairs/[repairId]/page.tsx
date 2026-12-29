@@ -97,7 +97,7 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const [mode, setMode] = useState<RepairValidationOptions["mode"]>("paired");
   const [useHistory, setUseHistory] = useState(false);
   const [datasetId, setDatasetId] = useState("");
-  const [records, setRecords] = useState<{ key: string; records: FixtureRecord[] } | null>(null);
+  const [recordings, setRecordings] = useState<Record<string, FixtureRecord[] | null>>({});
   const [approved, setApproved] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
   const detail = useQuery({
@@ -196,7 +196,8 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const historyHash = useHistory ? validationContext.data?.history_hash ?? undefined : undefined;
   const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected, evaluator, mode, historyHash]);
   const requirements = repair.validation_requirements;
-  const needsRecords = Boolean(requirements?.recorded_steps.length);
+  const canRecord = Boolean(requirements?.recorded_steps.length && !requirements.blocked_steps.length);
+  const records = recordings[approvalKey] ?? null;
   const diagnosisPending = active(repair.diagnosis_job?.status ?? "");
   const busy = action.isPending || diagnosisPending || repair.base_stale || repair.state === "adopted";
   const selectedField = (field: RepairField) => {
@@ -386,7 +387,7 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
               <p className="text-muted">Both arms receive the same inputs. Reference answers are not sent to Assist or the workflow.</p>
             </details>}
             {requirements && <BlockedSteps steps={requirements.blocked_steps} release={false} />}
-            {requirements && needsRecords && !requirements.blocked_steps.length && (
+            {requirements && canRecord && (
               <RecordedResponses
                 key={approvalKey}
                 repairId={repairId} steps={requirements.recorded_steps} maxTokens={requirements.max_total_tokens}
@@ -395,14 +396,14 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
                   purpose: "repair_validation", dataset_id: datasetId, dataset_revision: dataset.data.revision, evaluator,
                   expected_output: evaluator === "exact" ? expected : undefined, history_hash: historyHash,
                 } : null}
-                onChange={(next) => setRecords(next && { key: approvalKey, records: next })}
+                onChange={(next) => setRecordings((all) => ({ ...all, [approvalKey]: next }))}
               />
             )}
             <label className="flex items-center gap-2"><input type="checkbox" checked={approved === approvalKey}
               onChange={(event) => setApproved(event.target.checked ? approvalKey : null)} /> I approve these cases and comparison settings for validation.</label>
-            <Button size="sm" disabled={busy || approved !== approvalKey || (useHistory && !historyHash) || !source.data || !dataset.data?.items.length || Boolean(latest && active(latest.status))}
+            <Button size="sm" disabled={busy || approved !== approvalKey || (canRecord && !records) || (useHistory && !historyHash) || !source.data || !dataset.data?.items.length || Boolean(latest && active(latest.status))}
               onClick={() => dataset.data && action.mutate(async () => {
-                const fixtures = records?.key === approvalKey ? await api.createFixtureSet(id, records.records) : null;
+                const fixtures = canRecord && records ? await api.createFixtureSet(id, records) : null;
                 return api.validateRepair(repairId, {
                   evaluator, mode, dataset_id: datasetId, dataset_revision: dataset.data!.revision,
                   expected_output: evaluator === "exact" ? expected : undefined, history_hash: historyHash,
@@ -411,11 +412,12 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
               })}>Run validation</Button>
             {latest && active(latest.status) && <Button className="ml-2" size="sm" variant="outline" disabled={action.isPending}
               onClick={() => action.mutate(() => api.cancelRepairValidation(repairId, latest.id))}>Cancel validation</Button>}
+            {canRecord && !records && <p className="text-xs text-muted">Answer every recorded request to run validation. You can also adopt the candidate without validating it below.</p>}
           </div>
         </SectionCard>
       )}
 
-      {latest && <SectionCard title="4 · Measured results" description="The observed run is historical context, not a baseline measurement.">
+      {(latest || canRecord) && <SectionCard title="4 · Measured results" description="The observed run is historical context, not a baseline measurement.">
         <div className="space-y-3" aria-live="polite">
           {repair.validations.map((validation) => <Result key={validation.id} validation={validation} />)}
           <details className="rounded border border-border p-3 text-sm">
@@ -423,10 +425,10 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
             <p className="break-words text-xs text-muted">{source.data?.status}: {source.data?.final_output ?? "No recorded output"}</p>
             {repair.source_run_id && <Link className="text-xs underline" href={`/runs/${repair.source_run_id}`}>Open run trace</Link>}
           </details>
-          {repair.state !== "adopted" && !active(latest?.status) && (
+          {repair.state !== "adopted" && !active(latest?.status ?? "") && (
             <>
               <p className="text-xs text-muted">Published version and schedules stay unchanged.</p>
-              {latest.status === "passed" ? <Button size="sm" disabled={busy}
+              {latest?.status === "passed" ? <Button size="sm" disabled={busy}
                 onClick={() => action.mutate(() => api.adoptRepair(repairId, repair.base_draft_revision, "validated"))}>Adopt as draft</Button>
                 : <div className="space-y-2">
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} /> No successful repair has been established.</label>

@@ -61,7 +61,7 @@ class EmailFixture(FixtureCall):
     subject: str = Field(max_length=1000)
     body: str = Field(max_length=MAX_EMAIL_BODY)
     delivery: Literal["queued", "sent"]
-    recipient_alias: str | None = Field(default=None, max_length=100, pattern=r"^[\w .@-]+$")
+    recipient_alias: str | None = Field(default=None, max_length=100, pattern=r"^[\w .@+-]+$")
 
     def arguments(self) -> dict:
         return {"subject": self.subject, "body": self.body}
@@ -162,7 +162,8 @@ def get_set(db: Session, *, fixture_set_id: UUID, workflow_id: UUID, user_id: UU
     ).populate_existing().first()
     if row is None:
         raise HTTPException(404, "Fixture set not found")
-    if not row.records_json:
+    # A set can be empty from the start, when no case reaches a recorded step. Erasure keeps the original hash.
+    if not row.records_json and row.content_hash != graph_hash({"records": []}):
         raise HTTPException(409, {"code": "fixture_content_erased"})
     return row
 
@@ -225,7 +226,7 @@ class FixtureCapture:
 
     def __init__(self, records: list[FixtureRecord], ordinal: int, text: str, arm: str):
         self._answers = {
-            (record.ordinal, record.node_id, record.tool): record.result()
+            (record.ordinal, record.node_id, record.tool, graph_hash(record.arguments())): record.result()
             for record in records if record.case_ordinal == ordinal and record.arm in (None, arm)
         }
         self._identity = {"case_ordinal": ordinal, "input_hash": graph_hash({"input": text}), "arm": arm}
@@ -239,7 +240,10 @@ class FixtureCapture:
             **self._identity, "ordinal": ordinal, "node_id": node_id, "tool": tool,
             "schema_version": schema_version, "request": arguments,
         })
-        answer = self._answers.get((ordinal, node_id, tool), PLACEHOLDER_RESULTS[schema_version])
+        # An answer belongs to one exact request. If the request changed, the person must answer again.
+        answer = self._answers.get(
+            (ordinal, node_id, tool, graph_hash(arguments)), PLACEHOLDER_RESULTS[schema_version],
+        )
         return _step_output(tool, schema_version, answer)
 
     def require_complete(self) -> None:

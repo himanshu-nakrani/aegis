@@ -198,6 +198,43 @@ async function run(browser, viewport) {
     await section.getByText("v3 is published.", { exact: false }).waitFor();
     assert.equal(await published(chat), chatDraft.id);
 
+    // An email answer needs the recipient the live step would report.
+    const email = (label) => ({ id: "mail", data: { nodeType: "integration", integrationType: "email", integrationBody: "{{input.text}}", label } });
+    const mail = await repairedWorkflow(
+      track, "Receipts", graph(email("Send")), graph(email("Send receipt")),
+      [["one", "Email sent to ops+aegis@example.com"], ["two", "Email sent to ops+aegis@example.com"]],
+    );
+    await openRepair(mail);
+    await section.getByLabel("Regression dataset").selectOption(mail.datasetId);
+    await button("Find requests to answer").click();
+    await section.getByLabel("Delivery result for Send receipt, case 1", { exact: true }).selectOption("sent");
+    await section.getByText("0 of 2 answered", { exact: true }).waitFor();
+    await section.getByLabel("Recipient for Send receipt, case 1", { exact: true }).fill("ops+aegis@example.com");
+    await section.getByRole("button", { name: "Use this response for every Send receipt request" }).first().click();
+    await button("Run release check").click();
+    await section.getByText("Release check of v2 passed", { exact: true }).waitFor();
+
+    // When no case reaches the recorded step, there is nothing to answer.
+    const branch = (label) => {
+      const base = graph({ id: "if", data: { nodeType: "if", label, ifCondition: { left: "{{input.text}}", operator: "contains", right: "urgent" } } }, slack("Notify", "{{input.text}}"));
+      base.nodes.push({ id: "skip", position: { x: 300, y: 320 }, data: { nodeType: "transform", label: "Skip", template: "skipped" } });
+      base.edges = [
+        { id: "a", source: "trigger", target: "if" }, { id: "b", source: "if", target: "notify", data: { route: "true" } },
+        { id: "c", source: "if", target: "skip", data: { route: "false" } }, { id: "d", source: "notify", target: "end" },
+        { id: "e", source: "skip", target: "end" },
+      ];
+      return base;
+    };
+    const quiet = await repairedWorkflow(
+      track, "Triage", branch("Is it urgent"), branch("Is it urgent?"), [["calm", "skipped"], ["quiet", "skipped"]],
+    );
+    await openRepair(quiet);
+    await section.getByLabel("Regression dataset").selectOption(quiet.datasetId);
+    await button("Find requests to answer").click();
+    await section.getByText("No case reaches these steps", { exact: false }).waitFor();
+    await button("Run release check").click();
+    await section.getByText("Release check of v2 passed", { exact: true }).waitFor();
+
     // The same recorder works for validating a repair before it is adopted.
     const pending = await repairedWorkflow(
       track, "Pages", graph(slack("Page on-call", "{{input.text}}")), graph(slack("Page the on-call", "{{input.text}}")),
@@ -207,12 +244,13 @@ async function run(browser, viewport) {
     await page.goto(`${frontend}/workflows/${pending.id}/repairs/${pending.repairId}`);
     await page.getByLabel("Human expected output", { exact: false }).fill("Slack 200");
     await page.getByLabel("Regression dataset").selectOption(pending.datasetId);
+    await page.getByLabel("I approve these cases", { exact: false }).check();
+    assert(await page.getByRole("button", { name: "Run validation", exact: true }).isDisabled(), "validation waits for the answers");
     await page.getByRole("button", { name: "Find requests to answer" }).click();
     await page.getByText("0 of 3 answered", { exact: true }).waitFor();
     await page.getByLabel(/^Response status for Page .*on-call, case 1$/).fill("200");
     await page.getByRole("button", { name: /^Use this response for every Page/ }).first().click();
     await page.getByText("3 of 3 answered", { exact: true }).waitFor();
-    await page.getByLabel("I approve these cases", { exact: false }).check();
     await page.getByRole("button", { name: "Run validation", exact: true }).click();
     await page.getByText("Original issue not reproduced in current base", { exact: true }).waitFor();
     await shot("validation-recorded", page.getByText("Recorded responses", { exact: true }));

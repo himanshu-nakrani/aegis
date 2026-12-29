@@ -269,8 +269,34 @@ def test_capture_uses_answers_to_reach_later_requests_and_stores_nothing():
     refreshed = client.post(f"{root}/fixture-requests", json={**body, "records": answers}).json()["calls"]
     assert "from user" not in calls[1]["request"]["review"]
     assert "from user" in refreshed[1]["request"]["review"]
+    # An answer must not carry over to a request it was not given for.
+    stale = [*answers, _answer(calls[1], approved=False)]
+    unfinished = client.post(f"{root}/fixture-requests", json={**body, "records": stale}).json()["unfinished"]
+    assert unfinished == []
     with SessionLocal() as db:
         assert before == (db.query(models.EvaluationFixtureSet).count(), db.query(models.EvaluationSnapshot).count())
+
+
+def test_unreached_slack_step_is_checked_with_an_empty_recording():
+    def graph(label):
+        return valid_graph(
+            [_node("route", "if", label=label, ifCondition={"left": "{{input.text}}", "operator": "contains", "right": "urgent"}),
+             _node("chat", "integration", integrationType="slack"), _node("skip", "transform", template="skipped")],
+            [_edge("yes", "route", "chat", "true"), _edge("no", "route", "skip", "false"), _edge("chat-end", "chat", "end")],
+        )
+
+    workflow_id, root, version_id = _adopted(graph("Live"), graph("Fixed"), publish_base=True)
+    fixtures_url = f"/api/workflows/{workflow_id}/evaluation-fixture-sets"
+    empty = client.post(fixtures_url, json={"records": []}).json()["id"]
+    reached = _dataset(workflow_id, ("urgent", "Slack 200"), ("calm", "skipped"))
+    refused = _check(root, reached, fixture_set_id=empty)
+    assert (refused["status"], refused["summary"]["reason"]) == ("incomplete", "fixture_mismatch")
+    dataset = _dataset(workflow_id, ("calm", "skipped"), ("quiet", "skipped"))
+    captured = client.post(f"{root}/fixture-requests", json={"purpose": "release_check", **dataset}).json()
+    assert captured == {"calls": [], "unfinished": [], "stopped": None}
+    check = _check(root, dataset, fixture_set_id=empty)
+    assert check["status"] == "passed", check
+    assert _publish(workflow_id, version_id, check["id"]).status_code == 200
 
 
 @pytest.mark.parametrize("data, reason", [

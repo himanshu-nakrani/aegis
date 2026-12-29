@@ -90,7 +90,7 @@ class ReleaseCheckBody(BaseModel):
 
 
 class FixtureSetBody(BaseModel):
-    records: list[FixtureRecord] = Field(min_length=1, max_length=6400)
+    records: list[FixtureRecord] = Field(max_length=6400)
 
 
 class FixtureRequestsBody(BaseModel):

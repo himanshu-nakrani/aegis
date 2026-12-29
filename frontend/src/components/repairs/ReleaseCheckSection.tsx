@@ -19,7 +19,8 @@ const active = (status?: string) => status === "queued" || status === "running";
 export function ReleaseCheckSection({ workflowId, repair }: { workflowId: string; repair: RunRepairDetail }) {
   const client = useQueryClient();
   const [datasetId, setDatasetId] = useState("");
-  const [records, setRecords] = useState<FixtureRecord[] | null>(null);
+  // Keyed by what they were recorded for, so a changed draft or dataset never reuses them.
+  const [recordings, setRecordings] = useState<Record<string, FixtureRecord[] | null>>({});
   const release = repair.release;
 
   useEffect(() => {
@@ -31,6 +32,8 @@ export function ReleaseCheckSection({ workflowId, repair }: { workflowId: string
   const dataset = useQuery({
     queryKey: queryKeys.dataset(datasetId), queryFn: () => api.getDataset(datasetId), enabled: !!datasetId,
   });
+  const recordingKey = `${release?.version_id}:${datasetId}:${dataset.data?.revision}`;
+  const records = recordings[recordingKey] ?? null;
   const refresh = () => client.invalidateQueries({ queryKey: queryKeys.runRepair(repair.id) });
 
   const start = useMutation({
@@ -126,7 +129,7 @@ export function ReleaseCheckSection({ workflowId, repair }: { workflowId: string
               <label className="block text-sm">Regression dataset
                 <select className="mt-1 block w-full rounded border border-border bg-surface-input p-2" value={datasetId}
                   disabled={start.isPending}
-                  onChange={(event) => { setDatasetId(event.target.value); setRecords(null); }}>
+                  onChange={(event) => setDatasetId(event.target.value)}>
                   <option value="">Select an owned dataset</option>
                   {datasets.data?.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.item_count} cases</option>)}
                 </select>
@@ -155,12 +158,12 @@ export function ReleaseCheckSection({ workflowId, repair }: { workflowId: string
               )}
               {needsRecords && !blocked && (
                 <RecordedResponses
-                  key={`${release.version_id}:${datasetId}:${dataset.data?.revision}`}
+                  key={recordingKey}
                   repairId={repair.id} steps={release.recorded_steps} maxTokens={release.max_total_tokens}
                   disabled={start.isPending || running}
                   options={ready && dataset.data!.items.length
                     ? { purpose: "release_check", dataset_id: datasetId, dataset_revision: dataset.data!.revision } : null}
-                  onChange={setRecords}
+                  onChange={(next) => setRecordings((all) => ({ ...all, [recordingKey]: next }))}
                 />
               )}
               <Button size="sm" variant={release.passing_check_id ? "outline" : "default"}

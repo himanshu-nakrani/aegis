@@ -11,7 +11,9 @@ import { armLabel, checkReason } from "@/lib/release-check";
 type Answer = Record<string, string>;
 
 const selectClass = "h-8 rounded-md border border-border bg-surface-input px-2 text-xs text-foreground";
-const callKey = (call: FixtureCall) => JSON.stringify([call.arm, call.case_ordinal, call.ordinal, call.node_id, call.tool]);
+// The request is part of the key: when it changes, its old answer no longer applies.
+const callKey = (call: FixtureCall) =>
+  JSON.stringify([call.arm, call.case_ordinal, call.ordinal, call.node_id, call.tool, call.request]);
 
 const parseStatus = (value?: string) => (/^[1-5]\d\d$/.test(value ?? "") ? Number(value) : null);
 
@@ -34,7 +36,11 @@ function parseAnswer(tool: FixtureCall["tool"], answer: Answer = {}): Record<str
     const status = parseStatus(answer.status);
     return status === null ? null : { response_status: status, response_body: answer.body ?? "" };
   }
-  if (tool === "email") return answer.delivery ? { delivery: answer.delivery } : null;
+  if (tool === "email") {
+    if (answer.delivery === "queued") return { delivery: "queued" };
+    const recipient = answer.recipient?.trim();
+    return answer.delivery === "sent" && recipient ? { delivery: "sent", recipient_alias: recipient } : null;
+  }
   if (tool === "human_approval") return answer.approved ? { approved: answer.approved === "yes" } : null;
   const rows = parseRows(answer.rows);
   return rows && { rows };
@@ -84,12 +90,20 @@ function AnswerFields({ tool, answer, name, onChange }: {
     ? ["delivery", "Delivery result", [["sent", "Sent"], ["queued", "Queued"]]] as const
     : ["approved", "Decision", [["yes", "Approved"], ["no", "Denied"]]] as const;
   return (
-    <label className="block">{label}{" "}
-      <select className={selectClass} aria-label={`${label} for ${name}`} value={answer[field] ?? ""} onChange={set(field)}>
-        <option value="">Choose…</option>
-        {choices.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-      </select>
-    </label>
+    <div className="space-y-2">
+      <label className="block">{label}{" "}
+        <select className={selectClass} aria-label={`${label} for ${name}`} value={answer[field] ?? ""} onChange={set(field)}>
+          <option value="">Choose…</option>
+          {choices.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+        </select>
+      </label>
+      {tool === "email" && answer.delivery === "sent" && (
+        <label className="block">Recipient, as the step reports it
+          <Input size="sm" className="mt-1 max-w-72" placeholder="ops@example.com" aria-label={`Recipient for ${name}`}
+            value={answer.recipient ?? ""} onChange={set("recipient")} />
+        </label>
+      )}
+    </div>
   );
 }
 
@@ -105,16 +119,16 @@ export function RecordedResponses({ repairId, options, steps, maxTokens, disable
   /** Zero when no step calls a model. */
   maxTokens: number;
   disabled?: boolean;
-  /** Receives every record once all requests are answered, otherwise null. */
+  /** Receives every record once all requests are answered (none, if no case makes one), otherwise null. */
   onChange: (records: FixtureRecord[] | null) => void;
 }) {
   const [calls, setCalls] = useState<FixtureCall[] | null>(null);
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
   const labels = useMemo(() => new Map(steps.map((step) => [step.node_id, step.label])), [steps]);
 
-  const report = (nextCalls: FixtureCall[], nextAnswers: Record<string, Answer>) => {
+  const report = (nextCalls: FixtureCall[], nextAnswers: Record<string, Answer>, stopped: string | null) => {
     const records = nextCalls.map((call) => toRecord(call, nextAnswers[callKey(call)]));
-    onChange(records.length && records.every((record) => record !== null) ? (records as FixtureRecord[]) : null);
+    onChange(!stopped && records.every((record) => record !== null) ? (records as FixtureRecord[]) : null);
   };
   const capture = useMutation({
     mutationFn: (request: FixtureRequestOptions) => api.captureFixtureRequests(repairId, {
@@ -123,7 +137,7 @@ export function RecordedResponses({ repairId, options, steps, maxTokens, disable
     }),
     onSuccess: (result) => {
       setCalls(result.calls);
-      report(result.calls, answers);
+      report(result.calls, answers, result.stopped);
     },
   });
 
@@ -141,7 +155,7 @@ export function RecordedResponses({ repairId, options, steps, maxTokens, disable
     const next = { ...answers };
     for (const call of targets) next[callKey(call)] = answer;
     setAnswers(next);
-    report(calls ?? [], next);
+    report(calls ?? [], next, capture.data?.stopped ?? null);
   };
   const answered = groups.filter(([, group]) => group.every((call) => parseAnswer(call.tool, answers[callKey(call)]))).length;
   const result = capture.data;
@@ -171,7 +185,7 @@ export function RecordedResponses({ repairId, options, steps, maxTokens, disable
       {capture.error && <p role="alert" className="text-destructive">Couldn&apos;t find the requests: {checkReason(capture.error.message)}</p>}
       {result?.stopped && <p role="alert" className="text-destructive">This list is incomplete. {checkReason(result.stopped)}</p>}
       {result && !result.calls.length && !result.stopped && (
-        <p className="text-muted">No case reaches these steps. Add a case that does, then try again.</p>
+        <p className="text-muted">No case reaches these steps, so the check needs no responses. Add a case that does if you want them covered.</p>
       )}
       {!!result?.unfinished.length && (
         <p className="text-muted">
