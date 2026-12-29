@@ -54,12 +54,16 @@ export function usePublishVersion({ workflowId, dirty, onPublished }: {
     setPublishingId(versionId);
     const block = (status: ReleaseStatus) => { setBlocked(status); setDialogOpen(true); };
     try {
-      const status = await api.getReleaseStatus(workflowId, versionId);
-      if (status.required && !status.passing_check_id) {
+      // An older backend has no status endpoint. Publishing still enforces the check, so ask it directly.
+      const status = await api.getReleaseStatus(workflowId, versionId).catch((error: unknown) => {
+        if (error instanceof ApiRequestError && error.status === 404) return null;
+        throw error;
+      });
+      if (status?.required && !status.passing_check_id) {
         block(status);
         return;
       }
-      const result = await api.publishVersion(workflowId, versionId, status.passing_check_id ?? undefined);
+      const result = await api.publishVersion(workflowId, versionId, status?.passing_check_id ?? undefined);
       // Keep VersionHistory / DeploySheet / any getPublished consumer in sync.
       for (const queryKey of [
         queryKeys.published(workflowId), queryKeys.deployDescriptor(workflowId),
@@ -74,6 +78,8 @@ export function usePublishVersion({ workflowId, dirty, onPublished }: {
           block(status);
           return;
         }
+        toast.error("A passing release check is required to publish this version. Open the repair to run one.");
+        return;
       }
       toast.error(error instanceof Error ? error.message : "Failed to publish version");
     } finally {

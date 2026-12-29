@@ -173,6 +173,23 @@ async function run(browser, viewport) {
     await section.getByText("v4 is published.", { exact: false }).waitFor();
     assert.equal(await published(edited), v4.id);
 
+    // The frontend can deploy ahead of the backend: publishing works, and the server still enforces the check.
+    const statusUrl = (url) => url.pathname.endsWith("/release-status");
+    await page.route(statusUrl, (route) => route.fulfill({
+      status: 404, headers: { "Access-Control-Allow-Origin": "*" }, json: { detail: "Not Found" },
+    }));
+    const plain = await request("/api/workflows", "POST", { name: `Plain ${randomUUID().slice(0, 6)}`, graph_json: graph(calculator("Sum")) });
+    track(plain.id);
+    await openCanvas(plain);
+    await page.locator("main header").getByRole("button", { name: "Publish", exact: true }).click();
+    await until(async () => (await published(plain)) === plain.draft_version.id, "publish without the status endpoint");
+    const v5 = await save(edited, graph(calculator("Unchecked edit")));
+    await openCanvas(edited);
+    await page.locator("main header").getByRole("button", { name: "Publish", exact: true }).click();
+    await page.getByText("A passing release check is required to publish this version.", { exact: false }).waitFor();
+    assert.notEqual(await published(edited), v5.id, "the server must still refuse an unchecked draft");
+    await page.unroute(statusUrl);
+
     // The user answers what the Slack step would send, and the check replays it.
     const chat = await repairedWorkflow(
       track, "Alerts", graph(slack("Notify team", "Alert: {{input.text}}")), graph(slack("Notify the team", "Alert: {{input.text}}")),
