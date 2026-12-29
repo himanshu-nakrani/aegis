@@ -22,10 +22,8 @@ from app.services.knowledge_jobs import _bulk_import_sync
 from app.services.knowledge_library import add_text
 from tests.conftest import valid_graph
 
-pytestmark = pytest.mark.skipif(
-    engine.dialect.name != "postgresql",
-    reason="FOR UPDATE versus FOR KEY SHARE is a PostgreSQL lock-order rule",
-)
+# FOR UPDATE versus FOR KEY SHARE is a PostgreSQL lock-order rule.
+pytestmark = pytest.mark.postgresql
 
 client = TestClient(app)
 

@@ -18,7 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import JSON
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeDecorator, UserDefinedType
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -32,6 +32,19 @@ class JSONType(TypeDecorator):
         if dialect.name == "postgresql":
             return dialect.type_descriptor(JSONB())
         return dialect.type_descriptor(JSON())
+
+
+class PgVector(UserDefinedType):
+    """pgvector column as created by migration 006.
+
+    Declaring it as Text makes psycopg 3 bind ``NULL::VARCHAR``, which Postgres
+    refuses to assign to a vector column, so every insert fails.
+    """
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw) -> str:  # noqa: ARG002
+        return "vector(768)"
 
 
 class Workflow(Base):
@@ -275,7 +288,9 @@ class KnowledgeDocument(Base):
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list | None] = mapped_column(JSONType, nullable=True)
-    embedding_vector: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_vector: Mapped[str | None] = mapped_column(
+        Text().with_variant(PgVector(), "postgresql"), nullable=True
+    )
     # Provenance for file-uploaded chunks (NULL for pasted/manual docs):
     # source_document_id groups the chunks of one upload; chunk_start/end are
     # char offsets into the parsed source text used for retrieval citations.
