@@ -472,7 +472,9 @@ def generate_text(
             config_kwargs: dict[str, Any] = {"system_instruction": system_instruction}
             if extra_config:
                 config_kwargs.update(extra_config)
-            response = _genai_client(pm).models.generate_content(
+            # Keep a reference: the SDK closes its HTTP client once the Client is collected.
+            client = _genai_client(pm)
+            response = client.models.generate_content(
                 model=pm.model,
                 contents=str(contents),
                 config=types.GenerateContentConfig(**config_kwargs),
@@ -532,7 +534,9 @@ def generate_structured(
         if pm.is_google:
             from google.genai import types
 
-            response = _genai_client(pm).models.generate_content(
+            # Keep a reference: the SDK closes its HTTP client once the Client is collected.
+            client = _genai_client(pm)
+            response = client.models.generate_content(
                 model=pm.model,
                 contents=str(contents),
                 config=types.GenerateContentConfig(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { GitCompare, History } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -14,12 +14,13 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InlineQueryError } from "@/components/ui/inline-error";
 import { LoadingState } from "@/components/ui/loading-state";
-import { api, ApiRequestError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
 import { queryKeys } from "@/lib/query-keys";
 import type { WorkflowVersion, WorkflowVersionListItem } from "@/types/workflow";
 import { cn } from "@/lib/utils";
 import { InspectorSection } from "@/components/canvas/inspector/InspectorSection";
+import { usePublishVersion } from "@/components/canvas/use-publish-version";
 
 interface VersionHistoryProps {
   workflowId: string;
@@ -27,6 +28,8 @@ interface VersionHistoryProps {
   onSelectVersion: (version: WorkflowVersion) => void;
   onDiffHighlight?: (highlights: Record<string, DiffKind> | null) => void;
   embedded?: boolean;
+  /** Unsaved canvas edits exist. */
+  dirty?: boolean;
 }
 
 export function VersionHistory({
@@ -35,10 +38,10 @@ export function VersionHistory({
   onSelectVersion,
   onDiffHighlight,
   embedded = false,
+  dirty,
 }: VersionHistoryProps) {
   const [loadingVersionId, setLoadingVersionId] = useState<string | null>(null);
   const [diffVersionId, setDiffVersionId] = useState<string | null>(null);
-  const queryClient = useQueryClient();
 
   const { data: published } = useQuery({
     queryKey: queryKeys.published(workflowId),
@@ -46,28 +49,11 @@ export function VersionHistory({
   });
   const publishedId = published?.published_version_id ?? null;
 
-  const [publishingId, setPublishingId] = useState<string | null>(null);
-
-  const handlePublish = async (versionId: string, versionNumber: number) => {
-    if (publishingId) return;
-    setPublishingId(versionId);
-    try {
-      await api.publishVersion(workflowId, versionId);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
-      toast.success(`v${versionNumber} published — the invoke API now serves it`);
-    } catch (error) {
-      let message = error instanceof Error ? error.message : "Publish failed";
-      if (error instanceof ApiRequestError && error.status === 409 && error.message === "release_check_required") {
-        message = "A passing release check is required to publish this version. Open the repair to run a release check first.";
-      }
-      toast.error(message);
-    } finally {
-      setPublishingId(null);
-    }
-  };
+  const { publish, publishingId, dialog } = usePublishVersion({
+    workflowId,
+    dirty,
+    onPublished: (versionNumber) => toast.success(`v${versionNumber} published — the invoke API now serves it`),
+  });
 
   const versionsQuery = useQuery({
     queryKey: queryKeys.workflowVersions(workflowId),
@@ -127,6 +113,7 @@ export function VersionHistory({
 
   return (
     <div className={cn("flex flex-col", !embedded && "panel w-64")}>
+      {dialog}
       {!embedded && (
         <div className="border-b border-border px-3 py-3">
           <div className="flex items-center gap-2">
@@ -230,7 +217,7 @@ export function VersionHistory({
                 <button
                   type="button"
                   title={`Publish v${version.version_number} — the invoke API serves the published version`}
-                  onClick={() => void handlePublish(version.id, version.version_number)}
+                  onClick={() => void publish(version.id)}
                   disabled={publishingId !== null}
                   className="focus-ring flex shrink-0 items-center justify-center rounded-lg border border-border px-2 font-mono text-2xs text-muted transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
                 >

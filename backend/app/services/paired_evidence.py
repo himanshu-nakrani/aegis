@@ -60,17 +60,13 @@ def preview_session_history(run: models.WorkflowRun) -> dict:
     }
 
 
-def freeze_exact_cases(
+def collect_cases(
     db: Session, *, run: models.WorkflowRun | None, workflow: models.Workflow,
     expected_output: str | None, dataset_id: UUID | None, dataset_revision: int | None,
-    fixture_set: models.EvaluationFixtureSet | None = None,
-    budget: ExactBudget | None = None,
     history_hash: str | None = None,
     evaluator: Evaluator = "exact",
-    mode: ComparisonMode = "paired",
-    purpose: str = "repair_validation",
-    release_binding: dict | None = None,
-) -> tuple[models.EvaluationSnapshot, list[models.EvaluationSnapshotItem]]:
+) -> tuple[list[tuple], dict]:
+    """Return the ordered cases a snapshot would freeze, and the run's session history."""
     history = preview_session_history(run) if run is not None else {"history_hash": None, "session_scoped": False}
     if run is not None:
         assert_no_authoring_preview(run)
@@ -128,6 +124,24 @@ def freeze_exact_cases(
             raise HTTPException(422, {"code": "case_content_limit"})
     if not cases:
         raise HTTPException(422, {"code": "evaluation_cases_missing"})
+    return cases, history
+
+
+def freeze_exact_cases(
+    db: Session, *, run: models.WorkflowRun | None, workflow: models.Workflow,
+    expected_output: str | None, dataset_id: UUID | None, dataset_revision: int | None,
+    fixture_set: models.EvaluationFixtureSet | None = None,
+    budget: ExactBudget | None = None,
+    history_hash: str | None = None,
+    evaluator: Evaluator = "exact",
+    mode: ComparisonMode = "paired",
+    purpose: str = "repair_validation",
+    release_binding: dict | None = None,
+) -> tuple[models.EvaluationSnapshot, list[models.EvaluationSnapshotItem]]:
+    cases, history = collect_cases(
+        db, run=run, workflow=workflow, expected_output=expected_output, dataset_id=dataset_id,
+        dataset_revision=dataset_revision, history_hash=history_hash, evaluator=evaluator,
+    )
     reuse_count = 0
     if dataset_id is not None:
         reuse_count = db.query(models.EvaluationSnapshot).filter_by(

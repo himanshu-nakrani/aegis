@@ -3228,6 +3228,7 @@ function WorkflowCanvasInner({
             <HeaderActions
               workflowId={workflowId}
               versionId={currentVersionId}
+              dirty={isDirty}
               onSave={() => handleSave(false)}
               onSaveAsNew={() => handleSave(true)}
               onImport={handleImportClick}
@@ -3256,6 +3257,7 @@ function WorkflowCanvasInner({
             currentVersionId={currentVersionId}
             onSelectVersion={handleVersionSelect}
             onDiffHighlight={setVersionDiffHighlights}
+            dirty={isDirty}
           />
         )}
         <div className="flex min-w-0 flex-1 flex-col">

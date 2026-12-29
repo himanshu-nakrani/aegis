@@ -4,14 +4,16 @@ import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Wrench } from "lucide-react";
-import { toast } from "sonner";
+import { BlockedSteps } from "@/components/repairs/BlockedSteps";
+import { RecordedResponses } from "@/components/repairs/RecordedResponses";
+import { ReleaseCheckSection } from "@/components/repairs/ReleaseCheckSection";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { InlineQueryError } from "@/components/ui/inline-error";
 import { SectionCard } from "@/components/ui/section-card";
 import { Textarea } from "@/components/ui/textarea";
-import { api, ApiRequestError, type RepairField, type RepairValidation, type RepairValidationOptions } from "@/lib/api";
+import { api, ApiRequestError, type FixtureRecord, type RepairField, type RepairValidation, type RepairValidationOptions } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
+import { checkReason, mismatchDetail } from "@/lib/release-check";
 import type { WorkflowGraph } from "@/types/workflow";
 
 const active = (status: string) => status === "queued" || status === "running";
@@ -28,13 +30,16 @@ const titles: Record<string, string> = {
 
 function Result({ validation }: { validation: RepairValidation }) {
   const { status, summary } = validation;
+  const release = summary.purpose === "release_check";
+  // A first release has no published version, so only the draft ran.
+  const baseRan = !release || summary.coverage?.planned_arms !== summary.planned_cases;
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
       <div>
-        <h3 className="font-semibold">{summary.purpose === "release_check" ? `Release check: ${status}` : summary.recovery_notice ?? titles[status] ?? status}</h3>
+        <h3 className="font-semibold">{release ? `Release check of v${validation.candidate_version_number}: ${status}` : summary.recovery_notice ?? titles[status] ?? status}</h3>
         {summary.comparison_notice && <p className="text-xs text-muted">{summary.comparison_notice}</p>}
         {summary.reference_notice && <p className="text-xs text-muted">{summary.reference_notice}</p>}
-        <p className="text-xs text-muted">{summary.reason?.replaceAll("_", " ")}</p>
+        <p className="text-xs text-muted">{checkReason(summary.reason)} {mismatchDetail(summary, (nodeId) => nodeId)}</p>
         <p className="mt-1 text-xs text-muted">
           {summary.comparable_cases ?? 0}/{summary.planned_cases ?? 0} comparable cases · {summary.regression_cases ?? 0} planned regressions
         </p>
@@ -44,10 +49,11 @@ function Result({ validation }: { validation: RepairValidation }) {
         {summary.selection?.focal_used_during_repair && <p className="text-xs text-muted">Focal case used during repair; not held out.</p>}
         {!!summary.selection?.prior_dataset_snapshots && <p className="text-xs text-muted">Regression dataset reused; not independent validation.</p>}
       </div>
+      {summary.blocked_steps && <BlockedSteps steps={summary.blocked_steps} release={release} />}
       {summary.cases?.map((item) => (
         <div key={item.ordinal} className="space-y-2 rounded border border-border p-3">
           <p className="text-sm font-medium">
-            {item.origin === "repair_focal" ? "Focal case" : `Regression case ${item.ordinal - 1}`}
+            {item.origin === "repair_focal" ? "Focal case" : `Regression case ${release ? item.ordinal : item.ordinal - 1}`}
             {summary.regressed_cases?.includes(item.ordinal) && " · Regressed"}
           </p>
           <p className="break-words text-xs text-muted">
@@ -56,16 +62,16 @@ function Result({ validation }: { validation: RepairValidation }) {
             {item.historically_session_scoped && item.session_context === "context_free" && " · Context-free; historical session not replayed"}
           </p>
           <div className="grid gap-2 sm:grid-cols-2">
-            <div className="rounded bg-surface-input p-2 text-xs">
-              <strong>Current base, re-evaluated · {item.base_score === null ? "Execution failed; no quality score" : `${item.base_score}/5`}</strong>
+            {baseRan && <div className="rounded bg-surface-input p-2 text-xs">
+              <strong>{release ? "Published version" : "Current base"}, re-evaluated · {item.base_score === null ? "Execution failed; no quality score" : `${item.base_score}/5`}</strong>
               <pre className="mt-1 whitespace-pre-wrap break-words">{JSON.stringify(item.base_output)}</pre>
-            </div>
+            </div>}
             <div className="rounded bg-surface-input p-2 text-xs">
-              <strong>Candidate, re-evaluated · {item.candidate_score === null ? "Execution failed; no quality score" : `${item.candidate_score}/5`}</strong>
+              <strong>{release ? "Draft" : "Candidate"}, {baseRan ? "re-evaluated" : "evaluated"} · {item.candidate_score === null ? "Execution failed; no quality score" : `${item.candidate_score}/5`}</strong>
               <pre className="mt-1 whitespace-pre-wrap break-words">{JSON.stringify(item.candidate_output)}</pre>
             </div>
           </div>
-          <p className="text-xs text-muted">Paired score delta: {item.delta === null ? "Unavailable" : `${item.delta > 0 ? "+" : ""}${item.delta}`}</p>
+          {baseRan && <p className="text-xs text-muted">Paired score delta: {item.delta === null ? "Unavailable" : `${item.delta > 0 ? "+" : ""}${item.delta}`}</p>}
         </div>
       ))}
       <details className="break-all text-xs text-muted">
@@ -91,13 +97,14 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   const [mode, setMode] = useState<RepairValidationOptions["mode"]>("paired");
   const [useHistory, setUseHistory] = useState(false);
   const [datasetId, setDatasetId] = useState("");
-  const [releaseCheckId, setReleaseCheckId] = useState<string | null>(null);
-  const [releaseCheckDatasetId, setReleaseCheckDatasetId] = useState("");
+  const [records, setRecords] = useState<{ key: string; records: FixtureRecord[] } | null>(null);
   const [approved, setApproved] = useState<string | null>(null);
   const [ack, setAck] = useState(false);
   const detail = useQuery({
     queryKey: queryKeys.runRepair(repairId),
     queryFn: () => api.getRunRepair(repairId),
+    // The draft may have been edited or published elsewhere since this was cached.
+    refetchOnMount: "always",
     refetchInterval: (query) => {
       const current = query.state.data;
       return current && (active(current.diagnosis_job?.status ?? "") ||
@@ -126,24 +133,6 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
   });
   const dataset = useQuery({
     queryKey: queryKeys.dataset(datasetId), queryFn: () => api.getDataset(datasetId), enabled: !!datasetId,
-  });
-  const releaseCheckDataset = useQuery({
-    queryKey: queryKeys.dataset(releaseCheckDatasetId),
-    queryFn: () => api.getDataset(releaseCheckDatasetId),
-    enabled: !!releaseCheckDatasetId,
-  });
-  const startReleaseCheck = useMutation({
-    mutationFn: ({ datasetId: selectedDatasetId, revision }: { datasetId: string; revision: number }) =>
-      api.createReleaseCheck(repairId, selectedDatasetId, revision),
-    onSuccess: (result) => {
-      setReleaseCheckId(result.id);
-      client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
-      toast.success("Release check started");
-    },
-    onError: (err, variables) => {
-      void client.invalidateQueries({ queryKey: queryKeys.dataset(variables.datasetId) });
-      toast.error(err instanceof Error ? err.message : "Failed to start release check");
-    },
   });
   const action = useMutation({
     mutationFn: (perform: () => Promise<unknown>) => perform(),
@@ -204,23 +193,10 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
     );
   }
   const latest = repair.validations[0];
-  const releaseCheckDatasetLoading =
-    Boolean(releaseCheckDatasetId) && releaseCheckDataset.isPending && !releaseCheckDataset.isFetched;
-  const releaseCheckDatasetError =
-    Boolean(releaseCheckDatasetId) &&
-    (releaseCheckDataset.isError || (releaseCheckDataset.isPending && releaseCheckDataset.isFetched));
-  const releaseCheckDatasetEmpty =
-    Boolean(releaseCheckDatasetId) &&
-    releaseCheckDataset.isSuccess &&
-    !releaseCheckDataset.isFetching &&
-    releaseCheckDataset.data.items.length === 0;
-  const releaseCheckRetryState: "idle" | "retrying" | "failed" = releaseCheckDataset.isFetching
-    ? "retrying"
-    : releaseCheckDataset.isError && releaseCheckDataset.errorUpdateCount > 1
-      ? "failed"
-      : "idle";
   const historyHash = useHistory ? validationContext.data?.history_hash ?? undefined : undefined;
   const approvalKey = JSON.stringify([datasetId, dataset.data?.revision, source.data?.input_text, expected, evaluator, mode, historyHash]);
+  const requirements = repair.validation_requirements;
+  const needsRecords = Boolean(requirements?.recorded_steps.length);
   const diagnosisPending = active(repair.diagnosis_job?.status ?? "");
   const busy = action.isPending || diagnosisPending || repair.base_stale || repair.state === "adopted";
   const selectedField = (field: RepairField) => {
@@ -409,13 +385,30 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
               </p>)}
               <p className="text-muted">Both arms receive the same inputs. Reference answers are not sent to Assist or the workflow.</p>
             </details>}
+            {requirements && <BlockedSteps steps={requirements.blocked_steps} release={false} />}
+            {requirements && needsRecords && !requirements.blocked_steps.length && (
+              <RecordedResponses
+                key={approvalKey}
+                repairId={repairId} steps={requirements.recorded_steps} maxTokens={requirements.max_total_tokens}
+                disabled={busy || Boolean(latest && active(latest.status))}
+                options={dataset.data?.items.length ? {
+                  purpose: "repair_validation", dataset_id: datasetId, dataset_revision: dataset.data.revision, evaluator,
+                  expected_output: evaluator === "exact" ? expected : undefined, history_hash: historyHash,
+                } : null}
+                onChange={(next) => setRecords(next && { key: approvalKey, records: next })}
+              />
+            )}
             <label className="flex items-center gap-2"><input type="checkbox" checked={approved === approvalKey}
               onChange={(event) => setApproved(event.target.checked ? approvalKey : null)} /> I approve these cases and comparison settings for validation.</label>
             <Button size="sm" disabled={busy || approved !== approvalKey || (useHistory && !historyHash) || !source.data || !dataset.data?.items.length || Boolean(latest && active(latest.status))}
-              onClick={() => dataset.data && action.mutate(() => api.validateRepair(repairId, {
-                evaluator, mode, dataset_id: datasetId, dataset_revision: dataset.data!.revision,
-                expected_output: evaluator === "exact" ? expected : undefined, history_hash: historyHash,
-              }))}>Run validation</Button>
+              onClick={() => dataset.data && action.mutate(async () => {
+                const fixtures = records?.key === approvalKey ? await api.createFixtureSet(id, records.records) : null;
+                return api.validateRepair(repairId, {
+                  evaluator, mode, dataset_id: datasetId, dataset_revision: dataset.data!.revision,
+                  expected_output: evaluator === "exact" ? expected : undefined, history_hash: historyHash,
+                  fixture_set_id: fixtures?.id,
+                });
+              })}>Run validation</Button>
             {latest && active(latest.status) && <Button className="ml-2" size="sm" variant="outline" disabled={action.isPending}
               onClick={() => action.mutate(() => api.cancelRepairValidation(repairId, latest.id))}>Cancel validation</Button>}
           </div>
@@ -430,124 +423,6 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
             <p className="break-words text-xs text-muted">{source.data?.status}: {source.data?.final_output ?? "No recorded output"}</p>
             {repair.source_run_id && <Link className="text-xs underline" href={`/runs/${repair.source_run_id}`}>Open run trace</Link>}
           </details>
-          {repair.state === "adopted" && repair.candidate_version_id && (
-            <div className="space-y-4">
-              <p className="text-sm font-medium">Draft updated ({repair.adoption_mode}). <Link className="underline" href={`/workflows/${id}`}>Open selected draft in canvas</Link></p>
-              {!releaseCheckId && (
-                <div className="space-y-3 rounded border border-border p-3">
-                  <p className="text-sm font-medium">Publish evaluated version</p>
-                  <p className="text-xs text-muted">Run a release check to verify the repair against a held-out regression dataset before publishing.</p>
-                  <label className="block text-sm">Regression dataset
-                    <select className="mt-1 block w-full rounded border border-border bg-surface-input p-2" value={releaseCheckDatasetId}
-                      onChange={(event) => setReleaseCheckDatasetId(event.target.value)}>
-                      <option value="">Select an owned dataset</option>
-                      {datasets.data?.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.item_count} cases</option>)}
-                    </select>
-                  </label>
-                  {releaseCheckDatasetLoading && (
-                    <p role="status" className="text-xs text-muted">Loading dataset details…</p>
-                  )}
-                  {releaseCheckDatasetError && (
-                    <InlineQueryError
-                      message="Couldn't load dataset details"
-                      detail={releaseCheckDataset.error instanceof Error ? releaseCheckDataset.error.message : undefined}
-                      retryState={releaseCheckRetryState}
-                      onRetry={() => {
-                        void releaseCheckDataset.refetch({ cancelRefetch: false });
-                      }}
-                    />
-                  )}
-                  {releaseCheckDatasetId && releaseCheckDataset.data && !releaseCheckDatasetError && (
-                    <details className="rounded border border-border p-2 text-xs">
-                      <summary>Evaluation data preview · dataset revision {releaseCheckDataset.data.revision}</summary>
-                      <p className="mt-1 text-muted">Release check validates the adopted draft against this held-out dataset.</p>
-                    </details>
-                  )}
-                  {releaseCheckDatasetEmpty && (
-                    <p className="text-xs text-muted">This dataset has no evaluation cases.</p>
-                  )}
-                  <Button
-                    size="sm"
-                    disabled={
-                      !releaseCheckDatasetId ||
-                      releaseCheckDataset.isFetching ||
-                      !releaseCheckDataset.data?.items.length ||
-                      releaseCheckDatasetError ||
-                      action.isPending ||
-                      startReleaseCheck.isPending
-                    }
-                    onClick={() => {
-                      if (!releaseCheckDataset.data) return;
-                      startReleaseCheck.mutate({
-                        datasetId: releaseCheckDatasetId,
-                        revision: releaseCheckDataset.data.revision,
-                      });
-                    }}
-                  >
-                    {startReleaseCheck.isPending ? "Starting release check…" : "Run release check"}
-                  </Button>
-                </div>
-              )}
-              {releaseCheckId && (
-                <div className="space-y-3">
-                  {(() => {
-                    // Find the validation that matches the release check we created
-                    const releaseValidation = repair.validations.find((v) => v.id === releaseCheckId);
-                    const status = releaseValidation?.status ?? "queued";
-                    if (active(status)) {
-                      return <p className="text-sm text-muted">Release check {status}...</p>;
-                    }
-                    if (status === "passed") {
-                      return (
-                        <div className="space-y-2">
-                          <p className="text-sm font-medium text-green-600">Release check passed</p>
-                          <Button size="sm" disabled={action.isPending}
-                            onClick={async () => {
-                              try {
-                                const result = await api.publishVersion(id, repair.candidate_version_id!, releaseCheckId);
-                                toast.success(`Published v${result.published_version_number}`);
-                                client.invalidateQueries({ queryKey: queryKeys.runRepair(repairId) });
-                                client.invalidateQueries({ queryKey: queryKeys.workflow(id) });
-                                client.invalidateQueries({ queryKey: queryKeys.published(id) });
-                                client.invalidateQueries({ queryKey: queryKeys.workflowVersions(id) });
-                              } catch (err) {
-                                toast.error(err instanceof Error ? err.message : "Failed to publish");
-                              }
-                            }}>
-                            Publish evaluated version
-                          </Button>
-                        </div>
-                      );
-                    }
-                    if (status === "failed" || status === "regressed") {
-                      return (
-                        <div className="space-y-2">
-                          <p className="text-sm font-medium text-destructive">Release check {status}</p>
-                          {releaseValidation?.summary?.regressed_cases?.length ? (
-                            <div className="rounded border border-border p-2 text-xs">
-                              <p className="font-medium">Failing cases:</p>
-                              {releaseValidation.summary.regressed_cases.map((ordinal) => {
-                                const caseInfo = releaseValidation.summary.cases?.find((c) => c.ordinal === ordinal);
-                                return caseInfo ? (
-                                  <div key={ordinal} className="mt-2 pl-2 border-l border-border">
-                                    <p className="text-muted">Input: {JSON.stringify(caseInfo.input)}</p>
-                                    <p className="text-muted">Base: {JSON.stringify(caseInfo.base_output)}</p>
-                                    <p className="text-muted">Candidate: {JSON.stringify(caseInfo.candidate_output)}</p>
-                                  </div>
-                                ) : null;
-                              })}
-                            </div>
-                          ) : null}
-                          <p className="text-xs text-muted">Fix the repair or try a different dataset before publishing.</p>
-                        </div>
-                      );
-                    }
-                    return null;
-                  })()}
-                </div>
-              )}
-            </div>
-          )}
           {repair.state !== "adopted" && !active(latest?.status) && (
             <>
               <p className="text-xs text-muted">Published version and schedules stay unchanged.</p>
@@ -562,6 +437,8 @@ export default function RepairPage({ params }: { params: { id: string; repairId:
           )}
         </div>
       </SectionCard>}
+
+      {repair.state === "adopted" && <ReleaseCheckSection workflowId={id} repair={repair} />}
     </div>
   );
 }
