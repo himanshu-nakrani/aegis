@@ -42,7 +42,8 @@ Standalone Playwright checks live in `frontend/tests/`; they are not part of the
 CI (`.github/workflows/ci.yml`) has four jobs: **backend** (`alembic upgrade head` against a fresh
 SQLite DB, then pytest), **migrations-postgres** (`alembic upgrade head` against a fresh
 `pgvector/pgvector:pg16` service container — SQLite accepts dialect-specific mistakes that Postgres
-rejects, so migrations are gated on both), **frontend** (`typecheck`, `lint`, `build`), and
+rejects, so migrations are gated on both — then the tests marked `@pytest.mark.postgresql`, which
+skip on SQLite; use that marker for any Postgres-only test), **frontend** (`typecheck`, `lint`, `build`), and
 **docs** (`python3 site/render.py --check`). Keep all four green.
 
 ### Environment

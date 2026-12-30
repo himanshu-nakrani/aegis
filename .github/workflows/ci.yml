@@ -66,6 +66,13 @@ jobs:
         env:
           DATABASE_URL: postgresql://aegis:aegis@localhost:5432/aegis
           GOOGLE_API_KEY: test-key
+      # The backend job runs on SQLite, where these tests skip. Fails if any is
+      # skipped here (--fail-on-skip) or none are collected (pytest exit code 5).
+      - name: Run the PostgreSQL-only tests
+        run: python -m pytest -v -m postgresql --fail-on-skip
+        env:
+          DATABASE_URL: postgresql://aegis:aegis@localhost:5432/aegis
+          GOOGLE_API_KEY: test-key
 
   docs:
     runs-on: ubuntu-latest
