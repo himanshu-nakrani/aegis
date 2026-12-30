@@ -8,6 +8,10 @@ Alembic revision, so **migrate before the push that needs the migration**.
 
 1. **Root directory.** App → Settings → Build & Deploy → Root Directory:
    `backend`.
+   **Python.** Keep `backend/.python-version` set to `3.12`, matching CI and
+   the Dockerfile. FastAPI Cloud otherwise selects its latest stable Python;
+   the current dependency set resolves with binary wheels on 3.12 but not on
+   the builder's newer default.
 2. **Database.** Use Postgres 16+ with the `vector` extension available
    (migration 006 runs `CREATE EXTENSION IF NOT EXISTS vector`). SQLite does not
    work here: a new instance starts with an empty file.
