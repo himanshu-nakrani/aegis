@@ -481,14 +481,6 @@ export default function KnowledgePage() {
     onError: (error) => toast.error(error.message),
   });
 
-  const driveMutation = useMutation({
-    mutationFn: () => api.connectKnowledgeDrive(selectedId!),
-    onSuccess: (result) => {
-      window.location.assign(result.authorize_url);
-    },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "Google Drive is unavailable"),
-  });
-
   const queryMutation = useMutation({
     mutationFn: ({ scope, payload }: LibrarySearch) => api.queryKnowledgeBase(scope.id, payload),
     onSuccess: (result, search) =>
@@ -643,15 +635,6 @@ export default function KnowledgePage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={driveMutation.isPending}
-                    onClick={() => driveMutation.mutate()}
-                  >
-                    {driveMutation.isPending ? "Connecting…" : "Connect Google Drive"}
-                  </Button>
                   <Button
                     type="button"
                     variant="outline"

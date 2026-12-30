@@ -756,11 +756,6 @@ export const api = {
     }),
   reindexKnowledgeBase: (id: string) =>
     request<{ reindexed: number }>(`/api/knowledge/${id}/reindex`, { method: "POST" }),
-  connectKnowledgeDrive: (id: string) =>
-    request<{ authorize_url: string; binding: string; attempt_id: string }>(
-      `/api/knowledge/${id}/drive/connect`,
-      { method: "POST" }
-    ),
   queryKnowledgeBase: (
     id: string,
     payload: {
