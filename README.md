@@ -323,7 +323,7 @@ A ready-made `workflow_dispatch` GitHub Action lives at
 | Piece | Typical host |
 |-------|----------------|
 | Frontend | Vercel (`frontend/` root) |
-| Backend | Docker · Cloud Run · Railway · Fly |
+| Backend | FastAPI Cloud ([runbook](docs/deploy-fastapi-cloud.md)) · Docker · Cloud Run · Railway · Fly |
 | Worker | Headless container running `python worker.py` |
 | Database | Neon or any Postgres 16+ (with `pgvector` recommended) |
 
