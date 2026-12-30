@@ -83,6 +83,8 @@ interface CanvasSidebarProps {
   currentVersionId?: string;
   onSelectVersion: (version: WorkflowVersion) => void;
   onDiffHighlight?: (highlights: Record<string, DiffKind> | null) => void;
+  /** Unsaved canvas edits exist. */
+  dirty?: boolean;
 }
 
 const tabs: Array<{ id: CanvasSidebarTab; label: string; icon: React.ElementType }> = [
@@ -102,6 +104,7 @@ export function CanvasSidebar({
   currentVersionId,
   onSelectVersion,
   onDiffHighlight,
+  dirty,
 }: CanvasSidebarProps) {
   const sidebarId = useId();
   const [mountedTabs, setMountedTabs] = useState(() => new Set<CanvasSidebarTab>(["nodes", activeTab]));
@@ -233,6 +236,7 @@ export function CanvasSidebar({
                   currentVersionId={currentVersionId}
                   onSelectVersion={onSelectVersion}
                   onDiffHighlight={onDiffHighlight}
+                  dirty={dirty}
                 />
               </TabPanelFade>
             )}

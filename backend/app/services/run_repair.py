@@ -30,12 +30,15 @@ from app.services.draft_graph import (
     authoring_version,
     graph_hash,
 )
-from app.services.evaluation_fixtures import INTEGRATION_SCHEMAS, FixtureMismatch, FixtureReplay, get_set
+from app.services.evaluation_fixtures import (
+    INTEGRATION_SCHEMAS, FixtureCapture, FixtureMismatch, FixtureRecord, FixtureReplay, get_set,
+)
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
 from app.services.knowledge_revisions import KnowledgeAccessDenied, assert_revision_allowed
 from app.services.node_handlers import WorkflowInputError
 from app.services.paired_evidence import (
-    ComparisonMode, Evaluator, ExactBudget, POLICY, freeze_exact_cases, reduce_exact_pairs, score_pair,
+    ComparisonMode, Evaluator, ExactBudget, POLICY, collect_cases, freeze_exact_cases,
+    reduce_exact_pairs, score_pair,
 )
 from app.services.repair_review import context_inventory, resolve_evidence_prompts, review_graph
 from app.services.workflow_capabilities import validate_mcp_tool_bindings
@@ -47,6 +50,10 @@ READ_ONLY_NODE_TYPES = frozenset({
     "input_schema", "set_fields", "filter", "if", "switch", "memory_retrieve",
 })
 MODEL_NODE_TYPES = frozenset({"agent", "router", "classifier"})
+# Experiment analysis is absent on purpose: it has no model budget.
+MODEL_CHECK_PURPOSES = frozenset({"repair_validation", "release_check"})
+MODEL_TOKEN_LIMIT = 100_000
+CAPTURE_TIMEOUT_SECONDS = 120
 
 
 class ExecutionDeferred(Exception):
@@ -57,49 +64,104 @@ def _has_model_nodes(graph: dict) -> bool:
     return any((node.get("data") or {}).get("nodeType") in MODEL_NODE_TYPES for node in graph.get("nodes", []))
 
 
-def _blocked_nodes(graph: dict, *, fixtures: bool = False, allow_models: bool = True) -> list[str]:
-    blocked = []
-    nodes = {node["id"]: node.get("data") or {} for node in graph.get("nodes", [])}
+def _step_block(node: dict, nodes: dict[str, dict], *, fixtures: bool, allow_models: bool) -> str | None:
+    """Why a check cannot run this step, or None when it is safe to run."""
+    data = node.get("data") or {}
+    kind = data.get("nodeType")
 
-    def safe_agent_tool(ref: dict) -> bool:
+    def agent_tool_block(ref: dict) -> str | None:
         if not isinstance(ref, dict) or ref.get("kind") != "node" or ref.get("requireApproval"):
-            return False
+            return "unsupported_agent_tool"
         tool = nodes.get(ref.get("nodeId"), {})
-        return tool.get("nodeType") == "tool" and (
-            tool.get("toolType", "calculator") == "calculator" or (fixtures and tool.get("toolType") == "http")
-        )
+        tool_type = tool.get("toolType", "calculator")
+        if tool.get("nodeType") != "tool" or tool_type not in {"calculator", "http"}:
+            return "unsupported_agent_tool"
+        return "needs_recording" if tool_type == "http" and not fixtures else None
 
-    for node in graph.get("nodes", []):
-        data = node.get("data") or {}
-        kind = data.get("nodeType")
-        if kind in READ_ONLY_NODE_TYPES:
-            continue
-        if allow_models and kind in MODEL_NODE_TYPES:
-            provider = str(data.get("provider") or data.get("modelProvider") or "google").strip().lower()
-            model = str(data.get("model") or settings.gemini_model).strip()
-            if (
-                provider in {"google", "gemini"} and re.fullmatch(r"gemini-(?:2\.0|2\.5)-flash(?:-[a-z0-9-]+)?", model)
-                and not (data.get("apiBase") or data.get("api_base"))
-                and (not data.get("tools") or (kind == "agent" and all(safe_agent_tool(ref) for ref in data["tools"])))
-            ):
-                continue
-        if kind == "tool" and data.get("toolType", "calculator") == "calculator":
-            continue
-        if kind == "memory_store" and data.get("memoryPersistent") is False:
-            continue
-        if fixtures:
-            if kind == "integration" and str(data.get("integrationType") or "slack").lower() in INTEGRATION_SCHEMAS:
-                continue
-            if kind == "human_approval" or (kind == "tool" and data.get("toolType") == "http"):
-                continue
+    if kind in READ_ONLY_NODE_TYPES:
+        return None
+    if kind in MODEL_NODE_TYPES:
+        provider = str(data.get("provider") or data.get("modelProvider") or "google").strip().lower()
+        model = str(data.get("model") or settings.gemini_model).strip()
         if (
-            kind == "kb_retrieve"
-            and data.get("kbSource", "inline") == "inline"
-            and data.get("kbMethod", "bm25") in {"bm25", "keyword"}
+            not allow_models or provider not in {"google", "gemini"}
+            or not re.fullmatch(r"gemini-(?:2\.0|2\.5)-flash(?:-[a-z0-9-]+)?", model)
+            or data.get("apiBase") or data.get("api_base")
         ):
-            continue
-        blocked.append(node["id"])
-    return blocked
+            return "unsupported_model"
+        if data.get("tools"):
+            if kind != "agent":
+                return "unsupported_agent_tool"
+            blocks = {agent_tool_block(ref) for ref in data["tools"]} - {None}
+            return "unsupported_agent_tool" if "unsupported_agent_tool" in blocks else next(iter(blocks), None)
+        return None
+    if kind == "tool" and data.get("toolType", "calculator") == "calculator":
+        return None
+    if kind == "memory_store":
+        return None if data.get("memoryPersistent") is False else "persistent_memory"
+    if (
+        kind == "human_approval" or (kind == "tool" and data.get("toolType") == "http")
+        or (kind == "integration" and str(data.get("integrationType") or "slack").lower() in INTEGRATION_SCHEMAS)
+    ):
+        return None if fixtures else "needs_recording"
+    if kind == "kb_retrieve":
+        inline = data.get("kbSource", "inline") == "inline" and data.get("kbMethod", "bm25") in {"bm25", "keyword"}
+        return None if inline else "unsupported_knowledge"
+    return "unsupported_step"
+
+
+def _blocked_nodes(graph: dict, *, fixtures: bool = False, allow_models: bool = True) -> list[str]:
+    nodes = {node["id"]: node.get("data") or {} for node in graph.get("nodes", [])}
+    return [
+        node["id"] for node in graph.get("nodes", [])
+        if _step_block(node, nodes, fixtures=fixtures, allow_models=allow_models)
+    ]
+
+
+BLOCK_GUIDANCE = {
+    "needs_recording": "Supply a recorded response for this step, then run the check again.",
+    "unsupported_model": (
+        "Checks run only Gemini 2.0 Flash and 2.5 Flash models on the default endpoint. "
+        "Switch this step to one of them."
+    ),
+    "unsupported_agent_tool": (
+        "In a check, an agent can use only calculator and HTTP request tools that need no approval. "
+        "Remove its other tools."
+    ),
+    "persistent_memory": "This step writes memory that later runs read. Turn off persistence for it.",
+    "unsupported_knowledge": "Checks support only inline documents with keyword search. Switch this step to that source.",
+    "unsupported_step": "This step type can't run in a check. Remove it or replace it with a supported step.",
+}
+
+
+def blocked_steps(versions: dict[str, models.WorkflowVersion], *, fixtures: bool) -> list[dict]:
+    steps = []
+    for arm, version in versions.items():
+        nodes = {node["id"]: node.get("data") or {} for node in version.graph_json.get("nodes", [])}
+        for node in version.graph_json.get("nodes", []):
+            if reason := _step_block(node, nodes, fixtures=fixtures, allow_models=True):
+                data = nodes[node["id"]]
+                steps.append({
+                    "arm": arm, "version_number": version.version_number, "node_id": node["id"],
+                    "label": data.get("label") or node["id"], "node_type": data.get("nodeType"),
+                    "reason": reason, "message": BLOCK_GUIDANCE[reason],
+                })
+    return steps
+
+
+def check_requirements(versions: dict[str, models.WorkflowVersion]) -> dict:
+    """What a person must fix or supply before these versions can be checked."""
+    recorded = {}
+    for step in blocked_steps(versions, fixtures=False):
+        # An agent's HTTP tool is its own node, so list that node instead of the agent.
+        if step["reason"] == "needs_recording" and step["node_type"] not in MODEL_NODE_TYPES:
+            recorded[step["node_id"]] = {key: step[key] for key in ("node_id", "label", "node_type")}
+    uses_models = any(_has_model_nodes(version.graph_json) for version in versions.values())
+    return {
+        "blocked_steps": blocked_steps(versions, fixtures=True),
+        "recorded_steps": list(recorded.values()),
+        "uses_models": uses_models, "max_total_tokens": MODEL_TOKEN_LIMIT if uses_models else 0,
+    }
 
 
 class ModelBudgetExceeded(Exception):
@@ -406,7 +468,7 @@ def validation_sources_allowed(db: Session, validation: models.RunRepairValidati
 
 def execute_graph_text(
     version: models.WorkflowVersion, text: str, *,
-    fixture: FixtureReplay | None = None, timeout_seconds: float = 20,
+    fixture: FixtureReplay | FixtureCapture | None = None, timeout_seconds: float = 20,
     session_history: list[dict] | None = None,
     model_budget: ModelValidationBudget | None = None,
 ) -> str:
@@ -502,6 +564,19 @@ def execute_graph_text(
     return result
 
 
+def _check_budget(
+    budget: ExactBudget | None, versions: tuple[models.WorkflowVersion, ...], *, fixtures: bool,
+) -> ExactBudget | None:
+    uses_models = any(_has_model_nodes(version.graph_json) for version in versions)
+    if budget is not None and budget.max_total_cost_usd is not None and (
+        uses_models or any(_blocked_nodes(version.graph_json, fixtures=fixtures) for version in versions)
+    ):
+        raise HTTPException(422, {"code": "cost_estimate_unavailable"})
+    if uses_models and budget is None:
+        return ExactBudget(max_total_tokens=MODEL_TOKEN_LIMIT)
+    return budget
+
+
 def prepare_validation(
     db: Session,
     repair: models.RunRepair,
@@ -534,13 +609,7 @@ def prepare_validation(
     fixture_set = get_set(
         db, fixture_set_id=fixture_set_id, workflow_id=workflow.id, user_id=repair.user_id,
     ) if fixture_set_id else None
-    uses_models = any(_has_model_nodes(version.graph_json) for version in (base, candidate))
-    if budget is not None and budget.max_total_cost_usd is not None and (
-        uses_models or any(_blocked_nodes(version.graph_json, fixtures=fixture_set is not None) for version in (base, candidate))
-    ):
-        raise HTTPException(422, {"code": "cost_estimate_unavailable"})
-    if uses_models and budget is None:
-        budget = ExactBudget(max_total_tokens=100_000)
+    budget = _check_budget(budget, (base, candidate), fixtures=fixture_set is not None)
     snapshot, _ = freeze_exact_cases(
         db, run=run, workflow=workflow, expected_output=expected_output,
         dataset_id=dataset_id, dataset_revision=dataset_revision, fixture_set=fixture_set, budget=budget,
@@ -564,10 +633,12 @@ def prepare_validation(
     return validation
 
 
-def prepare_release_check(
-    db: Session, repair: models.RunRepair, *, dataset_id: UUID, dataset_revision: int,
-) -> models.RunRepairValidation:
-    workflow = db.query(models.Workflow).filter_by(id=repair.workflow_id, user_id=repair.user_id).with_for_update().first()
+def release_versions(
+    db: Session, repair: models.RunRepair, *, lock: bool = False,
+) -> tuple[models.Workflow, models.WorkflowVersion, models.WorkflowVersion]:
+    """The workflow, its published baseline (the draft itself on a first release), and the current draft."""
+    query = db.query(models.Workflow).filter_by(id=repair.workflow_id, user_id=repair.user_id)
+    workflow = (query.with_for_update() if lock else query).first()
     if (
         workflow is None or repair.state != "adopted" or not repair.candidate_version_id
     ):
@@ -577,6 +648,18 @@ def prepare_release_check(
     base = db.get(models.WorkflowVersion, workflow.published_version_id) if workflow.published_version_id else candidate
     if candidate is None or base is None or adopted is None or candidate.version_number < adopted.version_number:
         raise HTTPException(409, {"code": "release_version_unavailable"})
+    return workflow, base, candidate
+
+
+def prepare_release_check(
+    db: Session, repair: models.RunRepair, *, dataset_id: UUID, dataset_revision: int,
+    fixture_set_id: UUID | None = None, budget: ExactBudget | None = None,
+) -> models.RunRepairValidation:
+    workflow, base, candidate = release_versions(db, repair, lock=True)
+    fixture_set = get_set(
+        db, fixture_set_id=fixture_set_id, workflow_id=workflow.id, user_id=repair.user_id,
+    ) if fixture_set_id else None
+    budget = _check_budget(budget, (base, candidate), fixtures=fixture_set is not None)
     binding = {
         "policy": "repair_release_exact_v1",
         "draft_revision": workflow.draft_revision,
@@ -586,6 +669,7 @@ def prepare_release_check(
     snapshot, _ = freeze_exact_cases(
         db, run=None, workflow=workflow, expected_output=None, dataset_id=dataset_id,
         dataset_revision=dataset_revision, purpose="release_check", release_binding=binding,
+        fixture_set=fixture_set, budget=budget,
     )
     validation = models.RunRepairValidation(
         repair_id=repair.id, candidate_version_id=candidate.id,
@@ -599,39 +683,179 @@ def prepare_release_check(
     return validation
 
 
-def require_release_check(
-    db: Session, workflow: models.Workflow, version: models.WorkflowVersion, check_id: UUID | None,
-) -> None:
+def _needs_release_check(db: Session, workflow: models.Workflow, version: models.WorkflowVersion) -> bool:
     adopted = db.query(models.RunRepair.id).join(
         models.WorkflowVersion, models.WorkflowVersion.id == models.RunRepair.candidate_version_id,
     ).filter(
         models.RunRepair.workflow_id == workflow.id, models.RunRepair.adopted_at.is_not(None),
         models.WorkflowVersion.version_number <= version.version_number,
     ).first()
-    if version.version_kind != "repair_candidate" and adopted is None:
-        return
-    check = db.get(models.RunRepairValidation, check_id) if check_id else None
+    return version.version_kind == "repair_candidate" or adopted is not None
+
+
+def release_check_problem(
+    db: Session, workflow: models.Workflow, version: models.WorkflowVersion,
+    check: models.RunRepairValidation | None,
+) -> str | None:
+    """Why this check cannot authorize publishing this version, or None when it can."""
     repair = db.get(models.RunRepair, check.repair_id) if check else None
     if not check or not repair or repair.workflow_id != workflow.id or repair.user_id != workflow.user_id:
-        raise HTTPException(409, {"code": "release_check_required"})
+        return "check_missing"
     snapshot = db.get(models.EvaluationSnapshot, check.evaluation_snapshot_id)
     plan = snapshot.plan_json or {} if snapshot else {}
     binding = plan.get("release_binding", {})
-    now = datetime.now(timezone.utc)
-    created = check.created_at.replace(tzinfo=timezone.utc) if check.created_at.tzinfo is None else check.created_at
     if (
-        repair.state != "adopted" or check.status != "passed" or check.candidate_version_id != version.id
-        or workflow.draft_version_id != version.id or not snapshot or snapshot.user_id != workflow.user_id
+        repair.state != "adopted" or not snapshot or snapshot.user_id != workflow.user_id
         or plan.get("content_unavailable") or plan.get("purpose") != "release_check"
         or binding.get("policy") != "repair_release_exact_v1"
-        or binding.get("draft_revision") != workflow.draft_revision or now - created > timedelta(days=1)
-        or binding.get("published_version_id") != (str(workflow.published_version_id) if workflow.published_version_id else None)
-        or not dependencies_current(db, check, workflow)
     ):
-        raise HTTPException(409, {"code": "release_check_required"})
+        return "check_missing"
+    if (
+        check.candidate_version_id != version.id or workflow.draft_version_id != version.id
+        or binding.get("draft_revision") != workflow.draft_revision
+    ):
+        return "draft_changed"
+    if check.status != "passed":
+        return "check_not_passed"
+    created = check.created_at.replace(tzinfo=timezone.utc) if check.created_at.tzinfo is None else check.created_at
+    if datetime.now(timezone.utc) - created > timedelta(days=1):
+        return "check_expired"
+    if binding.get("published_version_id") != (
+        str(workflow.published_version_id) if workflow.published_version_id else None
+    ):
+        return "published_version_changed"
+    if not dependencies_current(db, check, workflow):
+        return "dependencies_changed"
     dataset = db.get(models.Dataset, snapshot.dataset_id)
     if dataset is None or dataset.user_id != workflow.user_id or dataset.revision != snapshot.dataset_revision:
-        raise HTTPException(409, {"code": "release_check_required"})
+        return "dataset_changed"
+    return None
+
+
+def require_release_check(
+    db: Session, workflow: models.Workflow, version: models.WorkflowVersion, check_id: UUID | None,
+) -> None:
+    if not _needs_release_check(db, workflow, version):
+        return
+    check = db.get(models.RunRepairValidation, check_id) if check_id else None
+    if problem := release_check_problem(db, workflow, version, check):
+        raise HTTPException(409, {"code": "release_check_required", "reason": problem})
+
+
+def _release_checks(db: Session, workflow: models.Workflow):
+    rows = db.query(models.RunRepairValidation).join(
+        models.RunRepair, models.RunRepair.id == models.RunRepairValidation.repair_id,
+    ).filter(
+        models.RunRepair.workflow_id == workflow.id, models.RunRepair.state == "adopted",
+    ).order_by(models.RunRepairValidation.created_at.desc(), models.RunRepairValidation.id.desc())
+    for row in rows:
+        snapshot = db.get(models.EvaluationSnapshot, row.evaluation_snapshot_id)
+        if snapshot is not None and (snapshot.plan_json or {}).get("purpose") == "release_check":
+            yield row
+
+
+def release_status(db: Session, workflow: models.Workflow, version: models.WorkflowVersion) -> dict:
+    """Whether publishing this version needs a check, and where the user can get one."""
+    required = _needs_release_check(db, workflow, version)
+    is_draft = workflow.draft_version_id == version.id
+    repair = passing = None
+    if required:
+        repairs = db.query(models.RunRepair).filter_by(workflow_id=workflow.id, user_id=workflow.user_id)
+        repair = repairs.join(
+            models.WorkflowVersion, models.WorkflowVersion.id == models.RunRepair.candidate_version_id,
+        ).filter(
+            models.RunRepair.state == "adopted", models.WorkflowVersion.version_number <= version.version_number,
+        ).order_by(models.RunRepair.adopted_at.desc()).first()
+        if not is_draft:
+            # Only the draft can be checked, so an unadopted candidate leads to its own repair.
+            repair = repairs.filter_by(candidate_version_id=version.id).first() or repair
+        passing = next((
+            row for row in _release_checks(db, workflow)
+            if release_check_problem(db, workflow, version, row) is None
+        ), None)
+    return {
+        "required": required, "version_id": str(version.id), "version_number": version.version_number,
+        "is_current_draft": is_draft, "is_published": workflow.published_version_id == version.id,
+        "repair_id": str(repair.id) if repair else None,
+        "repair_adopted": repair is not None and repair.state == "adopted",
+        "passing_check_id": str(passing.id) if passing else None,
+    }
+
+
+def repair_release(db: Session, repair: models.RunRepair) -> dict | None:
+    """Release state for an adopted repair. It describes the current draft, not the adopted candidate."""
+    try:
+        workflow, base, draft = release_versions(db, repair)
+    except HTTPException:
+        return None
+    latest = next((row for row in _release_checks(db, workflow) if row.repair_id == repair.id), None)
+    return {
+        **release_status(db, workflow, draft),
+        **check_requirements({"candidate": draft} if base.id == draft.id else {"base": base, "candidate": draft}),
+        "latest_check_id": str(latest.id) if latest else None,
+        "latest_check_problem": release_check_problem(db, workflow, draft, latest) if latest else None,
+    }
+
+
+def capture_fixture_requests(
+    db: Session, repair: models.RunRepair, *, purpose: str, dataset_id: UUID | None,
+    dataset_revision: int | None, records: list[FixtureRecord], expected_output: str | None = None,
+    evaluator: Evaluator = "exact", history_hash: str | None = None,
+) -> dict:
+    """List the external requests a check would make, without sending or storing any of them."""
+    run = None
+    if purpose == "release_check":
+        history_hash = None
+        workflow, base, candidate = release_versions(db, repair)
+        versions = {"base": base, "candidate": candidate} if workflow.published_version_id else {"candidate": candidate}
+    else:
+        require_current_base(db, repair)
+        workflow = db.get(models.Workflow, repair.workflow_id)
+        run = db.get(models.WorkflowRun, repair.source_run_id) if repair.source_run_id else None
+        base = db.get(models.WorkflowVersion, repair.base_version_id)
+        candidate = db.get(models.WorkflowVersion, repair.candidate_version_id) if repair.candidate_version_id else None
+        if run is None or base is None or candidate is None:
+            raise HTTPException(status_code=409, detail="Repair evidence is incomplete")
+        versions = {"base": base, "candidate": candidate}
+    if blocked := blocked_steps(versions, fixtures=True):
+        raise HTTPException(409, {"code": "unsafe_graph", "blocked_steps": blocked})
+    cases, _ = collect_cases(
+        db, run=run, workflow=workflow, expected_output=expected_output, dataset_id=dataset_id,
+        dataset_revision=dataset_revision, evaluator=evaluator, history_hash=history_hash,
+    )
+    frozen = {arm: models.WorkflowVersion(
+        id=version.id, workflow_id=version.workflow_id,
+        graph_json=deepcopy(resolve_evidence_prompts(db, workflow.user_id, version.graph_json)),
+    ) for arm, version in versions.items()}
+    # Drop the row locks before running. Nothing below reads this session.
+    db.rollback()
+
+    budget = ModelValidationBudget(MODEL_TOKEN_LIMIT) if any(
+        _has_model_nodes(version.graph_json) for version in frozen.values()
+    ) else None
+    deadline = monotonic() + CAPTURE_TIMEOUT_SECONDS
+    calls, unfinished, stopped = [], [], None
+    for ordinal, (_, _, case, metadata) in enumerate(cases, start=1):
+        for arm, version in frozen.items():
+            capture = FixtureCapture(records, ordinal, case["input"], arm)
+            try:
+                if deadline <= monotonic():
+                    raise TimeoutError()
+                execute_graph_text(
+                    version, case["input"], fixture=capture, timeout_seconds=deadline - monotonic(),
+                    session_history=deepcopy(metadata.get("session_history")) or None, model_budget=budget,
+                )
+            except TimeoutError:
+                stopped = "timeout"
+            except ModelBudgetExceeded:
+                stopped = "token_budget_exceeded"
+            except Exception:
+                # A placeholder answer can break a later step. Answering and refreshing gets further.
+                unfinished.append({"case_ordinal": ordinal, "arm": arm})
+            calls.extend(dict(call, input=case["input"]) for call in capture.calls)
+            if stopped:
+                return {"calls": calls, "unfinished": unfinished, "stopped": stopped}
+    return {"calls": calls, "unfinished": unfinished, "stopped": None}
 
 
 def execute_validation(
@@ -652,6 +876,9 @@ def execute_validation(
         arm: models.WorkflowVersion(
             id=manifest.workflow_version_id, workflow_id=manifest.workflow_id,
             graph_json=manifest.resolved_graph_json,
+            version_number=db.query(models.WorkflowVersion.version_number).filter_by(
+                id=manifest.workflow_version_id,
+            ).scalar(),
         ) for arm, manifest in manifests.items()
     }
     execute = runner or _default_runner
@@ -680,7 +907,7 @@ def execute_validation(
     uses_models = any(_has_model_nodes(version.graph_json) for version in versions.values())
     model_budget = ModelValidationBudget(
         budget.max_total_tokens, validation.summary_json.get("budget", {}).get("reserved_tokens", 0),
-    ) if uses_models and plan.get("purpose") == "repair_validation" else None
+    ) if uses_models and plan.get("purpose") in MODEL_CHECK_PURPOSES else None
 
     def budget_report() -> dict:
         return {
@@ -701,7 +928,11 @@ def execute_validation(
     elif not validation_sources_allowed(db, validation):
         summary = {"reason": "source_revoked", "content_unavailable": True}
     elif any(blocked.values()):
-        summary.update(reason="unsafe_graph", blocked_nodes=blocked)
+        arms = versions if versions["base"].id != versions["candidate"].id else {"candidate": versions["candidate"]}
+        summary.update(
+            reason="unsafe_graph", blocked_nodes=blocked,
+            blocked_steps=blocked_steps(arms, fixtures=fixture_set is not None),
+        )
     elif fixture_set and fixture_set.content_hash != plan["fixture_hash"]:
         summary["reason"] = "fixture_changed"
     elif plan["evaluator"] == "exact" and any(item.expected_output is None for item in items):
@@ -727,7 +958,7 @@ def execute_validation(
                         options["model_budget"] = model_budget
                     if history := (item.case_metadata_json or {}).get("session_history"):
                         options["session_history"] = deepcopy(history)
-                    fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text) if fixture_set else None
+                    fixture = FixtureReplay(fixture_set.records_json, item.ordinal, item.input_text, arm) if fixture_set else None
                     if fixture is not None:
                         options["fixture"] = fixture
                     try:
@@ -752,6 +983,9 @@ def execute_validation(
                 break
             except FixtureMismatch:
                 status, summary["reason"] = "incomplete", "fixture_mismatch"
+                summary["fixture_mismatch"] = {
+                    "case_ordinal": item.ordinal, "arm": arm, "node_id": fixture.mismatched_node,
+                }
                 break
             except ExecutionDeferred:
                 status, summary["reason"] = "incomplete", "execution_deferred"

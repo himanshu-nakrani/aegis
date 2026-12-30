@@ -74,11 +74,14 @@ export interface GuardrailPolicyUpdate {
  *  branch on specific HTTP codes (e.g. 413 for upload size caps). */
 export class ApiRequestError extends Error {
   readonly status: number;
+  /** Finer-grained cause some error codes carry, such as why a release check doesn't apply. */
+  readonly reason?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, reason?: string) {
     super(message);
     this.name = "ApiRequestError";
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -97,6 +100,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!response.ok) {
     const text = await response.text();
     let message = text;
+    let reason: string | undefined;
     if (text) {
       try {
         const parsed = JSON.parse(text);
@@ -110,6 +114,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
           typeof parsed.detail.code === "string"
         ) {
           message = parsed.detail.code;
+          if (typeof parsed.detail.reason === "string") reason = parsed.detail.reason;
         } else if (parsed && Array.isArray(parsed.detail)) {
           // O9: FastAPI 422 sends detail as [{loc, msg, type, ...}] — join the
           // human-readable pieces so toasts don't render raw JSON/HTML.
@@ -129,7 +134,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
         }
       }
     }
-    throw new ApiRequestError(response.status, message || `Request failed: ${response.status}`);
+    throw new ApiRequestError(response.status, message || `Request failed: ${response.status}`, reason);
   }
 
   // 204 No Content (and other empty bodies) have nothing to parse.
@@ -1157,10 +1162,21 @@ export const api = {
         acknowledge_unvalidated: adoptionMode === "unvalidated",
       }),
     }),
-  createReleaseCheck: (repairId: string, datasetId: string, datasetRevision: number) =>
-    request<ReleaseCheckResult>(`/api/run-repairs/${repairId}/release-checks`, {
+  createReleaseCheck: (repairId: string, datasetId: string, datasetRevision: number, fixtureSetId?: string) =>
+    request<RepairValidation>(`/api/run-repairs/${repairId}/release-checks`, {
       method: "POST",
-      body: JSON.stringify({ dataset_id: datasetId, dataset_revision: datasetRevision }),
+      body: JSON.stringify({ dataset_id: datasetId, dataset_revision: datasetRevision, fixture_set_id: fixtureSetId }),
+    }),
+  getReleaseStatus: (workflowId: string, versionId: string) =>
+    request<ReleaseStatus>(`/api/workflows/${workflowId}/release-status?version_id=${versionId}`),
+  /** List the outside requests a check would make. Nothing is sent. */
+  captureFixtureRequests: (repairId: string, options: FixtureRequestOptions & { records: FixtureRecord[] }) =>
+    request<FixtureRequests>(`/api/run-repairs/${repairId}/fixture-requests`, {
+      method: "POST", body: JSON.stringify(options),
+    }),
+  createFixtureSet: (workflowId: string, records: FixtureRecord[]) =>
+    request<{ id: string; content_hash: string }>(`/api/workflows/${workflowId}/evaluation-fixture-sets`, {
+      method: "POST", body: JSON.stringify({ records }),
     }),
   getRunLlmCalls: (id: string) => request<LlmCall[]>(`/api/runs/${id}/llm-calls`),
   // Datasets & experiments
@@ -1790,6 +1806,73 @@ export interface RepairValidationOptions {
   dataset_id: string;
   dataset_revision: number;
   history_hash?: string;
+  fixture_set_id?: string;
+}
+
+/** A step a check refuses to run in one of the two versions it compares. */
+export interface BlockedCheckStep {
+  arm: "base" | "candidate";
+  version_number: number;
+  node_id: string;
+  label: string;
+  node_type: string;
+  reason: string;
+  message: string;
+}
+
+export type RecordedStep = Pick<BlockedCheckStep, "node_id" | "label" | "node_type">;
+
+export interface CheckRequirements {
+  blocked_steps: BlockedCheckStep[];
+  recorded_steps: RecordedStep[];
+  uses_models: boolean;
+  max_total_tokens: number;
+}
+
+export interface ReleaseStatus {
+  required: boolean;
+  version_id: string;
+  version_number: number;
+  is_current_draft: boolean;
+  is_published: boolean;
+  repair_id: string | null;
+  repair_adopted: boolean;
+  passing_check_id: string | null;
+}
+
+export type RepairRelease = ReleaseStatus & CheckRequirements & {
+  latest_check_id: string | null;
+  latest_check_problem: string | null;
+};
+
+export interface FixtureCall {
+  case_ordinal: number;
+  input_hash: string;
+  input: string;
+  ordinal: number;
+  node_id: string;
+  arm: "base" | "candidate";
+  tool: "slack" | "discord" | "email" | "postgres" | "http" | "human_approval";
+  schema_version: string;
+  request: Record<string, unknown>;
+}
+
+/** A call plus its answer, flattened into the backend's per-tool record schema. */
+export type FixtureRecord = Omit<FixtureCall, "input" | "request"> & Record<string, unknown>;
+
+export interface FixtureRequestOptions {
+  purpose: "repair_validation" | "release_check";
+  dataset_id: string;
+  dataset_revision: number;
+  expected_output?: string;
+  evaluator?: RepairValidationOptions["evaluator"];
+  history_hash?: string;
+}
+
+export interface FixtureRequests {
+  calls: FixtureCall[];
+  unfinished: { case_ordinal: number; arm: "base" | "candidate" }[];
+  stopped: string | null;
 }
 
 export interface RepairProposal {
@@ -1805,6 +1888,8 @@ export interface RepairValidation {
   snapshot_id: string;
   base_manifest_id: string;
   candidate_manifest_id: string;
+  candidate_version_id: string;
+  candidate_version_number: number | null;
   summary: {
     reason?: string;
     evaluator?: RepairValidationOptions["evaluator"];
@@ -1826,6 +1911,8 @@ export interface RepairValidation {
     regression_cases?: number;
     regressed_cases?: number[];
     blocked_nodes?: Record<string, string[]>;
+    blocked_steps?: BlockedCheckStep[];
+    fixture_mismatch?: { case_ordinal: number; arm: "base" | "candidate"; node_id: string | null };
     cases?: {
       ordinal: number;
       origin: string;
@@ -1852,16 +1939,10 @@ export interface RunRepairDetail extends RunRepair {
   proposal: RepairProposal | null;
   diagnosis_job: RepairDiagnosisJob | null;
   validations: RepairValidation[];
-}
-
-export interface ReleaseCheckResult {
-  id: string;
-  status: string;
-  publishable: boolean;
-  summary: RepairValidation["summary"];
-  snapshot_id: string;
-  base_manifest_id: string;
-  candidate_manifest_id: string;
+  /** Present once adopted. Describes the current draft, which may be newer than the candidate. */
+  release?: RepairRelease | null;
+  /** Present while an unadopted candidate can still be validated. */
+  validation_requirements?: CheckRequirements;
 }
 
 export interface KnowledgeSource {

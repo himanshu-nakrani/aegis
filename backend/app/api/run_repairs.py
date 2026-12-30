@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -23,6 +23,8 @@ from app.services.run_repair import (
     _repair,
     add_proposal,
     adopt,
+    capture_fixture_requests,
+    check_requirements,
     create_candidate,
     execute_graph_text,
     open_repair,
@@ -30,6 +32,8 @@ from app.services.run_repair import (
     prepare_validation,
     public_repair,
     record_context,
+    release_status,
+    repair_release,
     require_current_base,
     validation_sources_allowed,
 )
@@ -81,10 +85,24 @@ class ReleaseCheckBody(BaseModel):
 
     dataset_id: UUID
     dataset_revision: int = Field(ge=0)
+    fixture_set_id: UUID | None = None
+    budget: ExactBudget | None = None
 
 
 class FixtureSetBody(BaseModel):
-    records: list[FixtureRecord] = Field(min_length=1, max_length=3200)
+    records: list[FixtureRecord] = Field(max_length=6400)
+
+
+class FixtureRequestsBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    purpose: Literal["repair_validation", "release_check"]
+    dataset_id: UUID | None = None
+    dataset_revision: int | None = Field(default=None, ge=0)
+    expected_output: str | None = None
+    evaluator: Evaluator = "exact"
+    history_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    records: list[FixtureRecord] = Field(default_factory=list, max_length=6400)
 
 
 @fixture_router.post("/{workflow_id}/evaluation-fixture-sets", status_code=201)
@@ -97,6 +115,19 @@ def post_fixture_set(
     response = {"id": str(fixtures.id), "content_hash": fixtures.content_hash}
     db.commit()
     return response
+
+
+@fixture_router.get("/{workflow_id}/release-status")
+def get_release_status(
+    workflow_id: UUID, version_id: UUID,
+    db: Session = Depends(get_db),
+    user_id: UUID = Depends(get_current_user_id),
+):
+    workflow = db.query(models.Workflow).filter_by(id=workflow_id, user_id=user_id).first()
+    version = db.query(models.WorkflowVersion).filter_by(id=version_id, workflow_id=workflow_id).first()
+    if workflow is None or version is None:
+        raise HTTPException(404, "Version not found")
+    return release_status(db, workflow, version)
 
 
 @router.post("", status_code=201)
@@ -147,6 +178,11 @@ def get_repair(
         editable_fields=editable_config(base.graph_json, db=db, owner_id=repair.user_id),
         proposal=_proposal_out(db, repair, base.graph_json, workflow.knowledge_access_generation),
     )
+    if repair.state == "adopted":
+        body["release"] = repair_release(db, repair)
+    elif repair.candidate_version_id:
+        candidate = db.get(models.WorkflowVersion, repair.candidate_version_id)
+        body["validation_requirements"] = check_requirements({"base": base, "candidate": candidate})
     return body
 
 
@@ -332,6 +368,15 @@ def get_validation_context(
     return preview_session_history(run)
 
 
+@router.post("/{repair_id}/fixture-requests")
+def post_fixture_requests(
+    repair_id: UUID, payload: FixtureRequestsBody,
+    db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id),
+):
+    options = payload.model_dump(exclude={"records"})
+    return capture_fixture_requests(db, _repair(db, user_id, repair_id), records=payload.records, **options)
+
+
 @router.post("/{repair_id}/release-checks", status_code=201)
 def post_release_check(
     repair_id: UUID, payload: ReleaseCheckBody,
@@ -340,12 +385,15 @@ def post_release_check(
 ):
     repair = _repair(db, user_id, repair_id)
     key = f"release:{idempotency_key}" if idempotency_key else None
-    payload_hash = graph_hash(payload.model_dump(mode="json")) if key else None
+    payload_hash = graph_hash(payload.model_dump(mode="json", exclude_none=True)) if key else None
     if key:
         existing = repair_jobs.find_retry(db, repair, key, payload_hash)
         if existing:
             return _validation_out(db, existing)
-    validation = prepare_release_check(db, repair, dataset_id=payload.dataset_id, dataset_revision=payload.dataset_revision)
+    validation = prepare_release_check(
+        db, repair, dataset_id=payload.dataset_id, dataset_revision=payload.dataset_revision,
+        fixture_set_id=payload.fixture_set_id, budget=payload.budget,
+    )
     repair_jobs.enqueue(db, repair, validation, key=key, payload_hash=payload_hash)
     check_id = validation.id
     db.commit()
@@ -361,6 +409,10 @@ def _validation_out(db: Session, validation: models.RunRepairValidation) -> dict
         "id": str(validation.id),
         "status": validation.status if allowed else "incomplete",
         "publishable": False,
+        "candidate_version_id": str(validation.candidate_version_id),
+        "candidate_version_number": db.query(models.WorkflowVersion.version_number).filter_by(
+            id=validation.candidate_version_id,
+        ).scalar(),
         "summary": validation.summary_json if allowed else {"reason": "source_revoked", "content_unavailable": True},
         "snapshot_id": str(validation.evaluation_snapshot_id),
         "base_manifest_id": str(validation.base_manifest_id),

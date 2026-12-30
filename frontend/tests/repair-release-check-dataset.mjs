@@ -164,7 +164,7 @@ async function checkViewport(browser, viewport) {
 
     await page.goto(`${frontend}/workflows/${workflow.id}/repairs/${repair.id}`);
     const panel = page.locator("div.rounded.border.border-border.p-3").filter({
-      has: page.getByText("Publish evaluated version", { exact: true }),
+      has: page.getByText("Check draft v2", { exact: true }),
     });
     await panel.waitFor();
 

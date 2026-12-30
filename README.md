@@ -355,7 +355,9 @@ For signed webhooks, concatenate UTF-8 `POST\n{request_path}\n{deployment_id}\n{
 
 Hosted chat (`/chat/[deploymentId]`) uses the Next.js `/api/chat/session` endpoint, which exchanges a scoped chat token with the backend and sets an HTTP-only session cookie. The UI calls Next.js `/api/chat/invoke`, which forwards the session token to FastAPI to invoke the pinned version.
 
-**Fix this run** opens an eval-backed repair. After paired validation and adoption, publishing a repair candidate or a version at or after an adopted repair requires a passing release check bound to the current draft, baseline publication, and dependencies. Supply its `release_check_id` when publishing; an ordinary experiment gate does not replace it.
+**Fix this run** opens an eval-backed repair. After paired validation and adoption, publishing a repair candidate or a version at or after an adopted repair requires a passing release check bound to the current draft, baseline publication, and dependencies. The check always covers the current draft, so editing after adoption needs a new check. Run it from the repair page; the canvas and version-history **Publish** buttons use a passing check automatically and otherwise link to that page. API callers supply its `release_check_id` when publishing; an ordinary experiment gate does not replace it.
+
+Release checks run Gemini Flash agent, router and classifier steps for real within a 100,000-token limit. Slack, Discord, email, Postgres, HTTP and approval steps never go live: supply recorded responses on the repair page and the check replays them. Code, guardrail, evaluation, loop and sub-workflow steps are refused, and the page names each one.
 
 ---
 

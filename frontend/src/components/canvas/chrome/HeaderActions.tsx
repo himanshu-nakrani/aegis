@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Compass, Download, MoreHorizontal, Rocket, Save, Upload } from "lucide-react";
 
 import { startCanvasTour } from "@/components/onboarding/CanvasTour";
 import { DeploySheet } from "@/components/canvas/chrome/DeploySheet";
+import { usePublishVersion } from "@/components/canvas/use-publish-version";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -16,14 +16,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api, ApiRequestError } from "@/lib/api";
-import { queryKeys } from "@/lib/query-keys";
 import { toast } from "sonner";
 import { formatShortcutKeys } from "@/lib/shortcuts";
 
 export function HeaderActions({
   workflowId,
   versionId,
+  dirty,
   onSave,
   onSaveAsNew,
   onImport,
@@ -35,6 +34,8 @@ export function HeaderActions({
   workflowId?: string;
   /** Active/current version to publish. When absent, Publish is disabled. */
   versionId?: string;
+  /** Unsaved canvas edits exist. */
+  dirty?: boolean;
   onSave: () => void;
   onSaveAsNew: () => void;
   onImport: () => void;
@@ -43,33 +44,12 @@ export function HeaderActions({
   disabled?: boolean;
 }) {
   const [deployOpen, setDeployOpen] = React.useState(false);
-  const queryClient = useQueryClient();
-
-  const publish = useMutation({
-    mutationFn: () => {
-      if (!workflowId || !versionId) {
-        throw new Error("Save a version before publishing.");
-      }
-      return api.publishVersion(workflowId, versionId);
-    },
-    onSuccess: (data) => {
-      toast.success(`Published v${data.published_version_number}`);
-      if (workflowId) {
-        // Keep VersionHistory / DeploySheet / any getPublished consumer in sync.
-        void queryClient.invalidateQueries({ queryKey: queryKeys.published(workflowId) });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.deployDescriptor(workflowId) });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.workflow(workflowId) });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
-      }
+  const { publish, publishingId, dialog } = usePublishVersion({
+    workflowId,
+    dirty,
+    onPublished: (versionNumber) => {
+      toast.success(`Published v${versionNumber}`);
       setDeployOpen(true);
-    },
-    onError: (error) => {
-      let message = error instanceof Error ? error.message : "Failed to publish version";
-      // Check for release check required error (409 with code release_check_required)
-      if (error instanceof ApiRequestError && error.status === 409 && error.message === "release_check_required") {
-        message = "A passing release check is required to publish this version. Open the repair to run a release check first.";
-      }
-      toast.error(message);
     },
   });
 
@@ -97,11 +77,11 @@ export function HeaderActions({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => publish.mutate()}
-            disabled={disabled || !canPublish || publish.isPending}
+            onClick={() => { if (versionId) void publish(versionId); }}
+            disabled={disabled || !canPublish || publishingId !== null}
           >
             <Rocket className="h-4 w-4" />
-            {publish.isPending ? "Publishing…" : "Publish"}
+            {publishingId !== null ? "Publishing…" : "Publish"}
           </Button>
         </TooltipTrigger>
         <TooltipContent>
@@ -150,6 +130,8 @@ export function HeaderActions({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {dialog}
 
       {workflowId ? (
         <DeploySheet
