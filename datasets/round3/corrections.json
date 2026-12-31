@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T22:45:09Z",
+  "generated_at": "2026-12-31T22:47:06Z",
   "id_high_water": {
     "record_validation": 12000,
     "security_regression": 10000,
@@ -597,14 +597,14 @@
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
     "Approved record-validation ranges currently total 12,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record/planning/MCP-record sampling and calibration limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
-    "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. C v3 was subsequently rejected for Trigger provenance, End serialization, final-output, and resume-pin defects. No workflow range is currently approved; v4 requires new provenance sidecars and independent literal review at or after wt-005001 and batch 6.",
+    "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. C v3 was rejected for provenance/serialization/final-output/resume defects; C v4 was rejected for 447 actual node-output contradictions in 267 records and 97 incorrect terminal indices. The exact C v5 candidate/manifest/audit set is approved for a fresh-ID replacement at wt-005001/batch 6 pending append; no workflow records are currently committed.",
     "The restricted C3 fuzz release has 4,567/5,000 normalized template matches (91.34%) against rejected C/C2 derivatives, while exact canonical and schema/payload-pair overlap is zero. C/C2 and all other fuzz shards remain rejected; materialized boundaries are required and no accepted exact-1 MiB claim is made.",
     "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; every range and hash is recorded individually."
   ],
   "security_append_status": "complete_approved_10000",
   "record_validation_append_status": "approved_12000_complete_default_deny",
   "mcp_fuzzing_append_status": "approved_5000_complete_default_deny",
-  "workflow_append_status": "removed_literal_contract_qa_reject",
+  "workflow_append_status": "approved_v5_fresh_id_replacement_pending",
   "review_status": "hold_workflow_v4_replacement_and_other_reviews",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
   "batch_numbering": "Batch numbers are lifetime epochs persisted in batch_high_water, not derived from current file count. Commit-subject total M is the current file record count.",
