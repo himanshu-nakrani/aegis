@@ -1,11 +1,9 @@
 {
   "allowed_shards": ["r1_routing"],
   "allowed_files": {
-    "r1_routing/batch-0005.jsonl": "6e168ca98f524196254db60167bf708ff2f0995df1827baf301b63b53e87fd98",
-    "r1_routing/batch-0008.jsonl": "ed84a5b0e1a17cbf186c75c529366bdc26f2bd395f584fdc0fac1363b5856d70",
     "r1_routing/batch-0009.jsonl": "f2c8ec427e3311f4615690ef7c22d9dd604abe1aa4018f23bb1f19004de41b63"
   },
-  "reason": "Only limited-approved routing batches 0005, 0008, and 0009 are released. Every other new record-validation file remains default-denied pending exact-file semantic QA clearance.",
+  "reason": "Only remaining limited-approved routing batch 0009 is released; batches 0005 and 0008 are appended and denied for reappend. Every other new record-validation file remains default-denied.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -47,10 +45,10 @@
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
   "current_committed": {
-    "records": 2000,
-    "id_high_water": 2000,
-    "batch_high_water": 2,
-    "next_id": "rv-002001",
-    "next_batch": 3
+    "records": 4000,
+    "id_high_water": 4000,
+    "batch_high_water": 4,
+    "next_id": "rv-004001",
+    "next_batch": 5
   }
 }

@@ -1,20 +1,14 @@
 {
-  "allowed_shards": ["fuzz_c3"],
-  "allowed_files": {
-    "fuzz_c3/batch-0001.jsonl": "a16b45c08aaf534da8d946ce8a0386ff940b6751284119385f448e47ba2d7f5e",
-    "fuzz_c3/batch-0002.jsonl": "7a34f9afd3b60fbb93e82f5791dc05b895dc89f46762167e9a965e644490df83",
-    "fuzz_c3/batch-0003.jsonl": "bcc9dafddf03e91b5731c12dc2aec6da8d1eab26257c031fbc93b6d6f0fd6603",
-    "fuzz_c3/batch-0004.jsonl": "bbe1f00c923cb49b6f0a05b8f5139168f9eb5c5d48209123e551d534e0186110",
-    "fuzz_c3/batch-0005.jsonl": "fe33e5d199e8b87bdd3baeba6d1bfc933587dec1a4e75b3d2d6a91c1afde2013"
-  },
-  "review_status": "approved_restricted_sole_shard",
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "paused_pending_record_priority",
   "qa_approval": "QA-Fuzzing approved only fuzz_c3 after 21,039 targeted offline assertions and exact per-file review",
   "current_committed": {
-    "records": 0,
-    "id_high_water": 0,
-    "batch_high_water": 0,
-    "next_id": "mf-000001",
-    "next_batch": 1
+    "records": 2000,
+    "id_high_water": 2000,
+    "batch_high_water": 2,
+    "next_id": "mf-002001",
+    "next_batch": 3
   },
   "overlap_limitation": {
     "derivative_of_rejected_shards": ["fuzz_c", "fuzz_c2"],
@@ -28,7 +22,7 @@
     "release_note": "C3 contains actual schema corrections and unique schema/payload pairs, but normalized template novelty is limited. C and C2 remain rejected and must not be co-released."
   },
   "notes": [
-    "Only these five C3 files are released; every other fuzz shard is quarantined.",
+    "C3 batches 0001 and 0002 are appended and denied for reappend; remaining C3 batches are paused until record-validation priority work completes. Every other fuzz shard remains quarantined.",
     "Boundary evidence is materialized, including schema 65,537 bytes, payload 1,048,577 bytes, schema depth 33, and payload depth 48. No accepted exact-1 MiB claim is made.",
     "Current controls are distinguished from proposed A1/A3 and explicit-key/confusable-name hardening. Regex review was static, not execution.",
     "Exact-file manifest changes require a stopped writer and explicit restart."
