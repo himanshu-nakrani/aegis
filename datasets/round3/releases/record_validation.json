@@ -1,12 +1,10 @@
 {
-  "allowed_shards": ["r1_routing_fix_v2"],
+  "allowed_shards": ["r1_mcp_rest_fix2"],
   "allowed_files": {
-    "r1_routing_fix_v2/batch-0010.jsonl": "7356fe143076db0e42967d508e456aca961388e685d0c83ecf676c683700d745",
-    "r1_routing_fix_v2/batch-0011.jsonl": "5133b7801707ae347fa055004cf7ba1ba9f868834070763f371521a150a4ccc3",
-    "r1_routing_fix_v2/batch-0012.jsonl": "fdd579f2d5b9c49e89f9b1fefe2933a2330b109ecc876fd138ff0ae3563052eb"
+    "r1_mcp_rest_fix2/batch-0001.jsonl": "0e4103a653edb12d186ece0044ee5ccb8ea7139ee44f2a69a50a46c70f97988c"
   },
-  "review_status": "approved_routing_v2_current_append",
-  "reason": "Only routing v2 batches 0010–0012 are released for the current append. Planning and earlier subsets are sealed; all other files and datasets remain default-denied.",
+  "review_status": "approved_mcp_rest_fix2_priority",
+  "reason": "Only the exact-approved MCP rest fix2 batch is released before any literal workflow fallback. All other files and datasets remain default-denied.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -109,22 +107,37 @@
       "verdicts": {"gold": 971, "needs_review": 29, "discard": 0},
       "changes": 28,
       "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "path": "r1_mcp_rest_fix2/batch-0001.jsonl",
+      "sha256": "0e4103a653edb12d186ece0044ee5ccb8ea7139ee44f2a69a50a46c70f97988c",
+      "review": "QA-R1-MCP-Rest APPROVE",
+      "manifest_sha256": "4d7d65b74687e228227e867349d36f47167a6015ee6bbabd39a190a5850a4788",
+      "wrappers_sha256": "2e3c0a13e9c6b8ba97665f59d6671c323d0b8adcd555746939aff522c3fd103d",
+      "calibration_groups_sha256": "26d3bae3a1a5c9d80590a0afbb72fe4bbc2e18713d5fbb94fe0c1d51c80f480f",
+      "calibration_review_sha256": "545e4ee18d62234be8b9f2b51ddf2d7a1b1da43eb9f74c502010fa799a17e987",
+      "records": 1000,
+      "verdicts": {"gold": 748, "needs_review": 219, "discard": 33},
+      "limitations": "Positions 3001–6000 withheld; residual family correlation and nearest-similarity limits remain; isolated 0.05 anchor is arithmetic only; 68 secondary stages and 13 approval-fatigue counts are not fully reproduced."
     }
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
   "current_committed": {
-    "records": 8000,
-    "id_high_water": 8000,
-    "batch_high_water": 8,
-    "next_id": "rv-008001",
-    "next_batch": 9,
+    "records": 11000,
+    "id_high_water": 11000,
+    "batch_high_water": 11,
+    "next_id": "rv-011001",
+    "next_batch": 12,
     "append_commits": [
       "c0513cd8459716a72e07753695c8162a443eb022",
       "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
       "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6",
       "a62728c078969c24d63cc5d997a4b52e5170bf7c",
       "6d57de84df9062c69139e33c2ed9d20948be62b8",
-      "c01a3d92bd5eac13b37fc1fe268af2a302c4364e"
+      "c01a3d92bd5eac13b37fc1fe268af2a302c4364e",
+      "1328ffe42bca51c6ab1d0bebe94f7c393987cafc",
+      "b147e99b3c6ada484db60bb0cbecbcf32e8c186a",
+      "1008c18459e244aa249aa3331b22600fc08bb697"
     ]
   }
 }

@@ -1,32 +1,32 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T22:36:28Z",
+  "generated_at": "2026-12-31T22:38:31Z",
   "id_high_water": {
-    "record_validation": 8000,
+    "record_validation": 11000,
     "security_regression": 10000,
     "workflow_traces": 5000,
     "mcp_fuzzing": 5000
   },
   "batch_high_water": {
-    "record_validation": 8,
+    "record_validation": 11,
     "security_regression": 10,
     "workflow_traces": 5,
     "mcp_fuzzing": 5
   },
   "next_ids": {
-    "record_validation": "rv-008001",
+    "record_validation": "rv-011001",
     "security_regression": "sr-010001",
     "workflow_traces": "wt-005001",
     "mcp_fuzzing": "mf-005001"
   },
   "next_batch_numbers": {
-    "record_validation": 9,
+    "record_validation": 12,
     "security_regression": 11,
     "workflow_traces": 6,
     "mcp_fuzzing": 6
   },
   "file_hashes": {
-    "record_validation.jsonl": "8c875bbbd1e8734b6756045dc43c73e40961e1148872e3d2a22ef166621dfe76",
+    "record_validation.jsonl": "1b6a7c8f37f3724da42cc2ccd9f0445c2bbfd2beb6231dc6ed2b238219e7a800",
     "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
     "mcp_fuzzing.jsonl": "87f9c72411ac0d29c1538d1e9f8744bd3fdbf831f44c2479fa344bb73d1c2693",
     "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -263,6 +263,69 @@
       "limitations": "Other 4,000 grades withheld; informational calculator consumption, decomposition addend provenance, and 133 inline-join ambiguities remain needs_review."
     },
     {
+      "dataset": "record_validation",
+      "start_id": "rv-008001",
+      "end_id": "rv-009000",
+      "records": 1000,
+      "source_dataset": "round1/tool_routing",
+      "source_start_id": "tr-009001",
+      "source_end_id": "tr-010000",
+      "source_shards": ["r1_routing_fix_v2/batch-0010.jsonl"],
+      "source_sha256": "7356fe143076db0e42967d508e456aca961388e685d0c83ecf676c683700d745",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "review_status": "approved_qa_current_append",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "9dc2be161210f633832dde7b42dd5bb72b8a30f2c1f282476774bf3002c99bd9",
+      "append_commit": "1328ffe42bca51c6ab1d0bebe94f7c393987cafc",
+      "batch": 9,
+      "verdicts": {"gold": 985, "needs_review": 15, "discard": 0},
+      "changes": 12,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-009001",
+      "end_id": "rv-010000",
+      "records": 1000,
+      "source_dataset": "round1/tool_routing",
+      "source_start_id": "tr-010001",
+      "source_end_id": "tr-011000",
+      "source_shards": ["r1_routing_fix_v2/batch-0011.jsonl"],
+      "source_sha256": "5133b7801707ae347fa055004cf7ba1ba9f868834070763f371521a150a4ccc3",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "review_status": "approved_qa_current_append",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "e04852176afaf69c850e4abe4332c1e319d86a2f0acd2e5481360aecceb72640",
+      "append_commit": "b147e99b3c6ada484db60bb0cbecbcf32e8c186a",
+      "batch": 10,
+      "verdicts": {"gold": 973, "needs_review": 27, "discard": 0},
+      "changes": 22,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-010001",
+      "end_id": "rv-011000",
+      "records": 1000,
+      "source_dataset": "round1/tool_routing",
+      "source_start_id": "tr-011001",
+      "source_end_id": "tr-012000",
+      "source_shards": ["r1_routing_fix_v2/batch-0012.jsonl"],
+      "source_sha256": "fdd579f2d5b9c49e89f9b1fefe2933a2330b109ecc876fd138ff0ae3563052eb",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "review_status": "approved_qa_current_append",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "c8483832752e8589551b15de9017cf7dd1b5ccbd081c4954183d710d3d5d0f9d",
+      "append_commit": "1008c18459e244aa249aa3331b22600fc08bb697",
+      "batch": 11,
+      "verdicts": {"gold": 971, "needs_review": 29, "discard": 0},
+      "changes": 28,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
       "dataset": "mcp_fuzzing",
       "start_id": "mf-000001",
       "end_id": "mf-001000",
@@ -372,26 +435,6 @@
       },
       "reason": "QA rejected these ranges; corrected ranges also predate committed clean batches and cannot be appended without violating original order.",
       "review_status": "rejected_qa_and_order_hold",
-      "final_pr_action": "exclude"
-    },
-    {
-      "dataset": "record_validation",
-      "source_dataset": "round1/tool_routing",
-      "start_id": "tr-009001",
-      "end_id": "tr-012000",
-      "records": 3000,
-      "source_files": {
-        "batch-0010.jsonl": "a27fc691e708a3c6b70ccf9eaf50eee8f9ecc869fe833fbedc5f5bc76f694e27",
-        "batch-0011.jsonl": "f65d195f0f6a65394d518db49d82a33fdb3d8cf8fef558798b9b165bc1644845",
-        "batch-0012.jsonl": "932d0793504981d6ef2fc36b0b73c07e26d1227efdee75c475d87b9ec6cdc888"
-      },
-      "corrected_candidate_sha256": {
-        "batch-0010.jsonl": "575d80ba39ae4f0660391039a304081cd9caea08ac8807d61a2846efb142c489",
-        "batch-0011.jsonl": "291156c9a5b9d2d70d74796ba5badbb043d27cf2a07c44224074d06302344920",
-        "batch-0012.jsonl": "72c812eeaa481fbd5170a60f91f7c90c212e762d812ea87f3d780ca425733785"
-      },
-      "reason": "Corrected files were rejected for 10 residual gold records whose GraphQL customer query does not satisfy the Slack-message request and whose Slack alternative lacks a channel.",
-      "review_status": "rejected_qa_residual_graphql_route_defects",
       "final_pr_action": "exclude"
     },
     {
@@ -532,13 +575,13 @@
   "coverage_caveats": [
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
-    "Approved record-validation ranges currently total 8,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record/planning sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
+    "Approved record-validation ranges currently total 11,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record/planning sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
     "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. C v3 was subsequently rejected for Trigger provenance, End serialization, final-output, and resume-pin defects. No workflow range is currently approved; v4 requires new provenance sidecars and independent literal review at or after wt-005001 and batch 6.",
     "The restricted C3 fuzz release has 4,567/5,000 normalized template matches (91.34%) against rejected C/C2 derivatives, while exact canonical and schema/payload-pair overlap is zero. C/C2 and all other fuzz shards remain rejected; materialized boundaries are required and no accepted exact-1 MiB claim is made.",
     "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; every range and hash is recorded individually."
   ],
   "security_append_status": "complete_approved_10000",
-  "record_validation_append_status": "approved_8000_routing_v2_priority",
+  "record_validation_append_status": "approved_11000_mcp_rest_fix2_priority",
   "mcp_fuzzing_append_status": "approved_5000_complete_default_deny",
   "workflow_append_status": "removed_literal_contract_qa_reject",
   "review_status": "hold_workflow_v4_replacement_and_other_reviews",
