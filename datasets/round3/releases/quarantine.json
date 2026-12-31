@@ -23,6 +23,7 @@
     "record_validation/r2_planning",
     "record_validation/r2_planning_fix",
     "record_validation/r2_guardrail",
+    "record_validation/r2_mcp_multi",
     "security_regression/a1_a3_c"
   ],
   "quarantined_generation": "/tmp/aegis-round3/consumed/security_regression/cred_scope_a",
