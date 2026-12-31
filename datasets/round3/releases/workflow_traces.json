@@ -1,38 +1,39 @@
 {
   "allowed_shards": [],
   "allowed_files": {},
-  "review_status": "hold_pending_end_contract_adjudication",
-  "contract_hold": {
-    "committed_records": 3000,
-    "committed_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
-    "final_pr_action": "hold",
-    "reason": "Independent QA found End input/output transformations despite literal backend passthrough; synthetic envelope semantics require explicit adjudication.",
-    "new_candidates": "C v2, P fix2, D fix2, G fix3, and A/B/W phase 2 are all rejected and default-denied."
-  },
-  "completed": {
+  "review_status": "removed_literal_contract_qa_reject",
+  "removed": {
     "records": 3000,
+    "start_id": "wt-002001",
+    "end_id": "wt-005000",
     "bytes": 4799399,
     "sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
-    "first_id": "wt-002001",
-    "last_id": "wt-005000",
-    "next_id": "wt-005001",
-    "next_batch": 6,
-    "append_commits": [
-      "cdd8bdb5cee3ba1262425c4bb646d16fdb08b226",
-      "b9e184463aed7a3a6b384a75611a82b3c0574880",
-      "f3ea73884c1a725e4349e3d4385592cae06d02ba"
-    ],
     "segment_sha256": [
       "bae032687d9df2f3c701e1e119b8a1ceaadef2eb395a08058baebc94e4b43876",
       "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391",
       "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55"
-    ]
+    ],
+    "corrective_commit": "badaefb2647417e00ebedaf9d4f1b392f1ef90c3",
+    "backup_path": "/tmp/aegis-round3/logs/workflow_traces.pre_literal_reject.jsonl",
+    "backup_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+    "tombstoned_content_hashes": 3000,
+    "tombstoned_source_ids": 3000,
+    "reason": "Binding LITERAL QA found 2,930 completed Trigger violations, 1,243 completed End violations, and 993 non-excepted final-output mismatches. The entire exact-file approval is implicated.",
+    "final_pr_action": "exclude"
+  },
+  "current": {
+    "records": 0,
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "id_high_water": 5000,
+    "batch_high_water": 5,
+    "next_id": "wt-005001",
+    "next_batch": 6
   },
   "notes": [
-    "The three QA-approved fix2 batches are appended and remote-verified; consumed sources are quarantined against reappend.",
-    "No further workflow ingestion is allowed without new shard-specific QA approval and an exact release manifest.",
-    "The removed rejected range wt-000001 through wt-002000 remains documented; IDs and lifetime batch numbers are not reused.",
-    "Validation used local backend graphs and function replays, not external workflow execution.",
-    "No append or final-PR inclusion is allowed until QA issues a binding End-contract decision and any required corrective removal/replacement is committed."
+    "The entire range was removed in badaefb2647417e00ebedaf9d4f1b392f1ef90c3; old whole/segment hashes and every removed ID are tombstoned against reappend.",
+    "The earlier wt-000001 through wt-002000 removal remains documented; no IDs or lifetime batch allocations are reused.",
+    "C v2, P fix2, D fix2, G fix3, and A/B/W phase 2 remain rejected. C v3 remains held and unreviewed.",
+    "Replacement requires full literal Trigger/End/final-output review and a new exact-file manifest; the old phase-1 approval is not restored."
   ]
 }

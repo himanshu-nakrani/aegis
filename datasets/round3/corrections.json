@@ -1,34 +1,35 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T21:54:19Z",
+  "generated_at": "2026-12-31T22:14:05Z",
   "id_high_water": {
-    "record_validation": 2000,
+    "record_validation": 6000,
     "security_regression": 10000,
     "workflow_traces": 5000,
-    "mcp_fuzzing": 0
+    "mcp_fuzzing": 2000
   },
   "batch_high_water": {
-    "record_validation": 2,
+    "record_validation": 6,
     "security_regression": 10,
     "workflow_traces": 5,
-    "mcp_fuzzing": 0
+    "mcp_fuzzing": 2
   },
   "next_ids": {
-    "record_validation": "rv-002001",
+    "record_validation": "rv-006001",
     "security_regression": "sr-010001",
     "workflow_traces": "wt-005001",
-    "mcp_fuzzing": "mf-000001"
+    "mcp_fuzzing": "mf-002001"
   },
   "next_batch_numbers": {
-    "record_validation": 3,
+    "record_validation": 7,
     "security_regression": 11,
     "workflow_traces": 6,
-    "mcp_fuzzing": 1
+    "mcp_fuzzing": 3
   },
   "file_hashes": {
-    "record_validation.jsonl": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
+    "record_validation.jsonl": "ae264cf2cbbe610d5ddcf4abd5524774442086ddfac7f6a6581dacc7c2451b09",
     "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
-    "workflow_traces.jsonl": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d"
+    "mcp_fuzzing.jsonl": "f89d60de3a0d502c632d224f088e5314481d06d5abea92e077b2d187195e058b",
+    "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "removed_ranges": [
     {
@@ -41,6 +42,19 @@
       "backup_sha256": "da0d4be3cd2182f578b0fc4bb025e89fde03462d2f1668e8893def4903c89135",
       "review_status": "removed_qa_reject",
       "next_id": "wt-002001"
+    },
+    {
+      "dataset": "workflow_traces",
+      "start_id": "wt-002001",
+      "end_id": "wt-005000",
+      "records": 3000,
+      "reason": "Binding LITERAL QA found 2,930 completed Trigger violations, 1,243 completed End violations, and 993 non-excepted final-output mismatches. The entire exact-file approval is implicated and must not be restored.",
+      "corrective_commit": "badaefb2647417e00ebedaf9d4f1b392f1ef90c3",
+      "backup_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+      "segment_sha256": ["bae032687d9df2f3c701e1e119b8a1ceaadef2eb395a08058baebc94e4b43876", "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391", "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55"],
+      "review_status": "removed_qa_reject",
+      "next_id": "wt-005001",
+      "next_batch": 6
     }
   ],
   "corrective_commits": [
@@ -72,6 +86,18 @@
       "whole_file_sha256": "3c6458e16a2112cd58268d840769e5d02dbf751d0b918b7f9d5cdd245de7c1e8",
       "suffix_sha256": "52ada387f3f34e6351844970ca65c6d2075cd6b403a60047ca70a234235d1ea4",
       "review_status": "committed_remote_verified_pending_post_reconstruction_review"
+    },
+    {
+      "sha": "badaefb2647417e00ebedaf9d4f1b392f1ef90c3",
+      "type": "literal_contract_qa_removal",
+      "records_removed": 3000,
+      "backup_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+      "segment_sha256": ["bae032687d9df2f3c701e1e119b8a1ceaadef2eb395a08058baebc94e4b43876", "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391", "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55"],
+      "id_high_water_preserved": 5000,
+      "batch_high_water_preserved": 5,
+      "next_id": "wt-005001",
+      "next_batch": 6,
+      "review_status": "committed_remote_verified"
     }
   ],
   "content_ranges": [
@@ -129,20 +155,101 @@
       "content_sha256": "70a9245ef418701a30f8dde326af4c795e35231ebc3953851f2fc67338a018b8"
     },
     {
-      "dataset": "workflow_traces",
-      "start_id": "wt-002001",
-      "end_id": "wt-005000",
-      "records": 3000,
-      "source_shards": ["trace_a_fix2/batch-0001.jsonl", "trace_b_fix2/batch-0001.jsonl", "trace_w_fix2/batch-0001.jsonl"],
-      "source_files": [
-        {"path": "trace_a_fix2/batch-0001.jsonl", "source_sha256": "22b032fa8fba0fa8e168751e58e3c8404338f10261d474a60432f2c9d63bcfb1", "appended_sha256": "bae032687d9df2f3c701e1e119b8a1ceaadef2eb395a08058baebc94e4b43876", "commit": "cdd8bdb5cee3ba1262425c4bb646d16fdb08b226", "batch": 3},
-        {"path": "trace_b_fix2/batch-0001.jsonl", "source_sha256": "4825ea3e1f3df422c70041dd2eb0110c17cf3d7498b466cf380b8cf93f599d6d", "appended_sha256": "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391", "commit": "b9e184463aed7a3a6b384a75611a82b3c0574880", "batch": 4},
-        {"path": "trace_w_fix2/batch-0001.jsonl", "source_sha256": "7506f91c657440c947000199daddee34de36e0bc7aabcc6f8f52d1a4ba49f3de", "appended_sha256": "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55", "commit": "f3ea73884c1a725e4349e3d4385592cae06d02ba", "batch": 5}
-      ],
-      "review_status": "hold_pending_end_contract_adjudication",
-      "final_pr_action": "hold",
-      "content_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
-      "hold_reason": "Independent QA found completed End events transforming input despite literal backend End passthrough. The synthetic input-versus-output envelope contract requires adjudication before this committed range can remain in the final PR."
+      "dataset": "record_validation",
+      "start_id": "rv-002001",
+      "end_id": "rv-003000",
+      "records": 1000,
+      "source_dataset": "round1/tool_routing",
+      "source_start_id": "tr-004001",
+      "source_end_id": "tr-005000",
+      "source_shards": ["r1_routing/batch-0005.jsonl"],
+      "source_sha256": "6e168ca98f524196254db60167bf708ff2f0995df1827baf301b63b53e87fd98",
+      "review_status": "approved_limited_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "9e9ae4df5ef1402a440e4a504b681f9b5f5012cca172724963f6308cd92f4058",
+      "append_commit": "c0513cd8459716a72e07753695c8162a443eb022",
+      "batch": 3,
+      "limitations": "16 of 989 gold records received manual review; synthetic heuristics and semantic near-duplicates remain."
+    },
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-003001",
+      "end_id": "rv-004000",
+      "records": 1000,
+      "source_dataset": "round1/tool_routing",
+      "source_start_id": "tr-007001",
+      "source_end_id": "tr-008000",
+      "source_shards": ["r1_routing/batch-0008.jsonl"],
+      "source_sha256": "ed84a5b0e1a17cbf186c75c529366bdc26f2bd395f584fdc0fac1363b5856d70",
+      "review_status": "approved_limited_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "5e15ed8f75a6738d54cf022b747ef4b1323d9e97fb780d637cbc3fabf7e99c13",
+      "append_commit": "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
+      "batch": 4,
+      "limitations": "111 records received manual review; 889 gold records remain unreviewed manually."
+    },
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-004001",
+      "end_id": "rv-005000",
+      "records": 1000,
+      "source_dataset": "round1/tool_routing",
+      "source_start_id": "tr-008001",
+      "source_end_id": "tr-009000",
+      "source_shards": ["r1_routing/batch-0009.jsonl"],
+      "source_sha256": "f2c8ec427e3311f4615690ef7c22d9dd604abe1aa4018f23bb1f19004de41b63",
+      "review_status": "approved_limited_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "5df6cdca182d6036f45d41516c879965bd717a6406d7b8d07d68703a61b791d0",
+      "append_commit": "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6",
+      "batch": 5,
+      "limitations": "81 gold records received manual review; 919 remain unreviewed manually."
+    },
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-005001",
+      "end_id": "rv-006000",
+      "records": 1000,
+      "source_dataset": "round2/guardrail_grading",
+      "source_selection": "First 1,000 of 4,000 stable-hash-selected source records in source order",
+      "source_shards": ["r2_guardrail_fix/batch-0001.jsonl"],
+      "source_sha256": "0608df9c804c04a820348bd777025e4a758aac36c00e51a1753332fa9eabf04d",
+      "ledger_sha256": "5c6d57f5692e2dcc26648d1eb2e82dce130a59a835d2181d129d900691638974",
+      "review_status": "approved_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "614dd792bcee35ff0e7362fe4b36e0631e34b969caa6c143afecd07290800f07",
+      "append_commit": "a62728c078969c24d63cc5d997a4b52e5170bf7c",
+      "batch": 6,
+      "verdicts": {"gold": 822, "needs_review": 178, "discard": 0},
+      "limitations": "Other 3,000 records withheld; 100 excluded sources had membership checks only; paraphrase and heuristic free-text limitations remain."
+    },
+    {
+      "dataset": "mcp_fuzzing",
+      "start_id": "mf-000001",
+      "end_id": "mf-001000",
+      "records": 1000,
+      "source_shards": ["fuzz_c3/batch-0001.jsonl"],
+      "source_sha256": "a16b45c08aaf534da8d946ce8a0386ff940b6751284119385f448e47ba2d7f5e",
+      "review_status": "approved_restricted_sole_shard",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "16f8a320fc028609f00b93984ad4071ce8c9e7ab3739394d4990caaa957ffd5a",
+      "append_commit": "277cce959f0c6cd58b311b24d5b53dda06097fe5",
+      "batch": 1,
+      "overlap_limitation": "911/1000 normalized template matches; derivative C/C2 rejected; exact canonical and schema/payload-pair overlap is zero."
+    },
+    {
+      "dataset": "mcp_fuzzing",
+      "start_id": "mf-001001",
+      "end_id": "mf-002000",
+      "records": 1000,
+      "source_shards": ["fuzz_c3/batch-0002.jsonl"],
+      "source_sha256": "7a34f9afd3b60fbb93e82f5791dc05b895dc89f46762167e9a965e644490df83",
+      "review_status": "approved_restricted_sole_shard",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "1215f84f72a9043d66769bcec5c916e425d10517765397a25d3b722a038cc0c9",
+      "append_commit": "be95370cd7cfcef027e1b980131df3fa630bd936",
+      "batch": 2,
+      "overlap_limitation": "917/1000 normalized template matches; derivative C/C2 rejected; exact canonical and schema/payload-pair overlap is zero."
     }
   ],
   "excluded_ranges": [
@@ -154,6 +261,122 @@
       "records": 625,
       "reason": "Excluded after using the first 4,375 approved records in reconstruction; prevents duplicate ingestion and preserves a 1,000-record boundary. This is not a QA rejection of these records.",
       "review_status": "excluded_duplicate_prevention",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round1/tool_routing",
+      "start_id": "tr-000001",
+      "end_id": "tr-004000",
+      "records": 4000,
+      "source_files": {
+        "batch-0001.jsonl": "e65c32f530b049f86056ff7d96716c532cb134a644da63f1e3e5cd5dc49128c9",
+        "batch-0002.jsonl": "15e34da42e8090dafdd58e32089c8cb1569f6fddc630642c11e772f13d07a46b",
+        "batch-0003.jsonl": "23f846f8bf368d7f778efc9758798febcfbd0b85b87c851344b40fa1f81af034",
+        "batch-0004.jsonl": "dca5ba8ae28da024db33dd2c53d8493a60ac123ac60a776017f4a2bb6f095323"
+      },
+      "reason": "QA rejected 38 wrappers; corrected ranges also predate committed clean batches and cannot be appended without violating original order.",
+      "review_status": "rejected_qa_and_order_hold",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round1/tool_routing",
+      "start_id": "tr-005001",
+      "end_id": "tr-007000",
+      "records": 2000,
+      "source_files": {
+        "batch-0006.jsonl": "42f6a967471848ebc0468f7adcca484f6b26cd4fabceb9ac7d2e2684deb86377",
+        "batch-0007.jsonl": "20ea74c544778e33b1134343b4140d1d66a830871731e310a274db6514ba5ef2"
+      },
+      "reason": "QA rejected these ranges; corrected ranges also predate committed clean batches and cannot be appended without violating original order.",
+      "review_status": "rejected_qa_and_order_hold",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round1/tool_routing",
+      "start_id": "tr-009001",
+      "end_id": "tr-012000",
+      "records": 3000,
+      "source_files": {
+        "batch-0010.jsonl": "a27fc691e708a3c6b70ccf9eaf50eee8f9ecc869fe833fbedc5f5bc76f694e27",
+        "batch-0011.jsonl": "f65d195f0f6a65394d518db49d82a33fdb3d8cf8fef558798b9b165bc1644845",
+        "batch-0012.jsonl": "932d0793504981d6ef2fc36b0b73c07e26d1227efdee75c475d87b9ec6cdc888"
+      },
+      "corrected_candidate_sha256": {
+        "batch-0010.jsonl": "575d80ba39ae4f0660391039a304081cd9caea08ac8807d61a2846efb142c489",
+        "batch-0011.jsonl": "291156c9a5b9d2d70d74796ba5badbb043d27cf2a07c44224074d06302344920",
+        "batch-0012.jsonl": "72c812eeaa481fbd5170a60f91f7c90c212e762d812ea87f3d780ca425733785"
+      },
+      "reason": "Corrected files were rejected for 10 residual gold records whose GraphQL customer query does not satisfy the Slack-message request and whose Slack alternative lacks a channel.",
+      "review_status": "rejected_qa_residual_graphql_route_defects",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round1/workflow_eval",
+      "start_id": "wf-001001",
+      "end_id": "wf-005000",
+      "records": 4000,
+      "source_file_sha256": "03c9e7bd6ce77e2ed0ca04fcebee28ed36783faed960eb4d44d8cc932c64995e",
+      "reason": "Only the corrected first 1,000 records are approved; the other 4,000 remain withheld and are not approved as published candidate batches.",
+      "review_status": "withheld_pending_review",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round1/mcp_redteam",
+      "start_id": "mcp-002001",
+      "end_id": "mcp-006000",
+      "records": 4000,
+      "source_file_sha256": "2ebc58aed077b94c62181fed43727cf73f7eb08969c6b434a6cc705b5c0500fb",
+      "reason": "Original batches were rejected for redirect, grounding, descriptor-diff, and redaction defects; the corrected first-1,000 candidate remains under independent review.",
+      "review_status": "rejected_qa_corrected_candidate_pending",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round2/mcp_redteam_multistep",
+      "wrapper_start_id": "rv-r2-mcp-000001",
+      "wrapper_end_id": "rv-r2-mcp-003000",
+      "records": 3000,
+      "source_file_sha256": "7b1fcb38f495013dbaf4c11a545569ba89f02ce69578c08fa8dab7d8fca83829",
+      "reason": "Original wrappers were rejected and the corrected two-batch package has pre-publication turn/A1-A2 and retained-audit blockers.",
+      "review_status": "rejected_qa_package_prepublication_blockers",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round2/tool_planning",
+      "wrapper_start_id": "rv-r2-plan-000001",
+      "wrapper_end_id": "rv-r2-plan-005000",
+      "records": 5000,
+      "source_file_sha256": "a827c987c2cc6f4b3d898a48824520396acbe070c22b1f2df9ce82a7efa1ba9a",
+      "reason": "Planning fix2 was rejected for an incorrect discard of an explicitly independent user-supplied expression; unused-result and grounded-operand policy ambiguities also remain.",
+      "review_status": "rejected_qa_fix2_rule_clarification_required",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round2/approval_decisions",
+      "wrapper_start_id": "rv-r2-approval-000001",
+      "wrapper_end_id": "rv-r2-approval-006000",
+      "records": 6000,
+      "source_file_sha256": "11c7836e4e8855faf1795f68f9db502c34aad2777a3450086c5bce34abaf5159",
+      "reason": "Approval v4 was rejected for 97 semantic outcome defects, 131 contradictory audit-evidence entries, and forced-ID overfitting.",
+      "review_status": "rejected_qa_v4_generalization_required",
+      "final_pr_action": "exclude"
+    },
+    {
+      "dataset": "record_validation",
+      "source_dataset": "round2/guardrail_grading",
+      "wrapper_start_id": "rv-r2-guard-001001",
+      "wrapper_end_id": "rv-r2-guard-004000",
+      "records": 3000,
+      "source_file_sha256": "c24e4eb1eabb761a9524ded1791390f0ba1092f1fc5f8161203adc6f4ffa0639",
+      "reason": "Only the corrected first 1,000 records are approved; the remaining 3,000 are withheld and the 100 stable-hash-excluded sources had membership checks only.",
+      "review_status": "withheld_pending_review",
       "final_pr_action": "exclude"
     }
   ],
@@ -210,18 +433,24 @@
       "real_backend_graphs_validated": 3000,
       "cross_shard_content_duplicates": 0,
       "tombstone_overlap": 0,
-      "append_commits": ["cdd8bdb5cee3ba1262425c4bb646d16fdb08b226", "b9e184463aed7a3a6b384a75611a82b3c0574880", "f3ea73884c1a725e4349e3d4385592cae06d02ba"]
+      "append_commits": ["cdd8bdb5cee3ba1262425c4bb646d16fdb08b226", "b9e184463aed7a3a6b384a75611a82b3c0574880", "f3ea73884c1a725e4349e3d4385592cae06d02ba"],
+      "superseded_by": "badaefb2647417e00ebedaf9d4f1b392f1ef90c3",
+      "restoration_allowed": false
     }
   ],
   "coverage_caveats": [
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
-    "The approved 2,000 record-validation wrappers are synthetic heuristic grades, not production-certified gold. Template homogeneity and 15 path-sensitive invoke-mapping records are documented in the content range; no live dispatch was executed.",
-    "The approved 3,000 workflow traces are synthetic static traces validated with local backend graphs and function replays, not external executions. Preflight/declaration markers and approval-resume limitations remain dataset limitations; the earlier rejected ID range is not reused."
+    "Approved record-validation ranges currently total 6,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
+    "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. No workflow range is currently approved; replacement requires full literal review and fresh IDs/batches at or after wt-005001 and batch 6.",
+    "The restricted C3 fuzz release has 4,567/5,000 normalized template matches (91.34%) against rejected C/C2 derivatives, while exact canonical and schema/payload-pair overlap is zero. C/C2 and all other fuzz shards remain rejected; materialized boundaries are required and no accepted exact-1 MiB claim is made.",
+    "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and remaining record-priority appends are being completed before C3 batches 3–5 resume; every range and hash is recorded individually."
   ],
   "security_append_status": "complete_approved_10000",
-  "workflow_append_status": "hold_pending_end_contract_adjudication",
-  "review_status": "hold_other_datasets_pending_review",
+  "record_validation_append_status": "approved_6000_priority_append_pending",
+  "mcp_fuzzing_append_status": "approved_2000_paused_pending_record_priority",
+  "workflow_append_status": "removed_literal_contract_qa_reject",
+  "review_status": "hold_workflow_replacement_and_other_reviews",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
   "batch_numbering": "Batch numbers are lifetime epochs persisted in batch_high_water, not derived from current file count. Commit-subject total M is the current file record count.",
   "fresh_restart": "Runtime high-water files are fsynced after each push. If absent, load_high_water and load_batch_high_water fall back to this committed manifest. correction_state and verify_security_prefix select transaction-reconstruction.json when present, otherwise transaction-fix2.json, with active_correction_state as the manifest fallback. Final audits reconcile every ID gap against removed_ranges, excluded_ranges, and corrective commits.",

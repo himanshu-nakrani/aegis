@@ -1,10 +1,10 @@
 {
-  "allowed_shards": ["r2_guardrail_fix"],
+  "allowed_shards": ["r1_workflow_fix"],
   "allowed_files": {
-    "r2_guardrail_fix/batch-0001.jsonl": "0608df9c804c04a820348bd777025e4a758aac36c00e51a1753332fa9eabf04d"
+    "r1_workflow_fix/batch-0001.jsonl": "6d85b131dd020fc5b5219681dcaa0bade30d2e000a3fdd2e5b4f7bae1800615a"
   },
-  "review_status": "approved_guardrail_fix_phase1_record_priority",
-  "reason": "Only the exact-approved guardrail-fix phase-1 batch is released before paused C3 work resumes. The routing subset is sealed and every other record-validation file remains default-denied.",
+  "review_status": "approved_workflow_record_fix_priority",
+  "reason": "Only the exact-approved workflow-record fix batch is released before paused C3 work resumes. Routing and guardrail subsets are sealed and every other record-validation file remains default-denied.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -51,19 +51,31 @@
       "records": 1000,
       "verdicts": {"gold": 822, "needs_review": 178, "discard": 0},
       "limitations": "Other 3,000 records withheld; 100 excluded sources had membership checks only; guardrail_w08_s02_003 paraphrase ambiguity and heuristic near-duplicate/free-text judgments remain."
+    },
+    {
+      "path": "r1_workflow_fix/batch-0001.jsonl",
+      "sha256": "6d85b131dd020fc5b5219681dcaa0bade30d2e000a3fdd2e5b4f7bae1800615a",
+      "review": "QA-R1-Workflow APPROVE",
+      "changed_ids_sha256": "d8a41153716e468e3f308e3bef3caa840f5cf8cf596e90d49d192c3e14d327ce",
+      "audit_report_sha256": "440eb4707903bcb9a6689d439b19e253821b2c977209091f0dd20a76af86da8e",
+      "full_audit_sha256": "dbfed31bf4568485883e3d83eaae30409cc4dbb751ca9d15bcf9dc9588140bd6",
+      "records": 1000,
+      "verdicts": {"gold": 949, "needs_review": 34, "discard": 17},
+      "limitations": "Other 4,000 records withheld; corrected alternatives are label/plan objects, not replacement executable workflow graphs; original graphs preserved and not executed."
     }
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
   "current_committed": {
-    "records": 5000,
-    "id_high_water": 5000,
-    "batch_high_water": 5,
-    "next_id": "rv-005001",
-    "next_batch": 6,
+    "records": 6000,
+    "id_high_water": 6000,
+    "batch_high_water": 6,
+    "next_id": "rv-006001",
+    "next_batch": 7,
     "append_commits": [
       "c0513cd8459716a72e07753695c8162a443eb022",
       "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
-      "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6"
+      "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6",
+      "a62728c078969c24d63cc5d997a4b52e5170bf7c"
     ]
   }
 }
