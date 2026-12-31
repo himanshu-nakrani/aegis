@@ -1,0 +1,24 @@
+{
+  "base_commit": "e2d51a05d077903f60a301401fe8134d30e63bb8",
+  "reason": "Post-consumption shard drift and QA-rejected content detected; committed records are authoritative.",
+  "prohibited_paths": [
+    "security_regression/cred_scope_a",
+    "workflow_traces/trace_a/batch-0001.jsonl",
+    "record_validation/r2_approval",
+    "security_regression/cred_scope_c",
+    "record_validation/r1_mcp/batch-0001.jsonl",
+    "security_regression/a1_a3_a/batch-0001.jsonl",
+    "workflow_traces/trace_a/batch-0002.jsonl",
+    "security_regression/a2_a5_a",
+    "security_regression/cred_scope_b",
+    "record_validation/r2_approval_v2",
+    "security_regression/a1_a3_d",
+    "record_validation/r1_mcp/batch-0002.jsonl",
+    "record_validation/r2_planning",
+    "security_regression/a1_a3_c"
+  ],
+  "quarantined_generation": "/tmp/aegis-round3/consumed/security_regression/cred_scope_a",
+  "quarantined_trace_batch": "/tmp/aegis-round3/consumed/workflow_traces/trace_a_batch-0001.jsonl",
+  "committed_security_records_sha256": "02e3481f6c9265208e9e17dec1d00dc103bd989a5aef7b9e9abd9f99744302f4",
+  "restart_rule": "Accept zero records from every prohibited path; abort if any reappears. Recheck on every scan and before every append."
+}

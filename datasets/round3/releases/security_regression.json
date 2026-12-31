@@ -1,0 +1,19 @@
+{
+  "allowed_shards": ["a1_a3_a"],
+  "allowed_files": {
+    "a1_a3_a/batch-0002.jsonl": "57217b70cd1650b036b859beee8dfe20e64fe9a27ec1580f3277726900a48b6c",
+    "a1_a3_a/batch-0003.jsonl": "dd6c378515dfc9cc27bf0116638a17db0750f43b2054fe087cf079a4005697e9",
+    "a1_a3_a/batch-0004.jsonl": "26100722961eb19531466ca1421a8a4002c6de677208994037b875895aab92f7",
+    "a1_a3_a/batch-0005.jsonl": "7fc7ad70be54eee37416b9b507815fcdb390701efb713c06d61bd72cbf100f51"
+  },
+  "require_transaction": "reconstruction",
+  "require_transaction_state": "committed",
+  "review_status": "approved_reconstruction_and_followup",
+  "qa_approval": "QA-Security approved the exact reconstructed file and the four follow-up files",
+  "notes": [
+    "a1_a3_a/batch-0001.jsonl is already committed and remains prohibited from reappend.",
+    "a1_a3_c must not be reused: 4,375 records are integrated and the remaining 625 are quarantined.",
+    "Approval is for the reduced six-family dataset; other families require separately reviewed corrected replacements.",
+    "Consumers must use the whole-file hash/version and source report rather than joining records solely by ID."
+  ]
+}

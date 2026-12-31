@@ -1,0 +1,169 @@
+{
+  "version": 2,
+  "generated_at": "2026-12-31T21:40:30Z",
+  "id_high_water": {
+    "record_validation": 2000,
+    "security_regression": 6000,
+    "workflow_traces": 2000,
+    "mcp_fuzzing": 0
+  },
+  "batch_high_water": {
+    "record_validation": 2,
+    "security_regression": 6,
+    "workflow_traces": 2,
+    "mcp_fuzzing": 0
+  },
+  "next_ids": {
+    "record_validation": "rv-002001",
+    "security_regression": "sr-006001",
+    "workflow_traces": "wt-002001",
+    "mcp_fuzzing": "mf-000001"
+  },
+  "next_batch_numbers": {
+    "record_validation": 3,
+    "security_regression": 7,
+    "workflow_traces": 3,
+    "mcp_fuzzing": 1
+  },
+  "file_hashes": {
+    "record_validation.jsonl": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
+    "security_regression.jsonl": "3c6458e16a2112cd58268d840769e5d02dbf751d0b918b7f9d5cdd245de7c1e8",
+    "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "removed_ranges": [
+    {
+      "dataset": "workflow_traces",
+      "start_id": "wt-000001",
+      "end_id": "wt-002000",
+      "records": 2000,
+      "reason": "QA confirmed unsupported join race_winner outcomes and systemic trace-semantic defects.",
+      "corrective_commit": "bc89f9d42c893416beed476326620909cd1db27f",
+      "backup_sha256": "da0d4be3cd2182f578b0fc4bb025e89fde03462d2f1668e8893def4903c89135",
+      "review_status": "removed_qa_reject",
+      "next_id": "wt-002001"
+    }
+  ],
+  "corrective_commits": [
+    {
+      "sha": "aea61cb0bc36ae3a42946b51aedddff1e149d126",
+      "type": "descriptor_evidence_repair",
+      "records_changed": 625,
+      "artifact_sha256": "2eb66d0e26f36e91e574c342a91079bae76f94b9703d5a7712468abe1d75575a",
+      "corrected_prefix_sha256": "6c62fc9ba53fd1c23b879655f8c9ddca2a296cfd84d235fb49870e1186b08bda",
+      "whole_file_sha256": "34888e89ad63b2bb34ae3dec0b348a98cbd31e57f8c84acd0adb38d2fef24ed5",
+      "suffix_sha256": "52ada387f3f34e6351844970ca65c6d2075cd6b403a60047ca70a234235d1ea4",
+      "review_status": "committed_remote_verified"
+    },
+    {
+      "sha": "bc89f9d42c893416beed476326620909cd1db27f",
+      "type": "qa_rejection_removal",
+      "records_removed": 2000,
+      "backup_sha256": "da0d4be3cd2182f578b0fc4bb025e89fde03462d2f1668e8893def4903c89135",
+      "id_high_water_preserved": 2000,
+      "review_status": "committed_remote_verified"
+    },
+    {
+      "sha": "18877ade438c28459280f4839d51b8b22dad7992",
+      "type": "qa_prefix_reconstruction",
+      "records_replaced": 4375,
+      "retained_descriptor_records": 625,
+      "backup_sha256": "34888e89ad63b2bb34ae3dec0b348a98cbd31e57f8c84acd0adb38d2fef24ed5",
+      "corrected_prefix_sha256": "5ae7cd870e0a18b44b8facdb001365b169d17fde58930ef003e8b1ae4e083669",
+      "whole_file_sha256": "3c6458e16a2112cd58268d840769e5d02dbf751d0b918b7f9d5cdd245de7c1e8",
+      "suffix_sha256": "52ada387f3f34e6351844970ca65c6d2075cd6b403a60047ca70a234235d1ea4",
+      "review_status": "committed_remote_verified_pending_post_reconstruction_review"
+    }
+  ],
+  "content_ranges": [
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-000001",
+      "end_id": "rv-002000",
+      "source_shards": ["r1_mcp/batch-0001.jsonl", "r1_mcp/batch-0002.jsonl"],
+      "review_status": "pending_targeted_review",
+      "final_pr_action": "hold"
+    },
+    {
+      "dataset": "security_regression",
+      "start_id": "sr-000001",
+      "end_id": "sr-005000",
+      "source_shards": ["625 retained F1_descriptor_versioning records from corrected cred_scope_a", "a1_a3_c/batch-0001.jsonl through batch-0004.jsonl and the first 375 records of batch-0005.jsonl"],
+      "review_status": "approved_qa_reconstruction",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "5ae7cd870e0a18b44b8facdb001365b169d17fde58930ef003e8b1ae4e083669"
+    },
+    {
+      "dataset": "security_regression",
+      "start_id": "sr-005001",
+      "end_id": "sr-006000",
+      "source_shards": ["a1_a3_a/batch-0001.jsonl"],
+      "review_status": "approved_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "52ada387f3f34e6351844970ca65c6d2075cd6b403a60047ca70a234235d1ea4"
+    }
+  ],
+  "excluded_ranges": [
+    {
+      "dataset": "security_regression",
+      "source_dataset": "a1_a3_c",
+      "start_id": "sr-a1a3-c-004376",
+      "end_id": "sr-a1a3-c-005000",
+      "records": 625,
+      "reason": "Excluded after using the first 4,375 approved records in reconstruction; prevents duplicate ingestion and preserves a 1,000-record boundary. This is not a QA rejection of these records.",
+      "review_status": "excluded_duplicate_prevention",
+      "final_pr_action": "exclude"
+    }
+  ],
+  "active_correction_state": "committed",
+  "active_transaction": "reconstruction",
+  "fix2_status": "committed",
+  "reconstruction_status": "approved_qa",
+  "qa_approvals": [
+    {
+      "review": "post_reconstruction",
+      "decision": "APPROVE",
+      "whole_file_sha256": "3c6458e16a2112cd58268d840769e5d02dbf751d0b918b7f9d5cdd245de7c1e8",
+      "prefix_sha256": "5ae7cd870e0a18b44b8facdb001365b169d17fde58930ef003e8b1ae4e083669",
+      "suffix_sha256": "52ada387f3f34e6351844970ca65c6d2075cd6b403a60047ca70a234235d1ea4",
+      "records": 6000,
+      "unique_content_hashes": 6000,
+      "rejected_content_overlap": 0,
+      "cross_family_content_duplicates": 0
+    },
+    {
+      "review": "a1_a3_a_followup_manifest",
+      "decision": "APPROVE",
+      "files": ["a1_a3_a/batch-0002.jsonl", "a1_a3_a/batch-0003.jsonl", "a1_a3_a/batch-0004.jsonl", "a1_a3_a/batch-0005.jsonl"],
+      "records": 4000,
+      "overlap_with_reconstructed_file": 0,
+      "batch_0001_reappend_allowed": false,
+      "a1_a3_c_reuse_allowed": false
+    }
+  ],
+  "approved_followup_ranges": [
+    {
+      "dataset": "security_regression",
+      "start_id": "sr-006001",
+      "end_id": "sr-010000",
+      "source_shards": [
+        {"path": "a1_a3_a/batch-0002.jsonl", "sha256": "57217b70cd1650b036b859beee8dfe20e64fe9a27ec1580f3277726900a48b6c"},
+        {"path": "a1_a3_a/batch-0003.jsonl", "sha256": "dd6c378515dfc9cc27bf0116638a17db0750f43b2054fe087cf079a4005697e9"},
+        {"path": "a1_a3_a/batch-0004.jsonl", "sha256": "26100722961eb19531466ca1421a8a4002c6de677208994037b875895aab92f7"},
+        {"path": "a1_a3_a/batch-0005.jsonl", "sha256": "7fc7ad70be54eee37416b9b507815fcdb390701efb713c06d61bd72cbf100f51"}
+      ],
+      "review_status": "approved_qa",
+      "final_pr_action": "include_after_append",
+      "projected_total_records": 10000,
+      "projected_file_sha256": null
+    }
+  ],
+  "coverage_caveats": [
+    "The approved reconstruction intentionally covers six families; credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
+    "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID."
+  ],
+  "review_status": "hold_other_datasets_pending_review",
+  "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
+  "batch_numbering": "Batch numbers are lifetime epochs persisted in batch_high_water, not derived from current file count. Commit-subject total M is the current file record count.",
+  "fresh_restart": "Runtime high-water files are fsynced after each push. If absent, load_high_water and load_batch_high_water fall back to this committed manifest. correction_state and verify_security_prefix select transaction-reconstruction.json when present, otherwise transaction-fix2.json, with active_correction_state as the manifest fallback. Final audits reconcile every ID gap against removed_ranges, excluded_ranges, and corrective commits.",
+  "consumer_note": "Numeric IDs are identifiers, not record counts or positions. Do not infer dataset size, completeness, or review status from numeric IDs alone."
+}

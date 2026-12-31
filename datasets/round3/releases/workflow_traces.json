@@ -1,0 +1,4 @@
+{
+  "allowed_shards": [],
+  "reason": "Default deny after QA rejected systemic trace semantics; corrected candidates require clearance."
+}
