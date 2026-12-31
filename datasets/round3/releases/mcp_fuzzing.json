@@ -1,7 +1,7 @@
 {
   "allowed_shards": [],
   "allowed_files": {},
-  "review_status": "paused_pending_record_priority",
+  "review_status": "paused_pending_guardrail_priority",
   "qa_approval": "QA-Fuzzing approved only fuzz_c3 after 21,039 targeted offline assertions and exact per-file review",
   "current_committed": {
     "records": 2000,
@@ -22,7 +22,7 @@
     "release_note": "C3 contains actual schema corrections and unique schema/payload pairs, but normalized template novelty is limited. C and C2 remain rejected and must not be co-released."
   },
   "notes": [
-    "C3 batches 0001 and 0002 are appended and denied for reappend; remaining C3 batches are paused until record-validation priority work completes. Every other fuzz shard remains quarantined.",
+    "C3 batches 0001 and 0002 are appended and denied for reappend; batches 0003–0005 are paused until the approved guardrail-fix record batch completes. Every other fuzz shard remains quarantined.",
     "Boundary evidence is materialized, including schema 65,537 bytes, payload 1,048,577 bytes, schema depth 33, and payload depth 48. No accepted exact-1 MiB claim is made.",
     "Current controls are distinguished from proposed A1/A3 and explicit-key/confusable-name hardening. Regex review was static, not execution.",
     "Exact-file manifest changes require a stopped writer and explicit restart."

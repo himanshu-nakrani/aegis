@@ -1,7 +1,14 @@
 {
   "allowed_shards": [],
   "allowed_files": {},
-  "review_status": "approved_phase_complete_default_deny",
+  "review_status": "hold_pending_end_contract_adjudication",
+  "contract_hold": {
+    "committed_records": 3000,
+    "committed_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+    "final_pr_action": "hold",
+    "reason": "Independent QA found End input/output transformations despite literal backend passthrough; synthetic envelope semantics require explicit adjudication.",
+    "new_candidates": "C v2, P fix2, D fix2, G fix3, and A/B/W phase 2 are all rejected and default-denied."
+  },
   "completed": {
     "records": 3000,
     "bytes": 4799399,
@@ -25,6 +32,7 @@
     "The three QA-approved fix2 batches are appended and remote-verified; consumed sources are quarantined against reappend.",
     "No further workflow ingestion is allowed without new shard-specific QA approval and an exact release manifest.",
     "The removed rejected range wt-000001 through wt-002000 remains documented; IDs and lifetime batch numbers are not reused.",
-    "Validation used local backend graphs and function replays, not external workflow execution."
+    "Validation used local backend graphs and function replays, not external workflow execution.",
+    "No append or final-PR inclusion is allowed until QA issues a binding End-contract decision and any required corrective removal/replacement is committed."
   ]
 }

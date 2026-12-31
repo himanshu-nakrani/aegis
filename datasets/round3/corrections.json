@@ -139,9 +139,10 @@
         {"path": "trace_b_fix2/batch-0001.jsonl", "source_sha256": "4825ea3e1f3df422c70041dd2eb0110c17cf3d7498b466cf380b8cf93f599d6d", "appended_sha256": "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391", "commit": "b9e184463aed7a3a6b384a75611a82b3c0574880", "batch": 4},
         {"path": "trace_w_fix2/batch-0001.jsonl", "source_sha256": "7506f91c657440c947000199daddee34de36e0bc7aabcc6f8f52d1a4ba49f3de", "appended_sha256": "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55", "commit": "f3ea73884c1a725e4349e3d4385592cae06d02ba", "batch": 5}
       ],
-      "review_status": "approved_qa_appended_remote_verified",
-      "final_pr_action": "include_candidate",
-      "content_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d"
+      "review_status": "hold_pending_end_contract_adjudication",
+      "final_pr_action": "hold",
+      "content_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+      "hold_reason": "Independent QA found completed End events transforming input despite literal backend End passthrough. The synthetic input-versus-output envelope contract requires adjudication before this committed range can remain in the final PR."
     }
   ],
   "excluded_ranges": [
@@ -219,7 +220,7 @@
     "The approved 3,000 workflow traces are synthetic static traces validated with local backend graphs and function replays, not external executions. Preflight/declaration markers and approval-resume limitations remain dataset limitations; the earlier rejected ID range is not reused."
   ],
   "security_append_status": "complete_approved_10000",
-  "workflow_append_status": "complete_approved_3000",
+  "workflow_append_status": "hold_pending_end_contract_adjudication",
   "review_status": "hold_other_datasets_pending_review",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
   "batch_numbering": "Batch numbers are lifetime epochs persisted in batch_high_water, not derived from current file count. Commit-subject total M is the current file record count.",
