@@ -1,18 +1,30 @@
 {
-  "allowed_shards": ["fuzz_c3"],
-  "allowed_files": {
-    "fuzz_c3/batch-0003.jsonl": "bcc9dafddf03e91b5731c12dc2aec6da8d1eab26257c031fbc93b6d6f0fd6603",
-    "fuzz_c3/batch-0004.jsonl": "bbe1f00c923cb49b6f0a05b8f5139168f9eb5c5d48209123e551d534e0186110",
-    "fuzz_c3/batch-0005.jsonl": "fe33e5d199e8b87bdd3baeba6d1bfc933587dec1a4e75b3d2d6a91c1afde2013"
-  },
-  "review_status": "approved_restricted_resume",
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_restricted_complete_default_deny",
   "qa_approval": "QA-Fuzzing approved only fuzz_c3 after 21,039 targeted offline assertions and exact per-file review",
   "current_committed": {
-    "records": 2000,
-    "id_high_water": 2000,
-    "batch_high_water": 2,
-    "next_id": "mf-002001",
-    "next_batch": 3
+    "records": 5000,
+    "bytes": 3876200,
+    "sha256": "87f9c72411ac0d29c1538d1e9f8744bd3fdbf831f44c2479fa344bb73d1c2693",
+    "id_high_water": 5000,
+    "batch_high_water": 5,
+    "next_id": "mf-005001",
+    "next_batch": 6,
+    "append_commits": [
+      "277cce959f0c6cd58b311b24d5b53dda06097fe5",
+      "be95370cd7cfcef027e1b980131df3fa630bd936",
+      "edb0d954bc291043f951ffa48398aa5a422fe305",
+      "1f39e12fb690784168728e5fe2755a37fc39c42d",
+      "2b37ebcf58b93f2cea5d09cf4c6707e9944d32ab"
+    ],
+    "segment_sha256": [
+      "16f8a320fc028609f00b93984ad4071ce8c9e7ab3739394d4990caaa957ffd5a",
+      "1215f84f72a9043d66769bcec5c916e425d10517765397a25d3b722a038cc0c9",
+      "9f4ca03fbd87f311151784fbd139e7fdbb1ce53ee57079538b17fdba0f87af9c",
+      "c56774310a494c2f860bd11fdd1bb5138496d427ee7a8fe5550a1dc9d51c705c",
+      "24bf4eca90bb944e44dee37e5c89299b65578ca0a5d0c9b2079bf43fb11d9ebd"
+    ]
   },
   "overlap_limitation": {
     "derivative_of_rejected_shards": ["fuzz_c", "fuzz_c2"],
@@ -26,7 +38,7 @@
     "release_note": "C3 contains actual schema corrections and unique schema/payload pairs, but normalized template novelty is limited. C and C2 remain rejected and must not be co-released."
   },
   "notes": [
-    "C3 batches 0001 and 0002 are appended and denied for reappend; only batches 0003–0005 are released after record-priority appends completed through batch 7. Every other fuzz shard remains quarantined.",
+    "All five C3 batches are appended and consumed sources are quarantined against reappend. No further fuzz ingestion is allowed without a new exact-file QA manifest. Every other fuzz shard remains quarantined.",
     "Boundary evidence is materialized, including schema 65,537 bytes, payload 1,048,577 bytes, schema depth 33, and payload depth 48. No accepted exact-1 MiB claim is made.",
     "Current controls are distinguished from proposed A1/A3 and explicit-key/confusable-name hardening. Regex review was static, not execution.",
     "Exact-file manifest changes require a stopped writer and explicit restart."

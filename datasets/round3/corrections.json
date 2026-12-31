@@ -1,34 +1,34 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T22:24:36Z",
+  "generated_at": "2026-12-31T22:26:44Z",
   "id_high_water": {
     "record_validation": 7000,
     "security_regression": 10000,
     "workflow_traces": 5000,
-    "mcp_fuzzing": 2000
+    "mcp_fuzzing": 5000
   },
   "batch_high_water": {
     "record_validation": 7,
     "security_regression": 10,
     "workflow_traces": 5,
-    "mcp_fuzzing": 2
+    "mcp_fuzzing": 5
   },
   "next_ids": {
     "record_validation": "rv-007001",
     "security_regression": "sr-010001",
     "workflow_traces": "wt-005001",
-    "mcp_fuzzing": "mf-002001"
+    "mcp_fuzzing": "mf-005001"
   },
   "next_batch_numbers": {
     "record_validation": 8,
     "security_regression": 11,
     "workflow_traces": 6,
-    "mcp_fuzzing": 3
+    "mcp_fuzzing": 6
   },
   "file_hashes": {
     "record_validation.jsonl": "11a4cfb7fab0a1970670e01bae66d7438962ab36100094cc91202b80006a2103",
     "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
-    "mcp_fuzzing.jsonl": "f89d60de3a0d502c632d224f088e5314481d06d5abea92e077b2d187195e058b",
+    "mcp_fuzzing.jsonl": "87f9c72411ac0d29c1538d1e9f8744bd3fdbf831f44c2479fa344bb73d1c2693",
     "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "removed_ranges": [
@@ -271,6 +271,48 @@
       "append_commit": "be95370cd7cfcef027e1b980131df3fa630bd936",
       "batch": 2,
       "overlap_limitation": "917/1000 normalized template matches; derivative C/C2 rejected; exact canonical and schema/payload-pair overlap is zero."
+    },
+    {
+      "dataset": "mcp_fuzzing",
+      "start_id": "mf-002001",
+      "end_id": "mf-003000",
+      "records": 1000,
+      "source_shards": ["fuzz_c3/batch-0003.jsonl"],
+      "source_sha256": "bcc9dafddf03e91b5731c12dc2aec6da8d1eab26257c031fbc93b6d6f0fd6603",
+      "review_status": "approved_restricted_sole_shard",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "9f4ca03fbd87f311151784fbd139e7fdbb1ce53ee57079538b17fdba0f87af9c",
+      "append_commit": "edb0d954bc291043f951ffa48398aa5a422fe305",
+      "batch": 3,
+      "overlap_limitation": "912/1000 normalized template matches; derivative C/C2 rejected; exact canonical and schema/payload-pair overlap is zero."
+    },
+    {
+      "dataset": "mcp_fuzzing",
+      "start_id": "mf-003001",
+      "end_id": "mf-004000",
+      "records": 1000,
+      "source_shards": ["fuzz_c3/batch-0004.jsonl"],
+      "source_sha256": "bbe1f00c923cb49b6f0a05b8f5139168f9eb5c5d48209123e551d534e0186110",
+      "review_status": "approved_restricted_sole_shard",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "c56774310a494c2f860bd11fdd1bb5138496d427ee7a8fe5550a1dc9d51c705c",
+      "append_commit": "1f39e12fb690784168728e5fe2755a37fc39c42d",
+      "batch": 4,
+      "overlap_limitation": "912/1000 normalized template matches; derivative C/C2 rejected; exact canonical and schema/payload-pair overlap is zero."
+    },
+    {
+      "dataset": "mcp_fuzzing",
+      "start_id": "mf-004001",
+      "end_id": "mf-005000",
+      "records": 1000,
+      "source_shards": ["fuzz_c3/batch-0005.jsonl"],
+      "source_sha256": "fe33e5d199e8b87bdd3baeba6d1bfc933587dec1a4e75b3d2d6a91c1afde2013",
+      "review_status": "approved_restricted_sole_shard",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "24bf4eca90bb944e44dee37e5c89299b65578ca0a5d0c9b2079bf43fb11d9ebd",
+      "append_commit": "2b37ebcf58b93f2cea5d09cf4c6707e9944d32ab",
+      "batch": 5,
+      "overlap_limitation": "915/1000 normalized template matches; derivative C/C2 rejected; exact canonical and schema/payload-pair overlap is zero."
     }
   ],
   "excluded_ranges": [
@@ -468,8 +510,8 @@
     "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; every range and hash is recorded individually."
   ],
   "security_append_status": "complete_approved_10000",
-  "record_validation_append_status": "approved_7000_complete_c3_resume",
-  "mcp_fuzzing_append_status": "approved_2000_resume_batches_3_5",
+  "record_validation_append_status": "approved_7000_complete_default_deny",
+  "mcp_fuzzing_append_status": "approved_5000_complete_default_deny",
   "workflow_append_status": "removed_literal_contract_qa_reject",
   "review_status": "hold_workflow_replacement_and_other_reviews",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
