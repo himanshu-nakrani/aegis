@@ -1,22 +1,30 @@
 {
-  "allowed_shards": ["trace_a_fix2", "trace_b_fix2", "trace_w_fix2"],
-  "allowed_files": {
-    "trace_a_fix2/batch-0001.jsonl": "22b032fa8fba0fa8e168751e58e3c8404338f10261d474a60432f2c9d63bcfb1",
-    "trace_b_fix2/batch-0001.jsonl": "4825ea3e1f3df422c70041dd2eb0110c17cf3d7498b466cf380b8cf93f599d6d",
-    "trace_w_fix2/batch-0001.jsonl": "7506f91c657440c947000199daddee34de36e0bc7aabcc6f8f52d1a4ba49f3de"
-  },
-  "review_status": "approved_phase1_exact_files",
-  "qa_approval": "QA-Traces independently approved all three exact files with real graph, ToolCallGuard, JoinNode, guardrail, and error-dispatch replay",
-  "current_committed": {
-    "records": 0,
-    "id_high_water": 2000,
-    "batch_high_water": 2,
-    "next_id": "wt-002001",
-    "next_batch": 3
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_phase_complete_default_deny",
+  "completed": {
+    "records": 3000,
+    "bytes": 4799399,
+    "sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+    "first_id": "wt-002001",
+    "last_id": "wt-005000",
+    "next_id": "wt-005001",
+    "next_batch": 6,
+    "append_commits": [
+      "cdd8bdb5cee3ba1262425c4bb646d16fdb08b226",
+      "b9e184463aed7a3a6b384a75611a82b3c0574880",
+      "f3ea73884c1a725e4349e3d4385592cae06d02ba"
+    ],
+    "segment_sha256": [
+      "bae032687d9df2f3c701e1e119b8a1ceaadef2eb395a08058baebc94e4b43876",
+      "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391",
+      "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55"
+    ]
   },
   "notes": [
-    "Only these three files are released; all original and other workflow shards remain denied.",
-    "The removed rejected range wt-000001 through wt-002000 remains documented in corrections.json; IDs and lifetime batch numbers are not reused.",
-    "Exact-file manifest changes require a stopped writer and explicit restart. Approval is based on local backend validation/replay, not external workflow execution."
+    "The three QA-approved fix2 batches are appended and remote-verified; consumed sources are quarantined against reappend.",
+    "No further workflow ingestion is allowed without new shard-specific QA approval and an exact release manifest.",
+    "The removed rejected range wt-000001 through wt-002000 remains documented; IDs and lifetime batch numbers are not reused.",
+    "Validation used local backend graphs and function replays, not external workflow execution."
   ]
 }

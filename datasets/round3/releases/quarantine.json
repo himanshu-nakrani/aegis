@@ -10,6 +10,9 @@
     "security_regression/a1_a3_a/batch-0001.jsonl",
     "security_regression/a1_a3_a",
     "workflow_traces/trace_a/batch-0002.jsonl",
+    "workflow_traces/trace_a_fix2",
+    "workflow_traces/trace_b_fix2",
+    "workflow_traces/trace_w_fix2",
     "security_regression/a2_a5_a",
     "security_regression/cred_scope_b",
     "security_regression/cred_scope_bfix1",
@@ -19,6 +22,7 @@
     "record_validation/r1_mcp/batch-0002.jsonl",
     "record_validation/r2_planning",
     "record_validation/r2_planning_fix",
+    "record_validation/r2_guardrail",
     "security_regression/a1_a3_c"
   ],
   "quarantined_generation": "/tmp/aegis-round3/consumed/security_regression/cred_scope_a",
