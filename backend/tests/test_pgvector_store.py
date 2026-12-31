@@ -8,7 +8,7 @@ import uuid
 
 import pytest
 
-from app.config import settings
+from app.config import Settings, settings
 from app.db import models
 from app.db.database import SessionLocal
 from app.services.embeddings import _hashing_vector
@@ -24,8 +24,12 @@ def _make_workflow_row(db) -> models.Workflow:
     return row
 
 
-def test_pgvector_disabled_by_default_skips_the_index():
-    assert settings.pgvector_enabled is False
+def test_pgvector_disabled_by_default_skips_the_index(monkeypatch):
+    # The field default is the contract. The live value may already be true
+    # when this suite runs with PGVECTOR_ENABLED set.
+    assert Settings.model_fields["pgvector_enabled"].default is False
+    monkeypatch.setattr(settings, "pgvector_enabled", False)
+    monkeypatch.setattr(settings, "vector_store", "auto")
     db = SessionLocal()
     try:
         assert pgvector_available(db) is False
