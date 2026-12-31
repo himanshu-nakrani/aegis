@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isTerminalObservabilityEvent,
   useObservabilityStream,
@@ -15,7 +16,6 @@ import { Alert } from "@/components/ui/alert";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { LoadingState } from "@/components/ui/loading-state";
-import { InlineQueryError } from "@/components/ui/inline-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatusDot } from "@/components/ui/status-dot";
@@ -55,6 +55,15 @@ const AnnotationQueue = dynamic(
 );
 
 type ObservabilitySummary = Awaited<ReturnType<typeof api.getObservabilitySummary>>;
+
+type RunSearchResult =
+  | { status: "success"; runs: RecentRun[]; hasMore: boolean }
+  | { status: "error"; detail: string };
+
+type RunSearchState = {
+  request: { term: string; filter: RunFilter; immediate?: boolean };
+  result?: RunSearchResult;
+};
 
 type RegressionAlert = {
   id: string;
@@ -97,6 +106,10 @@ const EVENT_STATUS: Record<string, string> = {
 type ObservabilityView = "triage" | "trust" | "sessions" | "cost" | "traces" | "review";
 
 const VIEW_IDS = new Set<string>(["triage", "trust", "sessions", "cost", "traces", "review"]);
+
+function resolveView(value: string | null): ObservabilityView {
+  return value && VIEW_IDS.has(value) ? (value as ObservabilityView) : "triage";
+}
 
 /** Each view answers a different question — the page header has to say which. */
 const VIEW_COPY: Record<ObservabilityView, string> = {
@@ -334,66 +347,128 @@ function kindClass(kind: AttentionItem["kind"]): string {
   return runStatusTextClass(KIND_STATUS[kind]);
 }
 
-export default function ObservabilityPage() {
+function FailureAnalysis() {
+  const [open, setOpen] = useState(false);
+  const { data: errors, isLoading, isError, refetch } = useQuery({
+    queryKey: queryKeys.observabilityErrors,
+    queryFn: api.getObservabilityErrors,
+    enabled: open,
+    refetchInterval: 60_000,
+  });
+
+  return (
+    <details className="group border-t border-border pt-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+        Failure analysis<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="pt-4">
+        <FailureClusters
+          clusters={errors?.clusters ?? []}
+          failedRunsScanned={errors?.failed_runs_scanned ?? 0}
+          loading={!open || isLoading}
+          error={isError}
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      </div>
+    </details>
+  );
+}
+
+function ObservabilityContent() {
+  const searchParams = useSearchParams();
+  const view = resolveView(searchParams.get("view"));
   const { status: streamStatus, subscribe } = useObservabilityStream();
   const queryClient = useQueryClient();
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [regressionAlerts, setRegressionAlerts] = useState<RegressionAlert[]>([]);
-  const [view, setView] = useState<ObservabilityView>("triage");
+  const viewStripRef = useRef<HTMLDivElement>(null);
   const [streamFilter, setStreamFilter] = useState<RunFilter>("all");
   const [runSearch, setRunSearch] = useState("");
-  const [searchResults, setSearchResults] = useState<RecentRun[] | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const searchToken = useRef(0);
-  const [searchNonce, setSearchNonce] = useState(0);
+  const [searchState, setSearchState] = useState<RunSearchState | null>(null);
+  const searchRequest = searchState?.request;
+  const searchResult = searchState?.result;
 
-  // Honour an inbound ?view= so reloads, back/forward and shared links land on
-  // the view the user was looking at. Read from window after mount (not
-  // useSearchParams) so the route stays statically renderable.
-  useEffect(() => {
-    const incoming = new URLSearchParams(window.location.search).get("view");
-    if (incoming && VIEW_IDS.has(incoming)) {
-      setView(incoming as ObservabilityView);
+  function changeRunSearch(value: string) {
+    setRunSearch(value);
+    const term = value.trim();
+    setSearchState((current) =>
+      !term
+        ? null
+        : current?.request.term === term && current.request.filter === streamFilter
+          ? current
+          : { request: { term, filter: streamFilter } }
+    );
+  }
+
+  function changeStreamFilter(next: RunFilter) {
+    if (next === streamFilter) return;
+    setStreamFilter(next);
+    const term = runSearch.trim();
+    if (term) {
+      setSearchState({ request: { term, filter: next, immediate: true } });
     }
-  }, []);
+  }
+
+  useEffect(() => {
+    const strip = viewStripRef.current;
+    if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+
+    const selected = strip.querySelector('button[aria-pressed="true"]');
+    if (!selected) return;
+
+    const viewport = strip.getBoundingClientRect();
+    const button = selected.getBoundingClientRect();
+    const offset = button.left < viewport.left
+      ? button.left - viewport.left
+      : Math.max(0, button.right - viewport.right);
+    if (offset) strip.scrollBy({ left: offset, behavior: "instant" });
+  }, [view]);
 
   const selectView = useCallback((next: ObservabilityView) => {
-    setView(next);
-    const params = new URLSearchParams(window.location.search);
-    params.set("view", next);
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}?${params.toString()}`
-    );
+    const url = new URL(window.location.href);
+    if (resolveView(url.searchParams.get("view")) === next) return;
+    url.searchParams.set("view", next);
+    window.history.pushState(null, "", url);
   }, []);
 
   useEffect(() => {
-    const q = runSearch.trim();
-    if (!q) {
-      // A cleared search invalidates any in-flight response.
-      searchToken.current += 1;
-      setSearchResults(null);
-      setSearchError(null);
-      return;
-    }
-    const token = ++searchToken.current;
-    const timer = window.setTimeout(() => {
+    if (!searchRequest) return;
+    const controller = new AbortController();
+    const finishSearch = (result: RunSearchResult) => {
+      if (controller.signal.aborted) return;
+      setSearchState((current) =>
+        current?.request === searchRequest ? { request: searchRequest, result } : current
+      );
+    };
+    const runFetch = () => {
       api
-        .searchObservabilityRuns(q)
+        .searchObservabilityRuns(searchRequest.term, {
+          filter: searchRequest.filter,
+          signal: controller.signal,
+        })
         .then((data) => {
-          if (token !== searchToken.current) return;
-          setSearchResults(data.recent_runs as unknown as RecentRun[]);
-          setSearchError(null);
+          finishSearch({
+            status: "success",
+            runs: data.recent_runs as unknown as RecentRun[],
+            hasMore: Boolean(data.has_more),
+          });
         })
         .catch((err: unknown) => {
-          if (token !== searchToken.current) return;
-          // Don't render a failed request as "no matches" — surface the error.
-          setSearchError(err instanceof Error ? err.message : "Search failed");
+          finishSearch({ status: "error", detail: err instanceof Error ? err.message : "Search failed" });
         });
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [runSearch, searchNonce]);
+    };
+    if (searchRequest.immediate) {
+      runFetch();
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(runFetch, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchRequest]);
 
   const {
     data: summary,
@@ -404,22 +479,13 @@ export default function ObservabilityPage() {
   } = useQuery({
     queryKey: queryKeys.observabilitySummary,
     queryFn: api.getObservabilitySummary,
+    enabled: view === "triage",
   });
 
   const { data: costs } = useQuery({
     queryKey: queryKeys.observabilityCosts,
     queryFn: api.getObservabilityCosts,
-    refetchInterval: 60_000,
-  });
-
-  const {
-    data: errors,
-    isLoading: errorsLoading,
-    isError: errorsIsError,
-    refetch: refetchErrors,
-  } = useQuery({
-    queryKey: queryKeys.observabilityErrors,
-    queryFn: api.getObservabilityErrors,
+    enabled: view === "triage",
     refetchInterval: 60_000,
   });
 
@@ -476,10 +542,16 @@ export default function ObservabilityPage() {
       // ghost "undefined" rows.
       if (!RUN_LIFECYCLE_EVENTS.has(String(event.type)) || !event.run_id) return;
 
+      const summaryKey = queryKeys.observabilitySummary;
+      const needsReconciliation = queryClient.getQueryState(summaryKey)?.isInvalidated;
       queryClient.setQueryData<ObservabilitySummary | undefined>(
-        queryKeys.observabilitySummary,
+        summaryKey,
         (current) => (current ? patchRecentRun(current, event) : current)
       );
+      // setQueryData clears invalidation, but a row patch cannot reconcile the summary totals.
+      if (needsReconciliation) {
+        void queryClient.invalidateQueries({ queryKey: summaryKey, refetchType: "none" });
+      }
       if (!isTerminalObservabilityEvent(event.type)) return;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = setTimeout(refreshSummary, 500);
@@ -491,48 +563,12 @@ export default function ObservabilityPage() {
     [regressionAlerts, summary?.recent_runs]
   );
 
-  const allRuns = useMemo(
-    () => searchResults ?? summary?.recent_runs ?? [],
-    [searchResults, summary?.recent_runs]
-  );
-
-  if (loading) {
-    return <LoadingState label="Loading observability…" />;
-  }
-
-  if (isError) {
-    return (
-      <div className="page-container">
-        <ApiConnectionState
-          description="Observability data could not be loaded. Check the API target, then retry."
-          error={error}
-          onRetry={() => {
-            void refetch();
-          }}
-        />
-      </div>
-    );
-  }
-
-  if (!summary) {
-    return (
-      <div className="page-container">
-        <EmptyState
-          icon={Activity}
-          title="Couldn't load observability"
-          description="Check your connection and try refreshing the page."
-          action={
-            <Button variant="outline" onClick={refreshSummary}>
-              Retry
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
-  const hasCollectedTelemetry =
-    summary.run_count > 0 || summary.recent_runs.length > 0 || summary.active_runs > 0;
+  const hasCollectedTelemetry = summary
+    ? summary.run_count > 0 || summary.recent_runs.length > 0 || summary.active_runs > 0
+    : false;
+  const runs = searchResult?.status === "success"
+    ? searchResult.runs
+    : searchRequest ? [] : summary?.recent_runs ?? [];
 
   const liveBadge = (
     <span role="status" title={STREAM_BADGE[streamStatus].title} className="inline-flex items-center gap-2 text-xs text-muted">
@@ -552,7 +588,7 @@ export default function ObservabilityPage() {
   return (
     <Page>
       <PageHeader title="Observability" description={VIEW_COPY[view]} actions={liveBadge} />
-      <div className="-mt-2 flex gap-6 overflow-x-auto border-b border-border scroll-thin" role="group" aria-label="Observability view">
+      <div ref={viewStripRef} className="-mt-2 flex gap-6 overflow-x-auto border-b border-border scroll-thin" role="group" aria-label="Observability view">
         {views.map(({ value, label }) => (
           <button key={value} type="button" aria-pressed={view === value} onClick={() => selectView(value)} className={cn("focus-ring -mb-px shrink-0 border-b-2 px-0.5 pb-3 text-sm transition-colors", view === value ? "border-foreground font-medium text-foreground" : "border-transparent text-muted hover:text-foreground")}>
             {label}
@@ -572,6 +608,27 @@ export default function ObservabilityPage() {
         <TraceSearch />
       ) : view === "review" ? (
         <div className="space-y-6"><TraceInsights /><AnnotationQueue /></div>
+      ) : loading ? (
+        <LoadingState variant="card" label="Loading observability…" />
+      ) : isError ? (
+        <ApiConnectionState
+          description="Observability data could not be loaded. Check the API target, then retry."
+          error={error}
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      ) : !summary ? (
+        <EmptyState
+          icon={Activity}
+          title="Couldn't load observability"
+          description="Check your connection and try refreshing the page."
+          action={
+            <Button variant="outline" onClick={refreshSummary}>
+              Retry
+            </Button>
+          }
+        />
       ) : !hasCollectedTelemetry ? (
         <section className="flex min-h-[360px] flex-col items-start justify-center border-b border-border py-12 sm:px-6">
           <p className="text-xs font-medium text-subtle">Run history</p>
@@ -647,39 +704,38 @@ export default function ObservabilityPage() {
           </ul>
             </SectionCard>
           )}
-      {searchError && (
-        <div role="status">
-          <InlineQueryError
-            message="Search failed."
-            detail={searchError}
-            onRetry={() => {
-              setSearchError(null);
-              setSearchNonce((n) => n + 1);
-            }}
+          <RunsTable
+            runs={runs}
+            search={runSearch}
+            onSearchChange={changeRunSearch}
+            isSearchResults={searchResult?.status === "success"}
+            searchHasMore={searchResult?.status === "success" && searchResult.hasMore}
+            totalRunCount={summary.run_count}
+            recentCount={summary.recent_runs.length}
+            loading={Boolean(searchRequest && !searchResult)}
+            searchError={searchRequest && searchResult?.status === "error" ? {
+              detail: searchResult.detail,
+              onRetry: () => setSearchState({ request: { term: searchRequest.term, filter: searchRequest.filter, immediate: true } }),
+            } : undefined}
+            filter={streamFilter}
+            onFilterChange={changeStreamFilter}
           />
-        </div>
-      )}
-
-
-          <RunsTable runs={allRuns} search={runSearch} onSearchChange={setRunSearch} isSearchResults={searchResults !== null} totalRunCount={summary.run_count} recentCount={summary.recent_runs.length} filter={streamFilter} onFilterChange={setStreamFilter} />
-          <details className="group border-t border-border pt-4">
-            <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm text-muted transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
-              Failure analysis<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden />
-            </summary>
-            <div className="pt-4">
-      <FailureClusters
-        clusters={errors?.clusters ?? []}
-        failedRunsScanned={errors?.failed_runs_scanned ?? 0}
-        loading={errorsLoading}
-        error={errorsIsError}
-        onRetry={() => {
-          void refetchErrors();
-        }}
-      />
-            </div>
-          </details>
+          <FailureAnalysis />
         </>
       )}
     </Page>
+  );
+}
+
+export default function ObservabilityPage() {
+  return (
+    <Suspense fallback={
+      <Page>
+        <PageHeader title="Observability" />
+        <LoadingState variant="card" label="Loading observability…" />
+      </Page>
+    }>
+      <ObservabilityContent />
+    </Suspense>
   );
 }

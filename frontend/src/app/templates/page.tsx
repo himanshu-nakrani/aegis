@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { FilterChip } from "@/components/ui/filter-chip";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import {
   Dialog,
   DialogClose,
@@ -18,11 +19,13 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
+import { createWorkflowFromTemplate } from "@/lib/create-from-template";
 import { pluralize } from "@/lib/format";
 import { Label } from "@/components/ui/label";
 import {
@@ -101,8 +104,12 @@ function TemplateCard({ template, creatingId, onUse }: TemplateCardProps) {
   return (
     <Card className="flex h-full flex-col gap-4 p-5 transition-colors hover:border-border-strong">
       <div className="space-y-2">
-        <h2 className="text-base font-semibold leading-6 text-foreground">{template.name}</h2>
-        <p className="line-clamp-3 text-sm leading-6 text-muted">{template.description}</p>
+        <h2 className="text-base font-semibold leading-6 text-foreground [overflow-wrap:anywhere]">
+          {template.name}
+        </h2>
+        <p className="line-clamp-3 text-sm leading-6 text-muted [overflow-wrap:anywhere]">
+          {template.description}
+        </p>
       </div>
       <TemplateCapabilities template={template} />
       <div className="mt-auto flex items-center justify-between gap-3 border-t border-border-mid pt-3.5">
@@ -136,6 +143,7 @@ function PublishTemplateDialog() {
   const [open, setOpen] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
   const [name, setName] = useState("");
+  const [nameEdited, setNameEdited] = useState(false);
   const [description, setDescription] = useState("");
   const [publishing, setPublishing] = useState(false);
 
@@ -143,22 +151,27 @@ function PublishTemplateDialog() {
     data: workflows = [],
     isLoading,
     isError,
+    isFetched,
+    isPending,
+    refetch,
   } = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
     enabled: open,
   });
+  const workflowsLoadFailed = isError || (isPending && isFetched);
 
-  // Prefill the template name from the chosen workflow when name is untouched.
   const selected = workflows.find((w) => w.id === workflowId);
 
   const reset = () => {
     setWorkflowId("");
     setName("");
+    setNameEdited(false);
     setDescription("");
   };
 
   const handlePublish = async () => {
+    if (publishing) return;
     if (!workflowId) {
       toast.error("Choose a workflow to publish");
       return;
@@ -189,15 +202,18 @@ function PublishTemplateDialog() {
     <Dialog
       open={open}
       onOpenChange={(next) => {
+        if (!next && publishing) return;
         setOpen(next);
         if (!next) reset();
       }}
     >
-      <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setOpen(true)}>
-        <Upload className="h-3.5 w-3.5" />
-        Publish a template
-      </Button>
-      <DialogContent>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm" className="gap-1.5">
+          <Upload className="h-3.5 w-3.5" />
+          Publish a template
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="grid-cols-1" showCloseButton={!publishing}>
         <DialogHeader>
           <DialogTitle>Publish a template</DialogTitle>
           <DialogDescription>
@@ -210,29 +226,43 @@ function PublishTemplateDialog() {
             <Label htmlFor="publish-workflow" className="text-micro">
               Workflow
             </Label>
-            {isLoading ? (
+            {workflowsLoadFailed ? (
+              <InlineQueryError
+                message="Could not load workflows."
+                onRetry={() => refetch({ cancelRefetch: false })}
+              />
+            ) : isLoading ? (
               <div className="skeleton h-9 w-full rounded-md" />
-            ) : isError ? (
-              <p className="text-xs text-destructive">Could not load workflows.</p>
             ) : workflows.length === 0 ? (
               <p className="text-xs text-muted">
                 Create a workflow before publishing your first template.
               </p>
             ) : (
               <Select
+                disabled={publishing}
                 value={workflowId || undefined}
                 onValueChange={(id) => {
                   setWorkflowId(id);
                   const wf = workflows.find((w) => w.id === id);
-                  if (wf && !name.trim()) setName(wf.name);
+                  if (wf && (!nameEdited || !name.trim())) {
+                    setName(wf.name);
+                    setNameEdited(false);
+                  }
                 }}
               >
-                <SelectTrigger id="publish-workflow" className="w-full">
+                <SelectTrigger
+                  id="publish-workflow"
+                  title={selected?.name}
+                  className="w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+                >
                   <SelectValue placeholder="Select a workflow…" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent
+                  position="popper"
+                  className="w-[var(--radix-select-trigger-width)] min-w-0 [&>[data-position=popper]]:min-w-0"
+                >
                   {workflows.map((wf) => (
-                    <SelectItem key={wf.id} value={wf.id}>
+                    <SelectItem key={wf.id} value={wf.id} className="[overflow-wrap:anywhere]">
                       {wf.name}
                     </SelectItem>
                   ))}
@@ -247,8 +277,12 @@ function PublishTemplateDialog() {
             </Label>
             <Input
               id="publish-name"
+              disabled={publishing}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setNameEdited(true);
+              }}
               placeholder={selected?.name ?? "Support triage starter"}
             />
           </div>
@@ -259,6 +293,7 @@ function PublishTemplateDialog() {
             </Label>
             <Input
               id="publish-description"
+              disabled={publishing}
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               placeholder="What this template is for (optional)"
@@ -268,7 +303,7 @@ function PublishTemplateDialog() {
 
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" disabled={publishing}>
               Cancel
             </Button>
           </DialogClose>
@@ -299,6 +334,7 @@ export default function TemplatesPage() {
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<TemplateFilter>("all");
+  const [lastLoadError, setLastLoadError] = useState<Error | null>(null);
 
   // Honour an inbound ?filter= from cross-page CTAs (e.g. the guardrails banner).
   // Read from window after mount (not useSearchParams) so the route stays
@@ -312,14 +348,24 @@ export default function TemplatesPage() {
 
   const {
     data: templates = [],
-    isLoading: loading,
+    isPending,
+    isFetching,
+    isPaused,
     isError,
+    isSuccess,
     error,
     refetch,
   } = useQuery({
     queryKey: queryKeys.templates,
     queryFn: api.listTemplates,
   });
+
+  if (error && error !== lastLoadError) {
+    setLastLoadError(error);
+  } else if (isSuccess && lastLoadError) {
+    setLastLoadError(null);
+  }
+  const loadError = error ?? lastLoadError;
 
   const searchMatchedTemplates = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -363,30 +409,16 @@ export default function TemplatesPage() {
     if (creatingId) return;
     setCreatingId(template.id);
     try {
-      // P7d: create from the listed graph first so a failed create can't
-      // increment usage_count; count only after the workflow exists.
-      const workflow = await api.createWorkflow({
-        name: template.name,
-        description: template.description,
-        graph_json: template.graph_json,
-      });
-      // Best-effort: counting failure must not block navigation or the toast.
-      void api.useTemplate(template.id).catch(() => undefined);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.observabilitySummary }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.templates }),
-      ]);
-      toast.success(`Created workflow from "${template.name}"`);
+      const workflow = await createWorkflowFromTemplate(queryClient, template);
       router.push(`/workflows/${workflow.id}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to create workflow");
+    } catch {
+      // toast surfaced by createWorkflowFromTemplate
     } finally {
       setCreatingId(null);
     }
   };
 
-  if (loading) {
+  if (isPending && !loadError) {
     return (
       <div className="page-container space-y-6">
         <div className="space-y-2">
@@ -432,15 +464,14 @@ export default function TemplatesPage() {
     );
   }
 
-  if (isError) {
+  if (isError || isPending) {
     return (
       <div className="page-container">
         <ApiConnectionState
           description="Templates could not be loaded from the backend. Check the API target, then retry."
-          error={error}
-          onRetry={() => {
-            void refetch();
-          }}
+          error={loadError}
+          retryPending={isFetching || isPaused}
+          onRetry={() => void refetch({ cancelRefetch: false })}
         />
       </div>
     );

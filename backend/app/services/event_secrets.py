@@ -91,7 +91,7 @@ def verify_slack_signature(
     signature: str,
     timestamp: str,
     raw_body: bytes,
-) -> None:
+) -> str:
     """Verify a Slack event delivery against a bound Slack workspace.
 
     Raises 401 on any failure. Binding is explicit and fail-closed: the
@@ -102,7 +102,9 @@ def verify_slack_signature(
     declared anywhere, deliveries fail closed (every Slack-events setup is
     new — pre-fix all Slack deliveries 401d). The url_verification
     handshake (no team in body) verifies signature-only; the echo creates
-    no run. The timestamp window is the replay protection.
+    no run. Returns a SHA-256 fingerprint of the secret that verified.
+    Replay receipts are recorded by the caller
+    (``deployments.authenticate_event_webhook``) after this verifies.
     """
     if not _SLACK_SIG_RE.fullmatch(signature or ""):
         raise HTTPException(status_code=401, detail="Invalid Slack signature")
@@ -171,13 +173,12 @@ def verify_slack_signature(
                 continue
             if payload_team is not None and payload_team != bound_team:
                 continue
-            return
-        if team is not None:
+        elif team is not None:
             if payload_team is not None and payload_team != team:
                 continue
-            return
-        if payload_team is None:
-            return
+        elif payload_team is not None:
+            continue
+        return hashlib.sha256(secret.encode()).hexdigest()
     raise HTTPException(
         status_code=401,
         detail=(

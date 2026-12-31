@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useId, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Plus } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -35,6 +35,13 @@ const METRICS = [
   { value: "latency_p95", label: "Latency p95 (ms)", hint: "95th pct over window" },
   { value: "latency_p99", label: "Latency p99 (ms)", hint: "99th pct over window" },
 ];
+const WINDOW_RANGE = [5, 1440] as const;
+const BASELINE_WINDOW_RANGE = [10, 10080] as const;
+
+function parseWindowMinutes(input: string, [min, max]: readonly [number, number]) {
+  const minutes = Number(input);
+  return Number.isInteger(minutes) && minutes >= min && minutes <= max ? minutes : null;
+}
 
 /** Alert rules: evaluated every scheduler tick; breaches fire the webhook. */
 export function AlertsCard() {
@@ -50,14 +57,31 @@ export function AlertsCard() {
   const [channelUrl, setChannelUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const pendingToggles = useRef(new Set<string>());
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
 
-  const {
-    data: rules = [],
-    isLoading: rulesLoading,
-    isError: rulesError,
-    refetch: refetchRules,
-  } = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
+  const rulesQuery = useQuery({ queryKey: queryKeys.alertRules, queryFn: api.listAlertRules });
+  const { data: rules = [] } = rulesQuery;
+  const rulesError = rulesQuery.isError || (rulesQuery.isPending && rulesQuery.isFetched);
+  const rulesRetryState = rulesQuery.isFetching
+    ? "retrying"
+    : rulesQuery.isError && rulesQuery.errorUpdateCount > 1
+      ? "failed"
+      : "idle";
+  const hasScopedRules = rules.some((rule) => rule.workflow_id !== null);
+  const workflowsQuery = useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: api.listWorkflows,
+    enabled: hasScopedRules,
+  });
+  const workflows = workflowsQuery.data ?? [];
+  const workflowNamesError = hasScopedRules &&
+    (workflowsQuery.isError || (workflowsQuery.isPending && workflowsQuery.isFetched));
+  const workflowNamesRetryState = workflowsQuery.isFetching
+    ? "retrying"
+    : workflowsQuery.isError && workflowsQuery.errorUpdateCount > 1
+      ? "failed"
+      : "idle";
   const ALERT_PAGE = 50;
   const eventsQuery = useInfiniteQuery({
     queryKey: [...queryKeys.alertEvents, "paged"],
@@ -74,9 +98,17 @@ export function AlertsCard() {
   const refetchEvents = eventsQuery.refetch;
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.alertRules });
+    const rulesRefetch = queryClient.invalidateQueries({ queryKey: queryKeys.alertRules });
     void queryClient.invalidateQueries({ queryKey: queryKeys.alertEvents });
+    return rulesRefetch;
   };
+
+  const trimmedThreshold = threshold.trim();
+  const thresholdValue = trimmedThreshold === "" ? NaN : Number(trimmedThreshold);
+  const thresholdIsValid = Number.isFinite(thresholdValue);
+  const windowValue = parseWindowMinutes(windowMinutes, WINDOW_RANGE);
+  const baselineValue = parseWindowMinutes(baselineWindow, BASELINE_WINDOW_RANGE);
+  const baselineIsInvalid = comparison === "baseline" && baselineValue === null;
 
   // An identical rule would page twice for one breach — block the duplicate at
   // the form instead of letting the list fill with twins.
@@ -84,54 +116,40 @@ export function AlertsCard() {
     () =>
       rules.some(
         (rule) =>
+          rule.workflow_id === null &&
           rule.metric === metric &&
           rule.operator === operator &&
-          rule.threshold === Number(threshold) &&
-          rule.window_minutes === (Number(windowMinutes) || 60) &&
+          rule.threshold === thresholdValue &&
+          rule.window_minutes === windowValue &&
           rule.comparison === comparison &&
           (rule.baseline_window_minutes ?? null) ===
-            (comparison === "baseline" ? Number(baselineWindow) || 360 : null)
+            (comparison === "baseline" ? baselineValue : null)
       ),
-    [rules, metric, operator, threshold, windowMinutes, comparison, baselineWindow]
+    [rules, metric, operator, thresholdValue, windowValue, comparison, baselineValue]
   );
+  const canCreateRule = rulesQuery.isSuccess && !draftIsDuplicate;
 
   const create = async () => {
-    if (saving) return;
-    const value = Number(threshold);
-    if (!Number.isFinite(value)) {
+    if (saving || !canCreateRule) return;
+    if (!thresholdIsValid) {
       toast.error("Threshold must be a number");
       return;
     }
-    // P7c: validate window bounds client-side — the server rejects out-of-range
-    // values anyway; a clear toast beats a generic 422.
-    const window = Number(windowMinutes);
-    if (!Number.isFinite(window) || window < 5 || window > 1440) {
-      toast.error("Evaluation window must be between 5 and 1440 minutes");
-      return;
-    }
-    const baseline = Number(baselineWindow);
-    if (
-      comparison === "baseline" &&
-      (!Number.isFinite(baseline) || baseline < 10 || baseline > 10080)
-    ) {
-      toast.error("Baseline window must be between 10 and 10080 minutes");
-      return;
-    }
+    if (windowValue === null || baselineIsInvalid) return;
     setSaving(true);
     try {
       await api.createAlertRule({
         workflow_id: null,
         metric,
         operator,
-        threshold: value,
-        window_minutes: Number(windowMinutes) || 60,
+        threshold: thresholdValue,
+        window_minutes: windowValue,
         comparison,
-        baseline_window_minutes:
-          comparison === "baseline" ? Number(baselineWindow) || 360 : null,
+        baseline_window_minutes: comparison === "baseline" ? baselineValue : null,
         channel_url: channelUrl.trim() || null,
         enabled: true,
       });
-      refresh();
+      void refresh();
       toast.success("Alert rule created");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to create rule");
@@ -217,10 +235,18 @@ export function AlertsCard() {
               onChange={(e) => setWindowMinutes(e.target.value)}
               placeholder="60"
               aria-label="Window minutes"
+              aria-invalid={windowValue === null}
+              aria-describedby={windowValue === null ? fieldId("window-error") : undefined}
+              className="aria-[invalid=true]:border-destructive"
             />
+            {windowValue === null && (
+              <p id={fieldId("window-error")} role="alert" className="text-xs text-destructive">
+                Enter a whole number from {WINDOW_RANGE[0]} to {WINDOW_RANGE[1]}.
+              </p>
+            )}
           </div>
         </div>
-        <details className="rounded-md border border-border bg-surface-input px-3 py-2">
+        <details className="peer rounded-md border border-border bg-surface-input px-3 py-2">
           <summary className="focus-ring cursor-pointer text-xs font-medium text-foreground">
             Advanced options
           </summary>
@@ -254,7 +280,15 @@ export function AlertsCard() {
                 onChange={(e) => setBaselineWindow(e.target.value)}
                 placeholder="360"
                 aria-label="Baseline window minutes"
+                aria-invalid={baselineIsInvalid}
+                aria-describedby={baselineIsInvalid ? fieldId("baseline-window-error") : undefined}
+                className="aria-[invalid=true]:border-destructive"
               />
+              {baselineIsInvalid && (
+                <p id={fieldId("baseline-window-error")} role="alert" className="text-xs text-destructive">
+                  Enter a whole number from {BASELINE_WINDOW_RANGE[0]} to {BASELINE_WINDOW_RANGE[1]}.
+                </p>
+              )}
             </div>
           )}
           {/* Full width so the longer baseline copy isn't squeezed into a 1/5 column. */}
@@ -276,10 +310,15 @@ export function AlertsCard() {
         </div>
           </div>
         </details>
+        {baselineIsInvalid && (
+          <p role="alert" className="text-xs text-destructive peer-open:hidden">
+            Check the baseline window in Advanced options.
+          </p>
+        )}
         <div className="flex justify-end">
           <Button
             type="submit"
-            disabled={saving || draftIsDuplicate}
+            disabled={saving || !canCreateRule || !thresholdIsValid || windowValue === null || baselineIsInvalid}
             title={
               draftIsDuplicate
                 ? "An identical rule already exists in the list below"
@@ -295,78 +334,106 @@ export function AlertsCard() {
       </details>
 
         <div className="space-y-1.5">
-          {rules.map((rule) => (
-            <div
-              key={rule.id}
-              className="group flex flex-col gap-2 rounded-md border border-border bg-surface-input px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <span
-                className={cn(
-                  "break-words font-mono text-xs text-foreground",
-                  !rule.enabled && "text-muted line-through"
-                )}
+          {workflowNamesError && (
+            <InlineQueryError
+              message="Couldn't load workflow names"
+              onRetry={() => void workflowsQuery.refetch({ cancelRefetch: false })}
+              retryState={workflowNamesRetryState}
+            />
+          )}
+          {rules.map((rule) => {
+            const isBaseline = rule.comparison === "baseline";
+            const operator = rule.operator === "gt" ? ">" : "<";
+            const threshold = `${rule.threshold}${isBaseline ? "× baseline" : ""}`;
+            const baseline = isBaseline && rule.baseline_window_minutes
+              ? ` / ${rule.baseline_window_minutes}m`
+              : "";
+            const condition = `${rule.metric} ${operator} ${threshold} · ${rule.window_minutes}m${baseline}`;
+            const workflowId = rule.workflow_id;
+            const workflowName = workflows.find((workflow) => workflow.id === workflowId)?.name.trim();
+            const hasSharedName = workflowName && workflows.some(
+              (workflow) => workflow.id !== workflowId && workflow.name.trim() === workflowName
+            );
+            const scope = hasSharedName ? `${workflowName} (${workflowId})` : workflowName || workflowId;
+            const controlName = scope ? `${condition} · workflow ${scope}` : condition;
+
+            return (
+              <div
+                key={rule.id}
+                className="group flex flex-col gap-2 rounded-md border border-border bg-surface-input px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
               >
-                {rule.metric} {rule.operator === "gt" ? ">" : "<"} {rule.threshold}
-                {rule.comparison === "baseline" ? "× baseline" : ""} · {rule.window_minutes}m
-                {rule.comparison === "baseline" && rule.baseline_window_minutes
-                  ? ` / ${rule.baseline_window_minutes}m`
-                  : ""}
-                {rule.channel_url ? " · webhook" : ""}
-              </span>
-              <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
-                {rule.last_fired_at && (
-                  <Badge variant="warning" title={formatFullTimestamp(rule.last_fired_at)}>
-                    fired{" "}
-                    <span className="font-mono tabular-nums">
-                      {formatRelativeTime(rule.last_fired_at)}
-                    </span>
-                  </Badge>
-                )}
-                <Switch
-                  size="sm"
-                  checked={rule.enabled}
-                  disabled={togglingId === rule.id}
-                  aria-label={rule.enabled ? "Disable rule" : "Enable rule"}
-                  onCheckedChange={async (next) => {
-                    setTogglingId(rule.id);
-                    try {
-                      await api.updateAlertRule(rule.id, { enabled: next });
-                      refresh();
-                    } catch (error) {
-                      toast.error(
-                        error instanceof Error ? error.message : "Failed to update rule"
-                      );
-                    } finally {
-                      setTogglingId(null);
-                    }
-                  }}
-                />
-                <RowDeleteButton
-                  aria-label={`Delete rule ${rule.metric}`}
-                  disabled={deletingId === rule.id}
-                  onClick={async () => {
-                    setDeletingId(rule.id);
-                    try {
-                      await api.deleteAlertRule(rule.id);
-                      refresh();
-                      toast.success("Rule deleted");
-                    } catch (error) {
-                      toast.error(error instanceof Error ? error.message : "Failed to delete rule");
-                    } finally {
-                      setDeletingId(null);
-                    }
-                  }}
-                />
+                <div className="min-w-0 space-y-0.5">
+                  <p
+                    className={cn(
+                      "break-words font-mono text-xs text-foreground",
+                      !rule.enabled && "text-muted line-through"
+                    )}
+                  >
+                    {condition}
+                    {rule.channel_url ? " · webhook" : ""}
+                  </p>
+                  <p className="break-words text-2xs text-muted">{scope || "All workflows"}</p>
+                </div>
+                <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
+                  {rule.last_fired_at && (
+                    <Badge variant="warning" title={formatFullTimestamp(rule.last_fired_at)}>
+                      fired{" "}
+                      <span className="font-mono tabular-nums">
+                        {formatRelativeTime(rule.last_fired_at)}
+                      </span>
+                    </Badge>
+                  )}
+                  <Switch
+                    size="sm"
+                    checked={rule.enabled}
+                    aria-disabled={togglingIds.has(rule.id) || undefined}
+                    aria-label={controlName}
+                    className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+                    onCheckedChange={async (next) => {
+                      if (pendingToggles.current.has(rule.id)) return;
+                      pendingToggles.current.add(rule.id);
+                      setTogglingIds(new Set(pendingToggles.current));
+                      try {
+                        await api.updateAlertRule(rule.id, { enabled: next });
+                        await refresh();
+                      } catch (error) {
+                        toast.error(
+                          error instanceof Error ? error.message : "Failed to update rule"
+                        );
+                      } finally {
+                        pendingToggles.current.delete(rule.id);
+                        setTogglingIds(new Set(pendingToggles.current));
+                      }
+                    }}
+                  />
+                  <RowDeleteButton
+                    aria-label={`Delete rule ${controlName}`}
+                    disabled={deletingId === rule.id}
+                    onClick={async () => {
+                      setDeletingId(rule.id);
+                      try {
+                        await api.deleteAlertRule(rule.id);
+                        void refresh();
+                        toast.success("Rule deleted");
+                      } catch (error) {
+                        toast.error(error instanceof Error ? error.message : "Failed to delete rule");
+                      } finally {
+                        setDeletingId(null);
+                      }
+                    }}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
-          {rulesLoading ? (
-            <LoadingState variant="list" label="Loading alert rules…" />
-          ) : rulesError ? (
+            );
+          })}
+          {rulesError ? (
             <InlineQueryError
               message="Couldn't load alert rules"
-              onRetry={() => void refetchRules()}
+              onRetry={() => void rulesQuery.refetch({ cancelRefetch: false })}
+              retryState={rulesRetryState}
             />
+          ) : rulesQuery.isPending ? (
+            <LoadingState variant="list" label="Loading alert rules…" />
           ) : rules.length === 0 ? (
             <EmptyState
               compact
@@ -428,13 +495,23 @@ export function OpsConfigCard() {
   const sampleRateId = useId();
   const [percentageDraft, setPercentageDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const { data, isLoading, isError, refetch } = useQuery({
+  const configQuery = useQuery({
     queryKey: queryKeys.opsConfig,
     queryFn: api.getOpsConfig,
   });
+  const { data } = configQuery;
+  const retryConfig = useMutation({
+    mutationFn: () => configQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const retryState = configQuery.isFetching
+    ? "retrying"
+    : configQuery.isError && retryConfig.error === configQuery.error
+      ? "failed"
+      : "idle";
   const percentage = percentageDraft ?? String(Number(((data?.online_eval_sample_rate ?? 0) * 100).toFixed(8)));
   const parsedPercentage = Number(percentage);
   const validPercentage = percentage.trim() !== "" && Number.isFinite(parsedPercentage) && parsedPercentage >= 0 && parsedPercentage <= 100;
+  const showPercentageError = percentageDraft !== null && !validPercentage;
 
   async function saveSamplingRate() {
     if (!validPercentage) return;
@@ -456,10 +533,14 @@ export function OpsConfigCard() {
       title="Operational config"
       description="Tune online evaluation sampling and inspect environment settings."
     >
-      {isLoading ? (
+      {configQuery.isPending && !configQuery.isFetched ? (
         <LoadingState variant="list" label="Loading operational config…" />
-      ) : isError || !data ? (
-        <InlineQueryError message="Couldn't load operational config" onRetry={() => void refetch()} />
+      ) : configQuery.isError || !data ? (
+        <InlineQueryError
+          message="Couldn't load operational config"
+          onRetry={() => retryConfig.mutate()}
+          retryState={retryState}
+        />
       ) : (
         <div className="space-y-4">
           <form
@@ -480,8 +561,11 @@ export function OpsConfigCard() {
                 value={percentage}
                 onChange={(event) => setPercentageDraft(event.target.value)}
                 disabled={saving}
-                aria-describedby={`${sampleRateId}-help`}
-                className="w-28 font-mono"
+                aria-invalid={showPercentageError || undefined}
+                aria-describedby={showPercentageError
+                  ? `${sampleRateId}-error ${sampleRateId}-help`
+                  : `${sampleRateId}-help`}
+                className="w-28 font-mono aria-[invalid=true]:border-destructive"
               />
               <Button
                 type="submit"
@@ -491,6 +575,11 @@ export function OpsConfigCard() {
                 {saving ? "Saving…" : "Save"}
               </Button>
             </div>
+            {showPercentageError && (
+              <p id={`${sampleRateId}-error`} role="alert" className="text-xs text-destructive">
+                Enter a percentage from 0 to 100
+              </p>
+            )}
             <p id={`${sampleRateId}-help`} className="max-w-xl text-xs text-muted">
               Sampled runs add a judge-model call and token cost. 0% disables sampling; 100% scores
               every eligible run. Changes apply without a restart.

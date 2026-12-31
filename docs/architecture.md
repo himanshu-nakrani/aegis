@@ -10,10 +10,10 @@ The diagrams below are Mermaid and render directly on GitHub.
 
 ## 1. System overview
 
-The frontend never talks to an LLM provider and never touches the database — every call goes
-through the typed client (`frontend/src/lib/api.ts`) to the FastAPI backend. Server-sent events (run stream,
-observability stream) are proxied through Next.js route handlers under `src/app/api/*/stream/`
-rather than hitting the backend directly.
+The frontend never talks to an LLM provider or touches the database. Workbench requests use
+the typed client (`frontend/src/lib/api.ts`); run and observability streams use Next.js route
+handlers under `src/app/api/*/stream/`. Hosted chat uses a separate pair of Next.js handlers
+under `src/app/api/chat/`.
 
 ```mermaid
 flowchart LR
@@ -22,21 +22,32 @@ flowchart LR
     end
     subgraph nextsrv["Next.js server"]
         PROXY["SSE proxy route handlers<br/>src/app/api/*/stream"]
+        CHAT["Hosted chat proxy<br/>src/app/api/chat/"]
     end
     subgraph fastapi["FastAPI backend (port 8000)"]
-        MW["Middleware: CORS · optional X-Aegis-API-Key auth<br/>viewer role · rate limits"]
-        ROUTERS["Routers — app/api/*"]
-        SVC["Services — app/services/* (~60 modules)"]
-        EXEC["Executor + durable run_events log<br/>+ local _RunEventBroker fan-out"]
+        MW["Middleware: CORS · viewer role · rate limits"]
+        ROUTERS["Routers — app/api/*<br/>account or deployment auth"]
+        SVC["Services — app/services/*"]
+        SCHED["Cron scheduler"]
+        STREAM["API stream broker"]
     end
+    WORKER["Dedicated worker.py process"]
+    EXEC["Run executor<br/>in API or worker process"]
     DB[("Postgres (prod) / SQLite (dev, tests)<br/>schema owned by Alembic")]
     ADK["Google ADK Runner"]
     LLM["LLM providers — Gemini native,<br/>others via LiteLLM"]
 
     UI -->|"typed client — src/lib/api.ts"| MW
-    UI -->|"EventSource"| PROXY -->|"SSE"| MW
+    UI -->|"fetch SSE"| PROXY -->|"SSE"| MW
+    UI --> CHAT -->|"/v1/chat/*"| MW
     MW --> ROUTERS --> SVC --> DB
-    SVC --> EXEC --> ADK --> LLM
+    SVC -->|"inline dispatch"| EXEC
+    SCHED -->|"creates scheduled runs"| DB
+    SCHED -->|"inline dispatch"| EXEC
+    WORKER -->|"claims queued runs"| DB
+    WORKER --> EXEC --> ADK --> LLM
+    EXEC -->|"events, checkpoints, approvals, results"| DB
+    DB -->|"replay + Postgres notifications"| STREAM --> ROUTERS
 ```
 
 ## 2. Run pipeline (the core loop)
@@ -58,43 +69,55 @@ sequenceDiagram
     participant API as app/api/runs.py
     participant VAL as graph_validation.py
     participant CMP as compiler.py
+    participant W as worker.py
     participant EXE as executor.py
     participant ADK as ADK Runner + LLM provider
     participant DB as Database
+    participant SSE as API stream broker + Next proxy
 
-    UI->>API: POST run (workflow, input)
+    UI->>API: POST /api/runs (workflow, input)
     API->>VAL: validate DAG (Trigger → … → End, acyclic)
     API->>DB: create WorkflowRun
-    API->>EXE: schedule (inline) / worker claims (worker mode)
+    alt inline mode
+        API->>EXE: schedule in API process
+    else worker mode
+        W->>DB: claim queued or pending run
+        W->>EXE: execute in worker process
+    end
     EXE->>CMP: compile_workflow(graph JSON)
     CMP-->>EXE: ADK Workflow (agents, join nodes, routed edges)
     EXE->>ADK: execute via Runner
-    ADK-->>EXE: node events (streamed)
-    EXE-->>UI: SSE via _RunEventBroker (through Next proxy)
-    EXE->>EXE: apply guardrail policies + eval thresholds
-    EXE->>DB: NodeResult · LlmCall · RunSpan · observability rollups
+    loop While the run executes
+        ADK-->>EXE: node events and results
+        EXE->>DB: append sequenced run events and persist results and checkpoints
+        EXE-->>SSE: local broker delivery (inline)
+        DB-->>SSE: replay, with cross-process notifications on Postgres
+        SSE-->>UI: stream events (SSE)
+    end
+    EXE->>DB: final status and observability rollups
 ```
 
 ## 3. Backend layering
 
-Strict layering: routers parse and authorize, schemas shape the payloads, services hold all
-business logic, and a single SQLAlchemy models file talks to the database. All settings live in
-`app/config.py` (`Settings`) — env vars are never read directly. The app deliberately does **not**
-call `Base.metadata.create_all()` on startup; `app/services/startup.py` gates boot on the database
-being at Alembic head.
+Routers parse and authorize requests and use Pydantic schemas and services; database access is
+through SQLAlchemy models and sessions. Backend application settings live in `app/config.py`
+(`Settings`). The app deliberately does **not** call `Base.metadata.create_all()` on startup.
+By default `app/services/startup.py` gates boot on the database being at Alembic head.
 
 ```mermaid
 flowchart TB
-    MW["app/main.py — FastAPI app<br/>CORS · optional API-key auth + viewer role · rate limits · lifespan"]
-    R["app/api — 16 routers, one per resource<br/>workflows · runs · observability · credentials · guardrail_policies<br/>datasets · experiments · feedback · alerts · templates · jobs<br/>eval_presets · node_test · assist · meta · platform"]
+    MW["app/main.py — FastAPI app<br/>CORS · viewer role · rate limits · lifespan"]
+    R["app/api — resource routers<br/>workflows · runs · repairs · knowledge · observability · platform · …"]
     S["app/schemas — Pydantic request/response models"]
-    SVC["app/services — all business logic (~60 modules)<br/>graph_validation · compiler · node_handlers · executor<br/>llm_providers · guardrail* · eval* · observability_* · knowledge_*<br/>credentials (Fernet) · run_worker · schedule_worker · job_queue · tracing"]
-    M["app/db/models.py — single SQLAlchemy models file"]
+    SVC["app/services — compilation, execution and domain logic"]
+    M["app/db — SQLAlchemy models and sessions"]
     DB[("Postgres / SQLite")]
     AL["alembic/ — owns the schema<br/>startup gate: DB must be at head"]
-    CFG["app/config.py — Settings<br/>(only place env is read)"]
+    CFG["app/config.py — Settings"]
 
-    MW --> R --> S --> SVC --> M --> DB
+    MW --> R --> SVC --> M --> DB
+    R --> S
+    R --> M
     AL -.->|"migrations"| DB
     CFG -.-> MW
     CFG -.-> SVC
@@ -148,8 +171,8 @@ repair pass.
 
 ## 5. LLM provider layer
 
-Every LLM call routes through `app/services/llm_providers/` — the single seam between graph nodes
-and model APIs. `registry.py` holds the static provider catalog; `llm_providers/__init__.py`
+Graph model calls use the provider layer in `app/services/llm_providers/`.
+`registry.py` holds the static provider catalog; `llm_providers/__init__.py`
 resolves a node's `provider` / `model` / `credentialId` / `credentialName` (plus the run's
 `_user_id`) into a `ProviderModel` and dispatches it.
 
@@ -162,7 +185,7 @@ resolves a node's `provider` / `model` / `credentialId` / `credentialName` (plus
 | `openrouter` | OpenRouter | LiteLLM (`openrouter/…`) | credential or `OPENROUTER_API_KEY` |
 | `featherless` | Featherless AI | LiteLLM (OpenAI-compatible `api_base`) | credential or `FEATHERLESS_API_KEY` |
 | `vercel` | Vercel AI Gateway | LiteLLM (OpenAI-compatible `api_base`) | credential or `AI_GATEWAY_API_KEY` |
-| `ollama` | Ollama (local) | LiteLLM (OpenAI-compatible `api_base`) | keyless; `apiBase` → `OLLAMA_API_BASE` → `http://localhost:11434` |
+| `ollama` | Ollama (local) | LiteLLM (`ollama/…`) | keyless; `OLLAMA_API_BASE` → `http://localhost:11434` |
 
 - `build_adk_model()` returns a bare model string for Gemini and wraps every other provider in
   ADK's `LiteLlm`, so the `Runner` is unchanged.
@@ -172,8 +195,9 @@ resolves a node's `provider` / `model` / `credentialId` / `credentialName` (plus
 - Tool-enabled agents and their previews use native ADK loops, not the direct one-shot path.
   `maxToolIterations` defaults to 8 tool-call response batches and `tokenBudget` to 8192 reported
   prompt/completion/thinking tokens. Model results that breach a bound cannot invoke further tools.
-- Key resolution is per node: a bound credential (Fernet-encrypted, per-user) wins over the
-  provider's env var. Google is env-only; every other provider id is also a credential `type`.
+- For keyed LiteLLM providers, a bound per-user credential wins over the environment key. Google
+  is env-only and Ollama takes no credential. Only operator-configured provider URLs are
+  accepted; node, credential and experiment endpoint overrides are rejected.
 - `GET /api/meta/models` exposes the catalog with per-provider `configured` flags, and
   `workflow_capabilities.py` gates run creation on the provider keys a graph actually needs
   instead of always requiring `GOOGLE_API_KEY`.
@@ -196,9 +220,10 @@ Stdio is explicit administrator opt-in (`MCP_STDIO_ENABLED`), executes argv with
 separate `worker.py` process claims and executes runs — the API must not also start the run worker
 (split-brain double-claim). Run streams and approval waits are durable, so in worker mode the API
 can serve `/stream` and `/approve` for runs the worker is executing: events replay from
-`run_events` plus cross-process NOTIFY delivery into the API's broker, and approval decisions are
-the `approval_requests` row (waiters poll the row every second; NOTIFY is a wake-up hint). The
-schedule worker (cron-style triggers) runs in the API lifespan in both modes.
+`run_events`, and Postgres NOTIFY wakes the API's broker across processes. SQLite does not
+have the Postgres notification listener. Approval decisions update the `approval_requests` row
+(waiters poll the row every second; NOTIFY is a wake-up hint). The cron scheduler, when
+enabled, runs in the API lifespan in both modes.
 
 Human Approval nodes record the wait itself in `approval_requests`: assignee, escalation timeout,
 parked/approved/denied/timed_out status, resolution timestamps, and sanitized delivery failures.
@@ -222,13 +247,17 @@ Tool references can require approval before dispatch. Human/tool reviews share o
 flowchart TB
     subgraph inline["RUN_EXECUTION_MODE=inline (default)"]
         API1["API process<br/>create_run schedules directly"] --> EX1["executor (same process)"]
-        EX1 --> BR1["run_events log + local _RunEventBroker<br/>LISTEN/NOTIFY fans out to API subscribers"]
+        EX1 --> BR1["local _RunEventBroker"]
+        EX1 --> DB1[("Database: run_events and checkpoints")]
+        DB1 -->|"replay"| BR1
     end
     subgraph workermode["RUN_EXECUTION_MODE=worker"]
         API2["API process<br/>must NOT start the run worker"] -->|"writes pending run"| DB2[("Database")]
-        W["worker.py process"] -->|"claims + executes"| DB2
-        W --> EX2["executor (worker process)<br/>publishes run_events + approval rows"]
-        API2 -->|"serves /stream via replay + NOTIFY<br/>and /approve via row CAS"| DB2
+        W["worker.py process"] -->|"claims queued runs"| DB2
+        W --> EX2["executor (worker process)"]
+        EX2 -->|"persists events, checkpoints and approvals"| DB2
+        DB2 -->|"replay and Postgres NOTIFY"| API2
+        API2 -->|"updates approval row atomically"| DB2
     end
 ```
 
@@ -242,35 +271,43 @@ resume vs. the old fail-all behavior. `compute_resume` derives pinned outputs an
 started), and `prune_graph_for_resume` rewires the trigger into the frontier. In inline mode
 `resume_orphaned_runs` (lifespan) and a post-run drain in `execute_run` claim the durable
 backlog via `FOR UPDATE SKIP LOCKED`; in worker mode the worker poll claims re-queued runs.
-Run stream events persist to `run_events` (replay on SSE reconnect via `?after_seq=`), deleted
-when the run terminates.
+Run stream events persist to `run_events` (replay on SSE reconnect via `?after_seq=` or
+`Last-Event-ID`). The executor schedules cleanup after a retention window at the end of the run;
+the event log is not the long-term record of a run.
 
 ## 7. Data model (key relationships)
 
-A single SQLAlchemy models file (`app/db/models.py`, 34 tables). The core chain is
-workflow → version → run → per-node observability records. Standalone tables not shown:
-`observability_rollups`, `background_jobs`, `evaluation_presets`, `credentials` (Fernet-encrypted
-secrets when `APP_ENCRYPTION_KEY` is set), `guardrail_policies`, `workflow_templates`, `audit_log`,
-`knowledge_bases` (user-owned libraries; library chunks share `knowledge_documents` with
-`knowledge_base_id` set and `workflow_id` null), `playground_runs` (persisted playground
-comparisons), `annotation_tasks`, `prompts` / `prompt_versions`.
+SQLAlchemy models live in `app/db/models.py`. The core chain is workflow → version → run →
+per-node observability records. The diagram shows selected relationships, not the full schema.
+Knowledge chunks belong to a workflow or to a user-owned library; the latter have
+`knowledge_base_id` set and `workflow_id` null. Repair manifests freeze each validation arm's
+execution inputs, and evaluation snapshots hold the comparison cases. The publish endpoint
+checks release evidence for repair candidates and versions at or after an adopted repair.
 
 ```mermaid
 erDiagram
     workflows ||--o{ workflow_versions : "has versions"
     workflow_versions ||--o{ workflow_runs : "is executed as"
     workflows ||--o{ workflow_memory : "persists memory"
-    workflows ||--o{ knowledge_documents : "indexes KB docs"
-    workflows ||--o| workflow_schedules : "has schedule"
+    workflows |o--o{ knowledge_documents : "indexes workflow chunks"
+    knowledge_bases |o--o{ knowledge_documents : "indexes library chunks"
+    workflows ||--o| workflow_deployments : "has live deployment"
+    workflow_deployments }o--|| workflow_versions : "pins published version"
+    workflows ||--o{ workflow_schedules : "has cron schedules"
     workflow_schedules }o--|| workflow_versions : "pins version"
     workflow_runs ||--o{ node_results : "produces"
     workflow_runs ||--o{ llm_calls : "records"
     workflow_runs ||--o{ run_spans : "traces"
-    run_spans ||--o{ run_spans : "parent span"
+    run_spans |o--o{ run_spans : "parent span"
+    workflow_runs ||--o{ run_events : "emits"
+    workflow_runs ||--o{ run_checkpoints : "checkpoints"
+    workflow_runs ||--o{ approval_requests : "parks for review"
     workflow_runs ||--o{ feedback : "receives"
     workflows ||--o{ datasets : "owns"
     datasets ||--o{ dataset_items : "contains"
     workflows ||--o{ experiments : "runs"
     datasets ||--o{ experiments : "feeds"
     alert_rules ||--o{ alert_events : "fires"
+    workflows ||--o{ run_repairs : "has repairs"
+    run_repairs ||--o{ run_repair_validations : "compares versions"
 ```

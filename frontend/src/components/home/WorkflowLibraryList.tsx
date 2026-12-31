@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreVertical, Pin, Search, SearchX, Trash2, Workflow, X } from "lucide-react";
 import { toast } from "sonner";
@@ -42,11 +42,13 @@ export function WorkflowLibraryList({
   workflows,
   onTogglePin,
   isPinned,
+  newWorkflowLinkRef,
   initialStage = "all",
 }: {
   workflows: WorkflowListItem[];
   onTogglePin: (id: string) => void;
   isPinned: (id: string) => boolean;
+  newWorkflowLinkRef: RefObject<HTMLAnchorElement>;
   initialStage?: StageFilter;
 }) {
   const queryClient = useQueryClient();
@@ -55,9 +57,13 @@ export function WorkflowLibraryList({
   const [stage, setStage] = useState<StageFilter>(initialStage);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [deleteTarget, setDeleteTarget] = useState<WorkflowListItem | null>(null);
+  const actionButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const deleteTriggerRef = useRef<HTMLButtonElement>();
+  const deletePendingRef = useRef(false);
   // Input doesn't forward a DOM ref (plain function component), so the clear
   // button refocuses through the wrapper instead of getElementById.
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const filterStripRef = useRef<HTMLDivElement>(null);
 
   const clearSearch = () => {
     setSearch("");
@@ -103,6 +109,33 @@ export function WorkflowLibraryList({
     setVisible(PAGE_SIZE);
   }, [stage, search]);
 
+  useEffect(() => {
+    const strip = filterStripRef.current;
+    if (!strip) return;
+
+    const revealSelected = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+
+      const selected = strip.querySelector('button[aria-pressed="true"]');
+      if (!selected) return;
+
+      const viewport = strip.getBoundingClientRect();
+      const button = selected.getBoundingClientRect();
+      const pad = 4;
+      const offset = button.left - pad < viewport.left
+        ? button.left - pad - viewport.left
+        : Math.max(0, button.right + pad - viewport.right);
+      if (offset) strip.scrollBy({ left: offset, behavior: "instant" });
+    };
+
+    revealSelected();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(revealSelected);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [stage]);
+
   const visibleItems = filtered.slice(0, visible);
   const remaining = filtered.length - visibleItems.length;
 
@@ -138,7 +171,8 @@ export function WorkflowLibraryList({
             )}
           </div>
           <div
-            className="flex flex-wrap items-center gap-1.5"
+            ref={filterStripRef}
+            className="flex flex-nowrap items-center gap-1.5 overflow-x-auto scroll-thin max-sm:-m-1 max-sm:p-1 sm:flex-wrap sm:overflow-visible"
             role="group"
             aria-label="Filter workflows"
           >
@@ -149,7 +183,7 @@ export function WorkflowLibraryList({
               { value: "draft", label: "Drafts", count: columns.draft.length },
               ...(pinned.length > 0 || stage === "pinned" ? [{ value: "pinned", label: "Pinned", count: pinned.length }] : []),
             ] as { value: StageFilter; label: string; count: number }[]).map(({ value, label, count }) => (
-              <button key={value} type="button" aria-pressed={stage === value} onClick={() => setStage(value)} className={cn("focus-ring rounded-md px-3 py-2 text-xs transition-colors", stage === value ? "bg-surface-hover font-medium text-foreground" : "text-muted hover:text-foreground")}>
+              <button key={value} type="button" aria-pressed={stage === value} onClick={() => setStage(value)} className={cn("focus-ring shrink-0 whitespace-nowrap rounded-md px-3 py-2 text-xs transition-colors", stage === value ? "bg-surface-hover font-medium text-foreground" : "text-muted hover:text-foreground")}>
                 {label}{" "}<span className="ml-2 font-mono text-2xs text-subtle tabular-nums">{count}</span>
               </button>
             ))}
@@ -228,6 +262,10 @@ export function WorkflowLibraryList({
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
+                          ref={(button) => {
+                            if (button) actionButtonsRef.current.set(w.id, button);
+                            else actionButtonsRef.current.delete(w.id);
+                          }}
                           type="button"
                           aria-label={`Actions for ${w.name}`}
                           className="rounded-md p-2 text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-ring"
@@ -244,7 +282,10 @@ export function WorkflowLibraryList({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           variant="destructive"
-                          onSelect={() => setDeleteTarget(w)}
+                          onSelect={() => {
+                            deleteTriggerRef.current = actionButtonsRef.current.get(w.id);
+                            setDeleteTarget(w);
+                          }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Delete workflow
@@ -279,23 +320,32 @@ export function WorkflowLibraryList({
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const trigger = deleteTriggerRef.current;
+          deleteTriggerRef.current = undefined;
+          const target = trigger?.isConnected ? trigger : newWorkflowLinkRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete workflow?"
-        description={
-          deleteTarget
-            ? `"${deleteTarget.name}" and its versions will be permanently removed. This cannot be undone.`
-            : ""
-        }
-        confirmLabel={
-          deleteTarget ? `Delete '${deleteTarget.name}'` : "Delete workflow"
-        }
+        description={deleteTarget && (
+          <>
+            <span className="[overflow-wrap:anywhere]">{`"${deleteTarget.name}"`}</span>
+            {" and its versions will be permanently removed. This cannot be undone."}
+          </>
+        )}
+        confirmLabel="Delete"
         loadingLabel="Deleting workflow…"
         variant="destructive"
         onConfirm={async () => {
           if (!deleteTarget) return;
+          deletePendingRef.current = true;
           try {
             await api.deleteWorkflow(deleteTarget.id);
+            deleteTriggerRef.current = undefined;
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
               queryClient.invalidateQueries({
@@ -307,6 +357,8 @@ export function WorkflowLibraryList({
             toast.error(
               error instanceof Error ? error.message : "Failed to delete workflow"
             );
+          } finally {
+            deletePendingRef.current = false;
           }
         }}
       />

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aegis — Visual agent workbench</title>
+  <meta name="description" content="Aegis is an open-source visual workbench for agent workflows, with guardrails, evals, and operations built in.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script>
+(function () {
+  try {
+    var stored = localStorage.getItem("aegis-docs-theme");
+    var theme = stored === "light" || stored === "dark"
+      ? stored
+      : (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = theme;
+  } catch (e) {
+    document.documentElement.dataset.theme = "dark";
+  }
+})();
+</script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/">
+      <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4.5 26 8.6V16.4C26 22.2 16 28 16 28S6 22.2 6 16.4V8.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M16 12v8" stroke="var(--active)" stroke-width="1.6"/>
+      </svg>
+      Aegis
+    </a>
+    <div class="tools">
+      <nav class="nav" aria-label="Documentation">
+      <a href="/" aria-current="page">Overview</a>
+      <a href="/getting-started.html">Start</a>
+      <a href="/architecture.html">Architecture</a>
+      <a href="/operate.html">Operate</a>
+      <a href="/contributing.html">Contributing</a>
+      <a href="/code-of-conduct.html">Code of Conduct</a>
+    </nav>
+      <button type="button" class="theme" id="theme-toggle">Light theme</button>
+    </div>
+  </header>
+  <main id="content" class="wide">
+  
+  <p class="eyebrow">Visual agent workbench</p>
+<h1>Design agents you can operate.</h1>
+<p class="lede">Aegis is an instrument for agent workflows. Compose nodes on a canvas, run them against real inputs, measure quality, and triage what ships.</p>
+<div class="actions">
+  <a class="button" href="/getting-started.html">Get started</a>
+  <a class="button button-quiet" href="https://github.com/himanshu-nakrani/aegis">Repository</a>
+</div>
+
+<h2>The loop</h2>
+<ol class="steps">
+  <li><strong>Author.</strong> A React Flow canvas of agents, tools, routers, joins, code, loops, integrations, and knowledge retrieval. Each node chooses a provider and model. A versioned prompt registry and user-owned knowledge libraries sit beside the graph.</li>
+  <li><strong>Harden.</strong> Guardrail policies cover deterministic rules, Presidio PII, prompt injection, an LLM classifier, and pre-execution tool-call caps.</li>
+  <li><strong>Grade.</strong> Multi-dimension evals, pass thresholds, retrieval metrics, and experiments across models and datasets. Agent nodes can enforce an output schema with one repair pass.</li>
+  <li><strong>Operate.</strong> Live triage, failure clusters, trace search, an annotation queue, and OpenTelemetry or LangSmith export.</li>
+  <li><strong>Ship.</strong> Publish a version and invoke it with a scoped key, a signed webhook, hosted chat, or as an MCP server. Checkpoints survive process restarts.</li>
+</ol>
+
+<h2>On the canvas</h2>
+<div class="grid">
+  <article class="card" style="--swatch: var(--cat-llm)">
+    <h3>Build</h3>
+    <p>Graph canvas, templates, versions, prompt registry, knowledge libraries, and a multi-model playground.</p>
+  </article>
+  <article class="card" style="--swatch: var(--active)">
+    <h3>Run</h3>
+    <p>Inline or worker execution, durable checkpoints, database-backed approval gates, webhooks, cron, and MCP.</p>
+  </article>
+  <article class="card" style="--swatch: var(--cat-quality)">
+    <h3>Quality</h3>
+    <p>Guardrail policies, eval presets, a CI regression gate, and an annotation queue for human labels.</p>
+  </article>
+  <article class="card" style="--swatch: var(--cat-data)">
+    <h3>Operate</h3>
+    <p>Live runs, failure clusters, trace search, cost breakdowns, and OTLP or LangSmith export.</p>
+  </article>
+</div>
+
+<h2>Stack</h2>
+<p>The workbench UI is Next.js 14, React Flow, and TanStack Query. The API is FastAPI, SQLAlchemy, and Alembic. Google ADK 2.11 runs the graph: Gemini natively, and OpenAI, Anthropic, Fireworks, OpenRouter, Featherless, Vercel AI Gateway, and Ollama through LiteLLM. Production data lives in Postgres. Tests use SQLite.</p>
+<p>These pages document that project. They do not run the workbench. Setup is on <a href="/getting-started.html">Start</a>, the runtime is on <a href="/architecture.html">Architecture</a>, and publishing a workflow is on <a href="/operate.html">Operate</a>.</p>
+
+<h2>Community</h2>
+<div class="callout">
+  <p>Aegis is <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT-licensed</a> open source. Issues, pull requests, and this site are covered by the <a href="/code-of-conduct.html">Code of Conduct</a>. The same document is <a href="https://github.com/himanshu-nakrani/aegis/blob/main/CODE_OF_CONDUCT.md">CODE_OF_CONDUCT.md</a> at the root of the repository.</p>
+  <p><a href="/contributing.html">How to contribute</a>. <a href="https://www.netlify.com">This site is powered by Netlify</a>.</p>
+</div>
+  </main>
+  <footer class="colophon">
+    <div>Aegis · <a href="https://github.com/himanshu-nakrani/aegis/blob/main/LICENSE">MIT</a> · <a href="/code-of-conduct.html">Code of Conduct</a></div>
+    <div><a class="powered" href="https://www.netlify.com">This site is powered by Netlify</a></div>
+  </footer>
+  <script>
+(function () {
+  var button = document.getElementById("theme-toggle");
+  if (!button) return;
+  function label(theme) {
+    button.textContent = theme === "light" ? "Dark theme" : "Light theme";
+  }
+  label(document.documentElement.dataset.theme || "dark");
+  button.addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("aegis-docs-theme", next); } catch (e) {}
+    label(next);
+  });
+})();
+</script>
+</body>
+</html>

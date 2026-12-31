@@ -14,6 +14,8 @@ from app.db.database import get_db
 from app.services.async_tasks import schedule_task
 from app.services.experiment_runner import DEFAULT_MAX_EVAL_DROP, run_experiment
 from app.services.llm_providers.registry import PROVIDERS
+from app.services.paired_evidence import Evaluator
+from app.services.run_repair import freeze_experiment_evidence
 
 # Bounded so a matrix request cannot fan out into an unbounded number of runs.
 MAX_MATRIX_MODELS = 10
@@ -35,6 +37,7 @@ class ExperimentCreate(BaseModel):
     kind: str = "batch"  # batch | regression
     baseline_version_id: UUID | None = None
     max_eval_drop: float | None = None
+    evidence_evaluator: Evaluator | None = None
     # Multi-model matrix: run the version once per pair and return a per-model
     # comparison. For regression, every pair is gated against the baseline.
     models: list[ModelTarget] | None = None
@@ -156,6 +159,13 @@ def create_experiment(
         options["max_eval_drop"] = payload.max_eval_drop if payload.max_eval_drop is not None else DEFAULT_MAX_EVAL_DROP
     if matrix:
         options["model_matrix"] = matrix
+    if payload.evidence_evaluator is not None:
+        if payload.kind != "regression" or matrix or payload.max_eval_drop is not None:
+            raise HTTPException(422, {"code": "paired_evidence_requires_fixed_regression"})
+        options["paired_evidence"] = freeze_experiment_evidence(
+            db, workflow, dataset, candidate_id=payload.version_id,
+            base_id=payload.baseline_version_id, evaluator=payload.evidence_evaluator,
+        )
 
     exp = models.Experiment(
         user_id=user_id,

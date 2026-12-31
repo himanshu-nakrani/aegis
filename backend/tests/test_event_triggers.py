@@ -410,6 +410,74 @@ def test_slack_url_verification_and_event_mapping(webhook_client):
     assert run_input["event"]["type"] == "event_callback"
 
 
+def test_replayed_slack_delivery_starts_only_one_run(webhook_client):
+    client, sessions = webhook_client
+    wf = _published_workflow(client, sessions)
+    secret = _slack_credential(client)
+    path = f"/v1/webhooks/{wf['id']}"
+    db = sessions()
+    try:
+        runs_before = db.query(models.WorkflowRun).count()
+    finally:
+        db.close()
+    body = json.dumps({
+        "type": "event_callback",
+        "team_id": "T123",
+        "event_id": "EvReplay1",
+        "event": {"type": "app_mention", "text": "hi", "user": "U9", "channel": "C7", "ts": "1.2"},
+    }).encode()
+    headers = _slack_headers(secret, body)
+
+    first = client.post(path, content=body, headers=headers)
+    assert first.status_code == 202, first.text
+    replay = client.post(path, content=body, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert "run_id" not in replay.json()
+    assert replay.json() == {"status": "duplicate"}
+    # A Slack retry re-signs the same event_id with a new timestamp.
+    retry = client.post(
+        path,
+        content=body,
+        headers=_slack_headers(secret, body, timestamp=str(int(time.time()) + 1)) | {"X-Slack-Retry-Num": "1"},
+    )
+    assert retry.status_code == 200, retry.text
+
+    # Publication fixtures already created runs; exactly one event run is added.
+    db = sessions()
+    try:
+        assert db.query(models.WorkflowRun).count() == runs_before + 1
+    finally:
+        db.close()
+
+
+def test_slack_receipt_rolls_back_when_run_admission_fails(webhook_client, monkeypatch):
+    client, sessions = webhook_client
+    wf = _published_workflow(client, sessions)
+    secret = _slack_credential(client)
+    path = f"/v1/webhooks/{wf['id']}"
+    body = b'{"type":"event_callback","team_id":"T123","event_id":"EvRollback"}'
+    headers = _slack_headers(secret, body)
+    db = sessions()
+    try:
+        runs_before = db.query(models.WorkflowRun).count()
+    finally:
+        db.close()
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.services.invoke_runner.check_workflow_budget", lambda *_: "Budget exceeded")
+        rejected = client.post(path, content=body, headers=headers)
+        assert rejected.status_code == 429, rejected.text
+
+    with sessions() as db:
+        assert db.query(models.SlackEventReceipt).count() == 0
+        assert db.query(models.WorkflowRun).count() == runs_before
+
+    accepted = client.post(path, content=body, headers=headers)
+    assert accepted.status_code == 202, accepted.text
+    with sessions() as db:
+        assert db.query(models.WorkflowRun).count() == runs_before + 1
+
+
 def test_schedules_follow_publish_not_drafts(webhook_client):
     """Schedule rows pin the published version: publish re-syncs from the
     published graph, and later draft saves leave the live rows alone."""
@@ -494,8 +562,6 @@ def test_schedule_claim_single_winner_per_minute(webhook_client, tmp_path):
         )
         db.add(sched)
         db.commit()
-        from tests.test_support.releases import publish_version_direct
-        from tests.conftest import valid_graph
         version.graph_json = _graph_with_crons(["* * * * *"])
         db.commit()
         publish_version_direct(None, str(wf.id), str(version.id), session_factory=factory)
@@ -725,19 +791,34 @@ def test_restart_catchup_scans_full_window_and_honors_claims(monkeypatch):
 
         claimed_key = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
         legacy_minute = (now - timedelta(minutes=3)).replace(second=0, microsecond=0)
-        # Legacy run predates schedule/minute claim columns but has cron input.
+        # SQLite CURRENT_TIMESTAMP shape: no fractional seconds. An ORM
+        # datetime bind writes ".000000", which sorts after this string and
+        # would hide the comparison bug. Keep the merged scheduler's JSON
+        # cron marker so this legacy row is distinguished from manual runs.
+        stamp = legacy_minute.strftime("%Y-%m-%d %H:%M:%S")
         marker = "legacy-null-schedule-claim"
+        legacy_input = json.dumps({"scheduled": True, "trigger": "cron", "event": marker})
         legacy_run = models.WorkflowRun(
             workflow_version_id=version.id, status="succeeded",
-            input_text=json.dumps({"scheduled": True, "trigger": "cron", "event": marker}),
+            input_text=legacy_input,
             schedule_id=None, minute_key=None,
         )
         db.add_all([models.WorkflowRun(
             workflow_version_id=version.id, status="pending", input_text="{}",
             schedule_id=sched.id, minute_key=claimed_key,
         ), legacy_run])
-        legacy_run.created_at = legacy_minute
         db.commit()
+        db.connection().exec_driver_sql(
+            "UPDATE workflow_runs SET created_at = ? WHERE input_text = ?",
+            (stamp, legacy_input),
+        )
+        db.commit()
+        stored = db.connection().exec_driver_sql(
+            "SELECT created_at FROM workflow_runs WHERE input_text = ?",
+            (legacy_input,),
+        ).scalar()
+        assert stored == stamp
+        assert "." not in str(stored)
 
         _retry_minutes.clear()
         monkeypatch.setattr(schedule_worker, "_last_scanned_minute", None)

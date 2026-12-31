@@ -190,7 +190,7 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main>
+      <div>
         {/* ───────────── Hero ───────────── */}
         <section className="relative border-b border-border">
           <div className="mx-auto grid max-w-[1240px] gap-12 px-5 pb-16 pt-16 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-0 lg:pb-24 lg:pt-24">
@@ -442,7 +442,7 @@ export function LandingPage() {
 
         {/* ───────────── Ship ───────────── */}
         <section id="ship" className={cn("scroll-mt-14 border-b border-border", s.belowFold)}>
-          <div className="mx-auto grid max-w-[1240px] gap-14 px-5 py-24 sm:px-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-center">
+          <div className="mx-auto grid max-w-[1240px] grid-cols-[minmax(0,1fr)] gap-14 px-5 py-24 sm:px-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-center">
             <div className="order-2 lg:order-1">
               <CodeTabs tabs={CODE_TABS} />
             </div>
@@ -473,7 +473,7 @@ export function LandingPage() {
         {/* ───────────── Quick start ───────────── */}
         <section id="start" className={cn("scroll-mt-14", s.belowFold)}>
           <div className="mx-auto max-w-[1240px] px-5 py-24 sm:px-8">
-            <div className="grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
               <div>
                 <SectionLabel index="04">Quick start</SectionLabel>
                 <h2 className={cn("mt-6 text-[48px] leading-[1] sm:text-[64px]", s.display)}>
@@ -526,7 +526,7 @@ export function LandingPage() {
             </div>
           </div>
         </section>
-      </main>
+      </div>
 
       <footer className="border-t border-border">
         <div className="mx-auto flex max-w-[1240px] flex-col gap-4 px-5 py-8 text-[12.5px] text-subtle sm:flex-row sm:items-center sm:justify-between sm:px-8">

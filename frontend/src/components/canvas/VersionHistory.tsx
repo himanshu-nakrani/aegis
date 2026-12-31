@@ -10,7 +10,9 @@ import {
   type DiffKind,
 } from "@/components/canvas/VersionDiffView";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { LoadingState } from "@/components/ui/loading-state";
 import { api } from "@/lib/api";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
@@ -26,6 +28,8 @@ interface VersionHistoryProps {
   onSelectVersion: (version: WorkflowVersion) => void;
   onDiffHighlight?: (highlights: Record<string, DiffKind> | null) => void;
   embedded?: boolean;
+  /** Unsaved canvas edits exist. */
+  dirty?: boolean;
 }
 
 export function VersionHistory({
@@ -37,7 +41,6 @@ export function VersionHistory({
 }: VersionHistoryProps) {
   const [loadingVersionId, setLoadingVersionId] = useState<string | null>(null);
   const [diffVersionId, setDiffVersionId] = useState<string | null>(null);
-  const queryClient = useQueryClient();
 
   const { data: published } = useQuery({
     queryKey: queryKeys.published(workflowId),
@@ -45,14 +48,19 @@ export function VersionHistory({
   });
   const publishedId = published?.published_version_id ?? null;
 
+  const queryClient = useQueryClient();
   const [releaseVersionId, setReleaseVersionId] = useState<string | null>(null);
 
-  const { data: versions = [], isLoading: loading } = useQuery({
+  const versionsQuery = useQuery({
     queryKey: queryKeys.workflowVersions(workflowId),
     queryFn: () => api.listVersions(workflowId),
   });
+  const loading = versionsQuery.isPending && !versionsQuery.isFetched;
+  const loadFailed = versionsQuery.isError || (versionsQuery.isPending && versionsQuery.isFetched);
+  const versions = versionsQuery.data;
+  const snapshotCount = versionsQuery.isSuccess || versions?.length ? versions?.length : undefined;
 
-  const { data: diffPair, isLoading: diffLoading } = useQuery({
+  const diffQuery = useQuery({
     queryKey: ["version-diff", workflowId, currentVersionId, diffVersionId],
     queryFn: async () => {
       if (!currentVersionId || !diffVersionId || currentVersionId === diffVersionId) {
@@ -66,6 +74,8 @@ export function VersionHistory({
     },
     enabled: Boolean(currentVersionId && diffVersionId && currentVersionId !== diffVersionId),
   });
+  const diffPair = diffQuery.data;
+  const diffLoadFailed = diffQuery.isError || (diffQuery.isPending && diffQuery.isFetched);
 
   const handleSelect = async (version: WorkflowVersionListItem) => {
     if (loadingVersionId) return;
@@ -92,12 +102,9 @@ export function VersionHistory({
   };
 
   useEffect(() => {
-    if (!onDiffHighlight) return;
-    if (diffPair) {
-      onDiffHighlight(buildDiffHighlightMap(diffPair.selected, diffPair.current));
-    } else {
-      onDiffHighlight(null);
-    }
+    if (!onDiffHighlight || !diffPair) return;
+    onDiffHighlight(buildDiffHighlightMap(diffPair.selected, diffPair.current));
+    return () => onDiffHighlight(null);
   }, [diffPair, onDiffHighlight]);
 
   return (
@@ -110,7 +117,7 @@ export function VersionHistory({
             </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-foreground">Version history</p>
-              <p className="text-xs text-muted">{versions.length} saved snapshots</p>
+              {snapshotCount !== undefined && <p className="text-xs text-muted">{snapshotCount} saved snapshots</p>}
             </div>
           </div>
         </div>
@@ -118,7 +125,7 @@ export function VersionHistory({
 
       {embedded && (
         <div className="mb-3">
-          <InspectorSection title="Snapshots" count={versions.length}>
+          <InspectorSection title="Snapshots" count={snapshotCount}>
             {null}
           </InspectorSection>
         </div>
@@ -126,7 +133,27 @@ export function VersionHistory({
 
       <div className={cn("overflow-y-auto", embedded ? "space-y-1" : "max-h-72 p-2")}>
         {loading && <LoadingState variant="inline" label="Loading versions…" className="px-2 py-3" />}
-        {!loading && versions.length === 0 && (
+        {loadFailed && (
+          <div role="alert">
+            <EmptyState
+              compact
+              variant="error"
+              title="Couldn't load versions"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={versionsQuery.isFetching}
+                  onClick={() => void versionsQuery.refetch()}
+                >
+                  {versionsQuery.isFetching ? "Retrying…" : "Retry"}
+                </Button>
+              }
+            />
+          </div>
+        )}
+        {versionsQuery.isSuccess && versions?.length === 0 && (
           <EmptyState
             compact
             icon={History}
@@ -135,7 +162,7 @@ export function VersionHistory({
             className="border-dashed bg-background py-6"
           />
         )}
-        {versions.map((version) => {
+        {versions?.map((version) => {
           const isActive = version.id === currentVersionId;
           const isDiffTarget = version.id === diffVersionId;
           const isLoading = loadingVersionId === version.id;
@@ -215,7 +242,12 @@ export function VersionHistory({
       {diffVersionId && currentVersionId && diffVersionId !== currentVersionId && (
         <div className="mt-3 pt-3">
           <InspectorSection title="Version diff">
-            {diffLoading && <LoadingState variant="inline" />}
+            {diffLoadFailed ? (
+              <InlineQueryError
+                message="Couldn't load version diff"
+                onRetry={() => void diffQuery.refetch({ cancelRefetch: false })}
+              />
+            ) : diffQuery.isLoading && <LoadingState variant="inline" />}
             {diffPair && (
               <VersionDiffView left={diffPair.selected} right={diffPair.current} />
             )}

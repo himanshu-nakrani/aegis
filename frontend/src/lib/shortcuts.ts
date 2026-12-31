@@ -68,8 +68,13 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+const DIALOG_SELECTOR = ':is([role="dialog"],[role="alertdialog"])';
 const OVERLAY_SELECTOR =
-  '[role="dialog"],[role="menu"],[role="listbox"],[role="alertdialog"],[data-radix-popper-content-wrapper]';
+  `${DIALOG_SELECTOR},[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper]`;
+
+export function hasOpenDialog(): boolean {
+  return document.querySelector(`${DIALOG_SELECTOR}:not([data-state="closed"])`) !== null;
+}
 
 /**
  * True when the event target sits inside a Radix overlay (dialog, popover,

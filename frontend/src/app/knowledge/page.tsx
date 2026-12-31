@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -85,6 +85,88 @@ function mediaBadge(hit: { source_mime?: string | null }): string | null {
   return kind === "image" || kind === "audio" || kind === "video" ? kind : null;
 }
 
+type NumberSetting = "chunk_size" | "chunk_overlap" | "top_k" | "rrf_k" | "rerank_candidates";
+type SettingsDraft = Partial<Omit<KnowledgeSettings, NumberSetting> & Record<NumberSetting, string>>;
+
+type LibrarySettingsDraft = {
+  libraryId: string | null;
+  name?: string;
+  description?: string;
+  settings?: SettingsDraft;
+};
+
+type LibrarySearchScope = Pick<KnowledgeBase, "id" | "active_revision_id">;
+
+type LibrarySearch = {
+  scope: LibrarySearchScope;
+  revisionId: string;
+  payload: {
+    query: string;
+    settings: KnowledgeSettings;
+    tags: string[];
+    method?: string;
+  };
+};
+
+function sameSearchScope(a: LibrarySearchScope | null, b: LibrarySearchScope | null) {
+  return a?.id === b?.id && a?.active_revision_id === b?.active_revision_id;
+}
+
+function parseNumberSetting(value: string) {
+  const trimmed = value.trim();
+  return trimmed === "" ? NaN : Number(trimmed);
+}
+
+function validInteger(value: number, min: number, max: number) {
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
+function validMinimumScore(value: number | null) {
+  return value === null || (Number.isFinite(value) && value >= 0);
+}
+
+function NumberSettingInput({
+  id,
+  label,
+  value,
+  min,
+  max,
+  valid,
+  hint,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  min: number;
+  max?: number;
+  valid: boolean;
+  hint?: string;
+  onChange: (value: string) => void;
+}) {
+  const hintId = `${id}-hint`;
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        type="number"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-invalid={!valid || undefined}
+        aria-describedby={valid ? undefined : hintId}
+      />
+      {!valid && (
+        <p id={hintId} className="text-xs text-destructive">
+          {hint ?? `Enter a whole number from ${min} to ${max}.`}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function chunkLabel(count: number): string {
   return `${count} chunk${count === 1 ? "" : "s"}`;
 }
@@ -96,14 +178,15 @@ function splitTags(raw: string): string[] {
     .filter(Boolean);
 }
 
-export default function KnowledgePage() {
-  const queryClient = useQueryClient();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [newName, setNewName] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [settings, setSettings] = useState<KnowledgeSettings>(EMPTY_SETTINGS);
+function KnowledgeSourceForm({
+  libraryId,
+  capabilities,
+  onIngested,
+}: {
+  libraryId: string;
+  capabilities: { multimodal: boolean; model: string; message: string } | null;
+  onIngested: (libraryId: string) => void;
+}) {
   const [ingestMode, setIngestMode] = useState<"paste" | "file" | "url">("paste");
   const [fileCategory, setFileCategory] = useState<"all" | "document" | "media">("all");
   const [fileType, setFileType] = useState("");
@@ -111,23 +194,303 @@ export default function KnowledgePage() {
   const [docText, setDocText] = useState("");
   const [docUrl, setDocUrl] = useState("");
   const [docFile, setDocFile] = useState<File | null>(null);
-  const [fileInputKey, setFileInputKey] = useState(0);
+  const [filePickerKey, setFilePickerKey] = useState(0);
   const [docTags, setDocTags] = useState("");
   const [ingestStatus, setIngestStatus] = useState<{ error: boolean; message: string } | null>(null);
+
+  const ingestMutation = useMutation({
+    mutationFn: async () => {
+      const tags = splitTags(docTags);
+      if (ingestMode === "paste") {
+        return api.addKnowledgeText(libraryId, {
+          title: docTitle.trim() || undefined,
+          text: docText,
+          tags,
+        });
+      }
+      if (ingestMode === "url") {
+        return api.addKnowledgeUrl(libraryId, {
+          url: docUrl.trim(),
+          title: docTitle.trim() || undefined,
+          tags,
+        });
+      }
+      if (!docFile) throw new Error("Choose a file");
+      if (isMediaFile(docFile) && capabilities?.multimodal === false) {
+        throw new Error(capabilities.message);
+      }
+      return api.uploadKnowledgeBaseDocument(
+        libraryId,
+        docFile,
+        docTitle.trim() || undefined,
+        tags.join(",")
+      );
+    },
+    onSuccess: (result) => {
+      setIngestStatus({
+        error: false,
+        message: `Added ${result.chunks_created} searchable chunks. ${ingestionSummary(result as MediaStatus)}`,
+      });
+      toast.success(`Added ${result.chunks_created} chunk${result.chunks_created === 1 ? "" : "s"}`);
+      setDocText("");
+      setDocUrl("");
+      setDocFile(null);
+      setFilePickerKey((key) => key + 1);
+      setDocTitle("");
+      onIngested(libraryId);
+    },
+    onError: (error) => {
+      setIngestStatus({ error: true, message: error.message });
+      toast.error(error.message);
+    },
+  });
+
+  const canIngest = ingestMode === "paste" ? !!docText.trim() : ingestMode === "url" ? !!docUrl.trim() : !!docFile;
+
+  return (
+    <div className="min-w-0">
+      <div role="group" aria-label="Source type" className="flex flex-wrap gap-2">
+        {(["paste", "file", "url"] as const).map((mode) => (
+          <Button
+            key={mode}
+            type="button"
+            size="sm"
+            variant={ingestMode === mode ? "outline" : "ghost"}
+            aria-pressed={ingestMode === mode}
+            onClick={() => {
+              if (ingestMode === "file" && mode !== "file") setDocFile(null);
+              setIngestMode(mode);
+            }}
+          >
+            {mode === "paste" ? "Paste text" : mode === "file" ? "Upload file" : "Public URL"}
+          </Button>
+        ))}
+      </div>
+      <div className="mt-4 grid gap-4">
+        {ingestMode === "paste" && (
+          <div className="space-y-2">
+            <Label htmlFor="doc-text">Document text</Label>
+            <Textarea
+              id="doc-text"
+              rows={6}
+              value={docText}
+              onChange={(e) => setDocText(e.target.value)}
+            />
+          </div>
+        )}
+        {ingestMode === "file" && (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="file-category">Source category</Label>
+                <Select value={fileCategory} onValueChange={(value) => {
+                  const category = value as typeof fileCategory;
+                  setFileCategory(category);
+                  setFileType("");
+                  setDocFile(null);
+                  setFilePickerKey((key) => key + 1);
+                }}>
+                  <SelectTrigger id="file-category"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Documents or media</SelectItem>
+                    <SelectItem value="document">Text document</SelectItem>
+                    <SelectItem value="media">Image, audio, or video</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="file-type">File format</Label>
+                <Select value={fileType} onValueChange={(value) => {
+                  setFileType(value);
+                  setDocFile(null);
+                  setFilePickerKey((key) => key + 1);
+                }}>
+                  <SelectTrigger id="file-type"><SelectValue placeholder="Any supported format" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any supported format</SelectItem>
+                    {fileCategory !== "media" && <>
+                      <SelectItem value="pdf">PDF (.pdf)</SelectItem>
+                      <SelectItem value="docx">DOCX (.docx)</SelectItem>
+                      <SelectItem value="markdown">Markdown (.md, .markdown)</SelectItem>
+                      <SelectItem value="text">Plain text (.txt)</SelectItem>
+                    </>}
+                    {fileCategory !== "document" && <>
+                      <SelectItem value="image">Images (JPEG, PNG, WEBP, HEIC/HEIF)</SelectItem>
+                      <SelectItem value="audio">Audio (WAV, MP3, AIFF, AAC, OGG, FLAC)</SelectItem>
+                      <SelectItem value="video">Video (MP4, MPEG, MOV, AVI, FLV, MPG, WEBM, WMV, 3GPP)</SelectItem>
+                    </>}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <Label htmlFor="doc-file">Choose file</Label>
+            <Input
+              key={filePickerKey}
+              id="doc-file"
+              type="file"
+              accept={fileType === "all" || !fileType ? (fileCategory === "media" ? MEDIA_ACCEPT : DOCUMENT_ACCEPT) :
+                fileType === "image" ? ".png,.jpg,.jpeg,.webp,.heic,.heif" :
+                fileType === "audio" ? ".wav,.mp3,.aif,.aiff,.aac,.ogg,.flac" :
+                fileType === "video" ? ".mp4,.mpeg,.mov,.avi,.flv,.mpg,.webm,.wmv,.3gp" :
+                fileType === "markdown" ? ".md,.markdown,text/markdown" : `.${fileType}`}
+              aria-describedby="doc-file-help"
+              onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
+            />
+            <p id="doc-file-help" className="text-xs leading-5 text-muted">
+              All uploads are limited to 8 MB. PDFs stop at 200 pages. Media becomes a Gemini-generated description/transcript, then searchable chunks.
+            </p>
+            {capabilities && (
+              <p className={`rounded-md border p-2 text-xs leading-5 ${capabilities.multimodal ? "border-border text-muted" : "border-warning/40 text-warning"}`}>
+                {capabilities.message}{capabilities.multimodal ? ` Model: ${capabilities.model}. Uploaded media leaves this deployment for model processing.` : ""}
+              </p>
+            )}
+          </div>
+        )}
+        {ingestMode === "url" && (
+          <div className="space-y-2">
+            <Label htmlFor="doc-url">Public URL</Label>
+            <Input
+              id="doc-url"
+              value={docUrl}
+              onChange={(e) => setDocUrl(e.target.value)}
+              placeholder="https://example.com/guide"
+            />
+          </div>
+        )}
+        <details className="group rounded-md border border-border bg-surface-input p-3">
+          <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
+            <span>Optional title and tags</span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="mt-3 grid gap-4 border-t border-border pt-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="doc-title">Title</Label>
+              <Input
+                id="doc-title"
+                value={docTitle}
+                onChange={(e) => setDocTitle(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="doc-tags">Tags</Label>
+              <Input
+                id="doc-tags"
+                value={docTags}
+                onChange={(e) => setDocTags(e.target.value)}
+                placeholder="support, billing"
+              />
+            </div>
+            <p className="text-xs leading-5 text-muted sm:col-span-2">
+              Tags are stored in lowercase, up to 12 per document. A tag filter matches only chunks that have every requested tag.
+            </p>
+          </div>
+        </details>
+        <Button
+          type="button"
+          size="sm"
+          className="w-full sm:w-fit"
+          disabled={!canIngest || ingestMutation.isPending}
+          onClick={() => ingestMutation.mutate()}
+        >
+          {ingestMutation.isPending ? "Adding…" : "Add source"}
+        </Button>
+        {ingestMutation.isPending && (
+          <p role="status" className="text-xs text-muted">
+            {ingestMode === "file" && docFile && isMediaFile(docFile)
+              ? "Processing with Gemini, generating searchable text, chunking, and indexing. This can take a while for audio/video."
+              : "Extracting, chunking, and indexing…"}
+          </p>
+        )}
+        {ingestStatus && (
+          <p role={ingestStatus.error ? "alert" : "status"} className={`rounded-md border p-3 text-xs leading-5 ${ingestStatus.error ? "border-destructive/40 text-destructive" : "border-border text-muted"}`}>
+            {ingestStatus.message}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function KnowledgePage() {
+  const queryClient = useQueryClient();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [newName, setNewName] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDeleteFocusRef = useRef(false);
+  const libraryNavRef = useRef<HTMLElement>(null);
+  const [draft, setDraft] = useState<LibrarySettingsDraft>({ libraryId: null });
   const [queryText, setQueryText] = useState("");
   const [queryTags, setQueryTags] = useState("");
   const [queryMethod, setQueryMethod] = useState("saved");
-  const [queryResult, setQueryResult] = useState<RevisionQueryResult | null>(null);
   const [queryRevisionId, setQueryRevisionId] = useState("latest");
-  const [queryError, setQueryError] = useState("");
   const [capabilities, setCapabilities] = useState<{ multimodal: boolean; model: string; message: string } | null>(null);
+  const [librarySearch, setLibrarySearch] = useState<{
+    scope: LibrarySearchScope | null;
+    response: (LibrarySearch & { result: RevisionQueryResult }) | null;
+  }>({ scope: null, response: null });
 
   const basesQuery = useQuery({
     queryKey: queryKeys.knowledgeBases,
     queryFn: () => api.listKnowledgeBases(),
   });
   const bases = useMemo(() => basesQuery.data ?? [], [basesQuery.data]);
+  // A failed read is not an empty list: only a successful empty response means "no libraries yet".
+  const showFirstLibrary = basesQuery.isSuccess && bases.length === 0;
   const selected = bases.find((base) => base.id === selectedId) ?? null;
+  const { scope: searchScope, response: submittedSearch } = librarySearch;
+  if (!sameSearchScope(searchScope, selected)) {
+    setLibrarySearch({ scope: selected, response: null });
+  }
+  if (draft.libraryId !== selectedId) {
+    setDraft({ libraryId: selectedId });
+  }
+  const name = draft.name ?? selected?.name ?? "";
+  const description = draft.description ?? selected?.description ?? "";
+  const savedSettings = { ...EMPTY_SETTINGS, ...selected?.settings };
+  const numberDraft = (field: NumberSetting) => draft.settings?.[field] ?? String(savedSettings[field]);
+  const chunkSize = numberDraft("chunk_size");
+  const overlap = numberDraft("chunk_overlap");
+  const topK = numberDraft("top_k");
+  const rrfK = numberDraft("rrf_k");
+  const rerankCandidates = numberDraft("rerank_candidates");
+  const settings: KnowledgeSettings = {
+    ...savedSettings,
+    ...draft.settings,
+    chunk_size: parseNumberSetting(chunkSize),
+    chunk_overlap: parseNumberSetting(overlap),
+    top_k: parseNumberSetting(topK),
+    rrf_k: parseNumberSetting(rrfK),
+    rerank_candidates: parseNumberSetting(rerankCandidates),
+  };
+  const queryPayload: LibrarySearch["payload"] = {
+    query: queryText.trim(),
+    settings,
+    tags: Array.from(new Set(splitTags(queryTags))).sort(),
+    ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
+  };
+  const hasQueryEdits = submittedSearch !== null && (
+    submittedSearch.revisionId !== queryRevisionId ||
+    submittedSearch.payload.query !== queryPayload.query ||
+    submittedSearch.payload.method !== queryPayload.method ||
+    submittedSearch.payload.tags.length !== queryPayload.tags.length ||
+    queryPayload.tags.some((tag, index) => tag !== submittedSearch.payload.tags[index]) ||
+    (Object.keys(settings) as (keyof KnowledgeSettings)[]).some(
+      (key) => settings[key] !== submittedSearch.payload.settings[key]
+    )
+  );
+  const queryResult = submittedSearch?.result;
+  const chunkSizeValid = validInteger(settings.chunk_size, 200, 4000);
+  const overlapValid = validInteger(
+    settings.chunk_overlap, 0, chunkSizeValid ? settings.chunk_size - 1 : Infinity
+  );
+  const topKValid = validInteger(settings.top_k, 1, 20);
+  const rrfKValid = validInteger(settings.rrf_k, 1, 200);
+  const rerankCandidatesValid = validInteger(settings.rerank_candidates, 1, 50);
+  const minScoreValid = validMinimumScore(settings.min_score);
+  const numericSettingsValid = chunkSizeValid && overlapValid && topKValid &&
+    rrfKValid && rerankCandidatesValid && minScoreValid;
+  const isValid = !!name.trim() && numericSettingsValid;
 
   const documentsQuery = useQuery({
 
@@ -152,6 +515,16 @@ export default function KnowledgePage() {
     }).then(setCapabilities).catch(() => setCapabilities(null));
   }, []);
 
+  const retryDocuments = useMutation({
+    mutationFn: () => documentsQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const documentsError = documentsQuery.isError || (documentsQuery.isPending && documentsQuery.isFetched);
+  const documentsRetryState = documentsQuery.isFetching
+    ? "retrying"
+    : documentsQuery.isError && retryDocuments.error === documentsQuery.error
+      ? "failed"
+      : "idle";
+
   useEffect(() => {
     if (!bases.length) {
       if (!basesQuery.isFetching) setSelectedId(null);
@@ -168,25 +541,16 @@ export default function KnowledgePage() {
   }, [bases, selectedId, basesQuery.isFetching]);
 
   useEffect(() => {
-    if (!selected) return;
-    setName(selected.name);
-    setDescription(selected.description ?? "");
-    setSettings({ ...EMPTY_SETTINGS, ...selected.settings });
-    setQueryResult(null);
-    // Reload the form when the saved library changes, not on every chunk-count refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, selected?.updated_at]);
-  useEffect(() => {
     if (queryRevisionId !== "latest" && !revisions.some((revision) => revision.id === queryRevisionId)) {
       setQueryRevisionId("latest");
     }
   }, [queryRevisionId, revisions]);
 
-  const invalidate = () => {
+  const invalidate = (libraryId = selectedId) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
-    if (selectedId) {
+    if (libraryId) {
       void queryClient.invalidateQueries({
-        queryKey: queryKeys.knowledgeDocuments(selectedId),
+        queryKey: queryKeys.knowledgeDocuments(libraryId),
       });
     }
   };
@@ -203,81 +567,55 @@ export default function KnowledgePage() {
   });
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      api.updateKnowledgeBase(selectedId!, {
-        name: name.trim(),
-        description,
-        settings: {
-          ...settings,
-          min_score: settings.min_score,
-        },
-      }),
-    onSuccess: () => {
+    mutationFn: ({ libraryId, values }: {
+      libraryId: string;
+      values: { name: string; description: string; settings: KnowledgeSettings };
+      submittedDraft: LibrarySettingsDraft;
+    }) => api.updateKnowledgeBase(libraryId, values),
+    onSuccess: (saved, { submittedDraft }) => {
+      queryClient.setQueryData<KnowledgeBase[]>(queryKeys.knowledgeBases, (current) =>
+        current?.map((base) =>
+          base.id === saved.id
+            ? { ...base, name: saved.name, description: saved.description, settings: saved.settings }
+            : base
+        )
+      );
+      setDraft((current) => {
+        if (current.libraryId !== saved.id) return current;
+        const settings = { ...current.settings };
+        for (const field of Object.keys(settings) as (keyof SettingsDraft)[]) {
+          if (settings[field] === submittedDraft.settings?.[field]) delete settings[field];
+        }
+        const next = { ...current, settings };
+        if (current.name === submittedDraft.name) delete next.name;
+        if (current.description === submittedDraft.description) delete next.description;
+        return next;
+      });
       toast.success("Library saved");
-      invalidate();
+      invalidate(saved.id);
     },
     onError: (error) => toast.error(error.message),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteKnowledgeBase(id),
-    onSuccess: () => {
+    onSuccess: async (_, id) => {
       toast.success("Library deleted");
-      setDeleteTarget(null);
-      setSelectedId(null);
-      invalidate();
+      restoreDeleteFocusRef.current = false;
+      // Refetch before the dialog closes so focus lands on the updated list.
+      await queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeBases });
+      setDeleteTarget((target) => (target?.id === id ? null : target));
+      setSelectedId((current) => (current === id ? null : current));
     },
     onError: (error) => toast.error(error.message),
   });
 
-  const ingestMutation = useMutation({
-    mutationFn: async () => {
-      const tags = splitTags(docTags);
-      if (ingestMode === "paste") {
-        return api.addKnowledgeText(selectedId!, {
-          title: docTitle.trim() || undefined,
-          text: docText,
-          tags,
-        });
-      }
-      if (ingestMode === "url") {
-        return api.addKnowledgeUrl(selectedId!, {
-          url: docUrl.trim(),
-          title: docTitle.trim() || undefined,
-          tags,
-        });
-      }
-      if (!docFile) throw new Error("Choose a file");
-      if (isMediaFile(docFile) && capabilities?.multimodal === false) {
-        throw new Error(capabilities.message);
-      }
-      return api.uploadKnowledgeBaseDocument(
-        selectedId!,
-        docFile,
-        docTitle.trim() || undefined,
-        tags.join(",")
-      );
-    },
-    onSuccess: (result) => {
-      setIngestStatus({
-        error: false,
-        message: `Added ${result.chunks_created} searchable chunks. ${ingestionSummary(result as MediaStatus)}`,
-      });
-      setDocText("");
-      setDocUrl("");
-      setDocFile(null);
-      setFileInputKey((key) => key + 1);
-      setDocTitle("");
-      invalidate();
-    },
-    onError: (error) => setIngestStatus({ error: true, message: error.message }),
-  });
-
   const deleteSourceMutation = useMutation({
-    mutationFn: (sourceId: string) => api.deleteKnowledgeSource(selectedId!, sourceId),
-    onSuccess: (result) => {
+    mutationFn: ({ libraryId, sourceId }: { libraryId: string; sourceId: string }) =>
+      api.deleteKnowledgeSource(libraryId, sourceId),
+    onSuccess: (result, { libraryId }) => {
       toast.success(`Removed ${result.deleted_chunks} chunk${result.deleted_chunks === 1 ? "" : "s"}`);
-      invalidate();
+      invalidate(libraryId);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -292,26 +630,21 @@ export default function KnowledgePage() {
   });
 
   const queryMutation = useMutation({
-    mutationFn: (): Promise<RevisionQueryResult> => {
-      const payload = {
-        query: queryText.trim(),
-        settings,
-        tags: splitTags(queryTags),
-        ...(queryMethod !== "saved" ? { method: queryMethod } : {}),
-      };
-      return queryRevisionId === "latest"
-        ? api.queryKnowledgeBase(selectedId!, payload)
-        : api.queryKnowledgeRevision(selectedId!, queryRevisionId, payload);
-    },
-    onSuccess: (result) => {
-      setQueryResult(result);
-      setQueryError("");
-    },
-    onError: (error) => setQueryError(error.message),
+    mutationFn: ({ scope, payload, revisionId }: LibrarySearch) =>
+      revisionId === "latest"
+        ? api.queryKnowledgeBase(scope.id, payload)
+        : api.queryKnowledgeRevision(scope.id, revisionId, payload),
+    onSuccess: (result, search) =>
+      setLibrarySearch((current) =>
+        sameSearchScope(current.scope, search.scope)
+          ? { ...current, response: { ...search, result } }
+          : current
+      ),
+    onError: (error) => toast.error(error.message),
   });
 
-  const patchSettings = (patch: Partial<KnowledgeSettings>) =>
-    setSettings((current) => ({ ...current, ...patch }));
+  const patchSettings = (patch: SettingsDraft) =>
+    setDraft((current) => ({ ...current, settings: { ...current.settings, ...patch } }));
 
   return (
     <Page>
@@ -332,7 +665,7 @@ export default function KnowledgePage() {
         <div className="border-y border-border py-6">
           <LoadingState variant="inline" label="Loading libraries…" />
         </div>
-      ) : bases.length === 0 ? (
+      ) : showFirstLibrary ? (
         <section
           aria-labelledby="knowledge-empty-title"
           className="grid max-w-4xl gap-8 border-y border-border py-8 sm:grid-cols-[minmax(0,1fr)_minmax(260px,0.85fr)] sm:items-start"
@@ -358,6 +691,7 @@ export default function KnowledgePage() {
                 id="kb-new-name"
                 value={newName}
                 onChange={(event) => setNewName(event.target.value)}
+                readOnly={createMutation.isPending}
                 placeholder="e.g. Product docs"
               />
               <Button
@@ -371,12 +705,12 @@ export default function KnowledgePage() {
             </div>
           </form>
         </section>
-      ) : (
+      ) : bases.length > 0 ? (
         <div className="grid gap-6 lg:grid-cols-[248px_minmax(0,1fr)]">
           <aside className="min-w-0 border-b border-border pb-4 lg:border-b-0 lg:border-r lg:pr-5">
             <div className="mb-1 text-sm font-semibold text-foreground">Libraries</div>
             <p className="text-xs leading-5 text-muted">Choose one to manage sources and retrieval.</p>
-            <nav aria-label="Knowledge libraries" className="mt-3">
+            <nav ref={libraryNavRef} aria-label="Knowledge libraries" className="mt-3">
               <ul className="space-y-1">
                 {bases.map((base) => (
                   <li key={base.id}>
@@ -417,6 +751,7 @@ export default function KnowledgePage() {
                     id="kb-new-name"
                     value={newName}
                     onChange={(event) => setNewName(event.target.value)}
+                    readOnly={createMutation.isPending}
                     placeholder="e.g. Product docs"
                   />
                   <Button
@@ -445,10 +780,12 @@ export default function KnowledgePage() {
                   {selected.name}
                 </h2>
                 <p className="text-sm text-muted">
-                  {chunkLabel(selected.chunk_count)} · shared across workflows
+                  {chunkLabel(selected.chunk_count)}
+                  {selected.revision_sequence != null ? ` · revision ${selected.revision_sequence}` : ""}
+                  {" "}· shared across workflows
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">
                   <Button
                     type="button"
                     variant="outline"
@@ -459,7 +796,17 @@ export default function KnowledgePage() {
                     <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${reindexMutation.isPending ? "animate-spin" : ""}`} />
                     Reindex
                   </Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteTarget(selected)}>
+                  <Button
+                    ref={deleteButtonRef}
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => {
+                      restoreDeleteFocusRef.current = true;
+                      setDeleteTarget(selected);
+                    }}
+                  >
                     <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete
                   </Button>
               </div>
@@ -474,14 +821,14 @@ export default function KnowledgePage() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="kb-name">Name</Label>
-                    <Input id="kb-name" value={name} onChange={(e) => setName(e.target.value)} />
+                    <Input id="kb-name" value={name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="kb-description">Description</Label>
                     <Input
                       id="kb-description"
                       value={description}
-                      onChange={(e) => setDescription(e.target.value)}
+                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                     />
                   </div>
                 </div>
@@ -526,42 +873,41 @@ export default function KnowledgePage() {
                       </SelectContent>
                     </Select>
                   </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="kb-size">Chunk size</Label>
-                      <Input
-                        id="kb-size"
-                        type="number"
-                        min={200}
-                        max={4000}
-                        value={settings.chunk_size}
-                        onChange={(e) => patchSettings({ chunk_size: Number(e.target.value) })}
-                      />
-                    </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="kb-overlap">Overlap</Label>
-                    <Input
-                      id="kb-overlap"
-                      type="number"
-                      min={0}
-                      value={settings.chunk_overlap}
-                      onChange={(e) => patchSettings({ chunk_overlap: Number(e.target.value) })}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="kb-topk">Top results</Label>
-                    <Input
-                      id="kb-topk"
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={settings.top_k}
-                      onChange={(e) => patchSettings({ top_k: Number(e.target.value) })}
-                    />
-                  </div>
+                  <NumberSettingInput
+                    id="kb-size"
+                    label="Chunk size"
+                    min={200}
+                    max={4000}
+                    value={chunkSize}
+                    valid={chunkSizeValid}
+                    onChange={(value) => patchSettings({ chunk_size: value })}
+                  />
+                  <NumberSettingInput
+                    id="kb-overlap"
+                    label="Overlap"
+                    min={0}
+                    max={chunkSizeValid ? settings.chunk_size - 1 : undefined}
+                    value={overlap}
+                    valid={overlapValid}
+                    hint="Enter a whole number from 0 up to (but not including) the chunk size."
+                    onChange={(value) => patchSettings({ chunk_overlap: value })}
+                  />
+                  <NumberSettingInput
+                    id="kb-topk"
+                    label="Top results"
+                    min={1}
+                    max={20}
+                    value={topK}
+                    valid={topKValid}
+                    onChange={(value) => patchSettings({ top_k: value })}
+                  />
                 </div>
                 <details className="group mt-5 rounded-md border border-border bg-surface-input p-3">
                   <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
                     <span>Advanced retrieval settings</span>
+                    {(!rrfKValid || !rerankCandidatesValid || !minScoreValid) && (
+                      <span className="ml-auto text-xs font-normal text-destructive">Check values</span>
+                    )}
                     <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
                   </summary>
                   <div className="mt-3 space-y-3 border-t border-border pt-3">
@@ -572,31 +918,37 @@ export default function KnowledgePage() {
                       <div className="space-y-2">
                         <Label htmlFor="kb-min">Minimum score</Label>
                         <Input
+                          key={selected.id}
                           id="kb-min"
                           type="number"
                           min={0}
                           step="0.01"
-                          value={settings.min_score ?? ""}
+                          value={Number.isNaN(settings.min_score) ? "" : settings.min_score ?? ""}
                           placeholder="No filter"
-                          onChange={(e) =>
-                            patchSettings({
-                              min_score: e.target.value === "" ? null : Number(e.target.value),
-                            })
-                          }
+                          aria-invalid={!minScoreValid || undefined}
+                          aria-describedby={minScoreValid ? undefined : "kb-min-hint"}
+                          onInput={(e) => {
+                            const { value, valueAsNumber, validity } = e.currentTarget;
+                            patchSettings({ min_score: value === "" && !validity.badInput ? null : valueAsNumber });
+                          }}
                         />
+                        {!minScoreValid && (
+                          <p id="kb-min-hint" className="text-xs text-destructive">
+                            Enter a number greater than or equal to 0.
+                          </p>
+                        )}
                       </div>
-                      {settings.retrieval_method === "hybrid" && (
-                        <div className="space-y-2">
-                          <Label htmlFor="kb-rrf">RRF k</Label>
-                          <Input
-                            id="kb-rrf"
-                            type="number"
-                            min={1}
-                            max={200}
-                            value={settings.rrf_k}
-                            onChange={(e) => patchSettings({ rrf_k: Number(e.target.value) })}
-                          />
-                        </div>
+                      {(settings.retrieval_method === "hybrid" || !rrfKValid ||
+                        draft.settings?.rrf_k !== undefined) && (
+                        <NumberSettingInput
+                          id="kb-rrf"
+                          label="RRF k"
+                          min={1}
+                          max={200}
+                          value={rrfK}
+                          valid={rrfKValid}
+                          onChange={(value) => patchSettings({ rrf_k: value })}
+                        />
                       )}
                       <div className="space-y-2">
                         <Label htmlFor="kb-rewrite">Query rewriting</Label>
@@ -632,18 +984,17 @@ export default function KnowledgePage() {
                           </SelectContent>
                         </Select>
                       </div>
-                      {settings.reranker === "llm" && (
-                        <div className="space-y-2">
-                          <Label htmlFor="kb-candidates">Rerank candidates</Label>
-                          <Input
-                            id="kb-candidates"
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={settings.rerank_candidates}
-                            onChange={(e) => patchSettings({ rerank_candidates: Number(e.target.value) })}
-                          />
-                        </div>
+                      {(settings.reranker === "llm" || !rerankCandidatesValid ||
+                        draft.settings?.rerank_candidates !== undefined) && (
+                        <NumberSettingInput
+                          id="kb-candidates"
+                          label="Rerank candidates"
+                          min={1}
+                          max={50}
+                          value={rerankCandidates}
+                          valid={rerankCandidatesValid}
+                          onChange={(value) => patchSettings({ rerank_candidates: value })}
+                        />
                       )}
                     </div>
                   </div>
@@ -652,8 +1003,15 @@ export default function KnowledgePage() {
                   type="button"
                   className="mt-5 w-full sm:w-fit"
                   size="sm"
-                  disabled={!name.trim() || saveMutation.isPending}
-                  onClick={() => saveMutation.mutate()}
+                  disabled={!isValid || saveMutation.isPending}
+                  onClick={() => {
+                    if (!isValid || saveMutation.isPending) return;
+                    saveMutation.mutate({
+                      libraryId: selected.id,
+                      values: { name: name.trim(), description, settings },
+                      submittedDraft: draft,
+                    });
+                  }}
                 >
                   {saveMutation.isPending ? "Saving…" : "Save settings"}
                 </Button>
@@ -665,163 +1023,7 @@ export default function KnowledgePage() {
               description="Add text, documents, images, audio, or video up to 8 MB. Media is sent to Gemini only when media support is configured."
             >
               <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
-                <div className="min-w-0">
-                  <div role="group" aria-label="Source type" className="flex flex-wrap gap-2">
-                    {(["paste", "file", "url"] as const).map((mode) => (
-                      <Button
-                        key={mode}
-                        type="button"
-                        size="sm"
-                        variant={ingestMode === mode ? "outline" : "ghost"}
-                        aria-pressed={ingestMode === mode}
-                        onClick={() => setIngestMode(mode)}
-                      >
-                        {mode === "paste" ? "Paste text" : mode === "file" ? "Upload file" : "Public URL"}
-                      </Button>
-                    ))}
-                  </div>
-                  <div className="mt-4 grid gap-4">
-                    {ingestMode === "paste" && (
-                      <div className="space-y-2">
-                        <Label htmlFor="doc-text">Document text</Label>
-                        <Textarea
-                          id="doc-text"
-                          rows={6}
-                          value={docText}
-                          onChange={(e) => setDocText(e.target.value)}
-                        />
-                      </div>
-                    )}
-                    {ingestMode === "file" && (
-                      <div className="space-y-3">
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <div className="space-y-2">
-                            <Label htmlFor="file-category">Source category</Label>
-                            <Select value={fileCategory} onValueChange={(value) => {
-                              const category = value as typeof fileCategory;
-                              setFileCategory(category);
-                              setFileType("");
-                              setDocFile(null);
-                              setFileInputKey((key) => key + 1);
-                            }}>
-                              <SelectTrigger id="file-category"><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="all">Documents or media</SelectItem>
-                                <SelectItem value="document">Text document</SelectItem>
-                                <SelectItem value="media">Image, audio, or video</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div className="space-y-2">
-                            <Label htmlFor="file-type">File format</Label>
-                            <Select value={fileType} onValueChange={(value) => {
-                              setFileType(value);
-                              setDocFile(null);
-                              setFileInputKey((key) => key + 1);
-                            }}>
-                              <SelectTrigger id="file-type"><SelectValue placeholder="Any supported format" /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="all">Any supported format</SelectItem>
-                                {fileCategory !== "media" && <>
-                                  <SelectItem value="pdf">PDF (.pdf)</SelectItem>
-                                  <SelectItem value="docx">DOCX (.docx)</SelectItem>
-                                  <SelectItem value="markdown">Markdown (.md, .markdown)</SelectItem>
-                                  <SelectItem value="text">Plain text (.txt)</SelectItem>
-                                </>}
-                                {fileCategory !== "document" && <>
-                                  <SelectItem value="image">Images (JPEG, PNG, WEBP, HEIC/HEIF)</SelectItem>
-                                  <SelectItem value="audio">Audio (WAV, MP3, AIFF, AAC, OGG, FLAC)</SelectItem>
-                                  <SelectItem value="video">Video (MP4, MPEG, MOV, AVI, FLV, MPG, WEBM, WMV, 3GPP)</SelectItem>
-                                </>}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </div>
-                        <Label htmlFor="doc-file">Choose file</Label>
-                        <Input
-                          key={fileInputKey}
-                          id="doc-file"
-                          type="file"
-                          accept={fileType === "all" || !fileType ? (fileCategory === "media" ? MEDIA_ACCEPT : DOCUMENT_ACCEPT) :
-                            fileType === "image" ? ".png,.jpg,.jpeg,.webp,.heic,.heif" :
-                            fileType === "audio" ? ".wav,.mp3,.aif,.aiff,.aac,.ogg,.flac" :
-                            fileType === "video" ? ".mp4,.mpeg,.mov,.avi,.flv,.mpg,.webm,.wmv,.3gp" :
-                            fileType === "markdown" ? ".md,.markdown,text/markdown" : `.${fileType}`}
-                          aria-describedby="doc-file-help"
-                          onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
-                        />
-                        <p id="doc-file-help" className="text-xs leading-5 text-muted">
-                          All uploads are limited to 8 MB. PDFs stop at 200 pages. Media becomes a Gemini-generated description/transcript, then searchable chunks.
-                        </p>
-                        {capabilities && (
-                          <p className={`rounded-md border p-2 text-xs leading-5 ${capabilities.multimodal ? "border-border text-muted" : "border-warning/40 text-warning"}`}>
-                            {capabilities.message}{capabilities.multimodal ? ` Model: ${capabilities.model}. Uploaded media leaves this deployment for model processing.` : ""}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    {ingestMode === "url" && (
-                      <div className="space-y-2">
-                        <Label htmlFor="doc-url">Public URL</Label>
-                        <Input
-                          id="doc-url"
-                          value={docUrl}
-                          onChange={(e) => setDocUrl(e.target.value)}
-                          placeholder="https://example.com/guide"
-                        />
-                      </div>
-                    )}
-                    <details className="group rounded-md border border-border bg-surface-input p-3">
-                      <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
-                        <span>Optional title and tags</span>
-                        <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
-                      </summary>
-                      <div className="mt-3 grid gap-4 border-t border-border pt-3 sm:grid-cols-2">
-                        <div className="space-y-2">
-                          <Label htmlFor="doc-title">Title</Label>
-                          <Input
-                            id="doc-title"
-                            value={docTitle}
-                            onChange={(e) => setDocTitle(e.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <Label htmlFor="doc-tags">Tags</Label>
-                          <Input
-                            id="doc-tags"
-                            value={docTags}
-                            onChange={(e) => setDocTags(e.target.value)}
-                            placeholder="support, billing"
-                          />
-                        </div>
-                        <p className="text-xs leading-5 text-muted sm:col-span-2">
-                          Tags are stored in lowercase, up to 12 per document. A tag filter matches only chunks that have every requested tag.
-                        </p>
-                      </div>
-                    </details>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="w-full sm:w-fit"
-                      disabled={ingestMutation.isPending}
-                      onClick={() => ingestMutation.mutate()}
-                    >
-                      {ingestMutation.isPending ? "Adding…" : "Add source"}
-                    </Button>
-                    {ingestMutation.isPending && (
-                      <p role="status" className="text-xs text-muted">
-                        {ingestMode === "file" && docFile && isMediaFile(docFile)
-                          ? "Processing with Gemini, generating searchable text, chunking, and indexing. This can take a while for audio/video."
-                          : "Extracting, chunking, and indexing…"}
-                      </p>
-                    )}
-                    {ingestStatus && (
-                      <p role={ingestStatus.error ? "alert" : "status"} className={`rounded-md border p-3 text-xs leading-5 ${ingestStatus.error ? "border-destructive/40 text-destructive" : "border-border text-muted"}`}>
-                        {ingestStatus.message}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                <KnowledgeSourceForm key={selected.id} libraryId={selected.id} capabilities={capabilities} onIngested={invalidate} />
 
                 <div className="min-w-0 border-t border-border pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
                   <div className="mb-4 border-b border-border pb-3">
@@ -830,17 +1032,18 @@ export default function KnowledgePage() {
                       {chunkLabel(selected.chunk_count)} stored · searches stop at 5,000 chunks
                     </p>
                   </div>
-              {documentsQuery.isLoading ? (
+                  {documentsQuery.isPending && !documentsQuery.isFetched ? (
                     <LoadingState variant="inline" label="Loading documents…" />
-                  ) : documentsQuery.isError ? (
+                  ) : documentsError ? (
                     <InlineQueryError
                       message="Couldn't load documents"
-                      detail={documentsQuery.error.message}
-                      onRetry={() => void documentsQuery.refetch()}
+                      detail={documentsQuery.error?.message}
+                      onRetry={() => retryDocuments.mutate()}
+                      retryState={documentsRetryState}
                     />
-                  ) : documents.length === 0 ? (
+                  ) : documentsQuery.isSuccess && documentsQuery.data.length === 0 ? (
                     <EmptyState compact title="No documents yet" description="Add a source above to make this library searchable." />
-                  ) : (
+                  ) : !!documentsQuery.data?.length && (
                     <ul className="divide-y divide-border">
                       {documents.map((doc) => (
                         <li key={doc.source_document_id} className="flex items-start justify-between gap-3 py-3">
@@ -867,7 +1070,10 @@ export default function KnowledgePage() {
                             variant="ghost"
                             size="sm"
                             aria-label={`Remove ${doc.title || "document"}`}
-                            onClick={() => deleteSourceMutation.mutate(doc.source_document_id)}
+                            onClick={() => deleteSourceMutation.mutate({
+                              libraryId: selected.id,
+                              sourceId: doc.source_document_id,
+                            })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -966,16 +1172,29 @@ export default function KnowledgePage() {
                   type="button"
                   size="sm"
                   className="w-full sm:w-fit"
-                  disabled={!queryText.trim() || queryMutation.isPending}
-                  onClick={() => queryMutation.mutate()}
+                  disabled={!queryPayload.query || !numericSettingsValid || queryMutation.isPending}
+                  onClick={() => {
+                    if (!queryPayload.query || !numericSettingsValid || queryMutation.isPending) return;
+                    queryMutation.mutate({ scope: selected, payload: queryPayload, revisionId: queryRevisionId });
+                  }}
                 >
                   {queryMutation.isPending ? "Searching…" : "Search"}
                 </Button>
-                {queryError && (
-                  <p role="alert" className="rounded-md border border-destructive/40 p-3 text-xs text-destructive">{queryError}</p>
+                {!numericSettingsValid && (
+                  <p className="text-xs text-destructive">
+                    Correct the number fields in Library settings before searching.
+                  </p>
                 )}
-                {queryResult && (
+                {submittedSearch && queryResult && (
                   <div className="space-y-3 border-t border-border pt-4">
+                    <div>
+                      <h3 className="whitespace-pre-wrap text-base font-semibold leading-6 tracking-tight text-foreground [overflow-wrap:anywhere]">
+                        Results for “{submittedSearch.payload.query}”
+                      </h3>
+                      <p className="text-xs leading-5 text-muted" aria-live="polite">
+                        {hasQueryEdits && "Search again to apply edits"}
+                      </p>
+                    </div>
                     <details className="group rounded-md border border-border bg-surface-input p-3">
                       <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
                         <span>Retrieval details</span>
@@ -1048,12 +1267,22 @@ export default function KnowledgePage() {
           </div>
           )}
         </div>
-      )}
+      ) : null}
 
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = restoreDeleteFocusRef.current ? deleteButtonRef.current : null;
+          const target =
+            opener ??
+            libraryNavRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]') ??
+            document.getElementById("kb-new-name");
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete library"
         description="Documents in this library are removed. Workflow knowledge bases are left as they are."

@@ -33,7 +33,9 @@ jobs:
   # silently accepts things Postgres rejects (server_default rendering, type
   # coercion, index predicates), so a SQLite-only gate lets dialect-specific
   # migration bugs reach production. Image is pgvector/pgvector rather than plain
-  # postgres because 006_jobs_pgvector_retention runs CREATE EXTENSION vector.
+  # postgres because 006_jobs_pgvector_retention runs CREATE EXTENSION vector,
+  # pulled via mirror.gcr.io to avoid anonymous Docker Hub pull rate limits on
+  # GitHub-hosted runners.
   migrations-postgres:
     runs-on: ubuntu-latest
     defaults:
@@ -41,7 +43,7 @@ jobs:
         working-directory: backend
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           POSTGRES_USER: aegis
           POSTGRES_PASSWORD: aegis
@@ -64,6 +66,23 @@ jobs:
         env:
           DATABASE_URL: postgresql://aegis:aegis@localhost:5432/aegis
           GOOGLE_API_KEY: test-key
+      # The backend job runs on SQLite, where these tests skip. Fails if any is
+      # skipped here (--fail-on-skip) or none are collected (pytest exit code 5).
+      - name: Run the PostgreSQL-only tests
+        run: python -m pytest -v -m postgresql --fail-on-skip
+        env:
+          DATABASE_URL: postgresql://aegis:aegis@localhost:5432/aegis
+          GOOGLE_API_KEY: test-key
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the documentation site is generated
+        run: python3 site/render.py --check
 
   frontend:
     runs-on: ubuntu-latest

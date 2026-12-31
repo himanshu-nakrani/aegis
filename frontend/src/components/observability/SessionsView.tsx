@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { ChevronRight, MessagesSquare } from "lucide-react";
 import { SectionCard } from "@/components/ui/section-card";
 import { InlineQueryError } from "@/components/ui/inline-error";
@@ -17,41 +17,59 @@ import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import type { RunSession } from "@/types/workflow";
 
-const SESSION_RUN_PAGE = 200;
+const SESSION_RUN_PAGE_SIZE = 199;
 
 /** Runs of one session, loaded lazily when the session is expanded. */
-function SessionRuns({ sessionId }: { sessionId: string }) {
+function SessionRuns({ session }: { session: RunSession }) {
+  const sessionId = session.session_id;
+  const counts = JSON.stringify([session.run_count, Object.entries(session.status_counts).sort()]);
+  const previousCounts = useRef(counts);
   const runsQuery = useInfiniteQuery({
     queryKey: queryKeys.sessionRuns(sessionId),
     queryFn: ({ pageParam }) =>
-      api.listRuns({ session_id: sessionId, limit: SESSION_RUN_PAGE, offset: pageParam }),
+      api.listRuns({ session_id: sessionId, limit: SESSION_RUN_PAGE_SIZE + 1, offset: pageParam }),
     initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) =>
-      lastPage.length < SESSION_RUN_PAGE
-        ? undefined
-        : allPages.reduce((count, page) => count + page.length, 0),
+    getNextPageParam: (lastPage, _allPages, lastOffset) =>
+      lastPage.length > SESSION_RUN_PAGE_SIZE ? lastOffset + SESSION_RUN_PAGE_SIZE : undefined,
   });
-  const runs = runsQuery.data?.pages.flat() ?? [];
+  const { fetchStatus, refetch } = runsQuery;
+  const retryRuns = useMutation({
+    mutationFn: () => refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  useEffect(() => {
+    if (counts === previousCounts.current || fetchStatus !== "idle") return;
+    previousCounts.current = counts;
+    void refetch();
+  }, [counts, fetchStatus, refetch]);
+  const runs = runsQuery.data?.pages.flatMap((page) => page.slice(0, SESSION_RUN_PAGE_SIZE)) ?? [];
 
-  if (runsQuery.isLoading) return <LoadingState variant="list" label="Loading runs…" />;
+  if (runsQuery.isPending && !runsQuery.isFetched) {
+    return <LoadingState variant="list" label="Loading runs…" />;
+  }
   // A failed fetch must never read as "this session has no runs" — the row above
   // is displaying a non-zero run_count for the very session we couldn't load.
-  if (runsQuery.isError && runs.length === 0) {
+  if (runs.length === 0 && (runsQuery.isError || (runsQuery.isPending && runsQuery.isFetched))) {
+    const retryState = retryRuns.isPending
+      ? "retrying"
+      : runsQuery.isError && retryRuns.error === runsQuery.error
+        ? "failed"
+        : "idle";
     return (
       <div className="border-t border-border px-3 py-2">
         <InlineQueryError
           message="Couldn't load runs for this session."
-          onRetry={() => void runsQuery.refetch()}
+          onRetry={() => retryRuns.mutate()}
+          retryState={retryState}
         />
       </div>
     );
   }
-  if (runs.length === 0) return <p className="px-3 py-2 text-xs text-subtle">No runs.</p>;
+  if (runsQuery.isSuccess && runs.length === 0) return <p className="px-3 py-2 text-xs text-subtle">No runs.</p>;
 
   return (
     <div className="border-t border-border">
       <ul className="divide-y divide-border">
-        {runs.map((run) => (
+        {runs.map((run, index) => (
           <li key={run.id} className="flex items-center justify-between gap-3 px-3 py-2">
             <div className="min-w-0">
               <p className="truncate text-xs text-foreground">{run.input_text || "—"}</p>
@@ -63,6 +81,7 @@ function SessionRuns({ sessionId }: { sessionId: string }) {
               <Badge variant={runStatusVariant(run.status)}>{runStatusLabel(run.status)}</Badge>
               <Link
                 href={`/runs/${run.id}`}
+                aria-label={`Open run ${index + 1} — ${runStatusLabel(run.status)}`}
                 className="focus-ring text-xs font-medium text-foreground underline-offset-4 hover:underline"
               >
                 Open
@@ -74,8 +93,15 @@ function SessionRuns({ sessionId }: { sessionId: string }) {
       {runsQuery.isError && (
         <div className="px-3 py-2">
           <InlineQueryError
-            message="Couldn't load more runs for this session."
-            onRetry={() => void runsQuery.fetchNextPage()}
+            message={
+              runsQuery.isFetchNextPageError
+                ? "Couldn't load more runs for this session."
+                : "Couldn't refresh runs for this session."
+            }
+            onRetry={() => {
+              if (runsQuery.isFetchNextPageError) void runsQuery.fetchNextPage();
+              else void refetch();
+            }}
           />
         </div>
       )}
@@ -85,7 +111,7 @@ function SessionRuns({ sessionId }: { sessionId: string }) {
             variant="outline"
             size="sm"
             onClick={() => void runsQuery.fetchNextPage()}
-            disabled={runsQuery.isFetchingNextPage}
+            disabled={fetchStatus !== "idle"}
           >
             {runsQuery.isFetchingNextPage ? "Loading…" : "Load more runs"}
           </Button>
@@ -115,12 +141,22 @@ function StatusMix({ counts }: { counts: Record<string, number> }) {
  * shared session_id (e.g. the invoke API's session field for a conversation).
  */
 export function SessionsView() {
-  const { data, isLoading, isError, refetch } = useQuery({
+  const sessionsQuery = useQuery({
     queryKey: queryKeys.runSessions,
     queryFn: api.getRunSessions,
     refetchInterval: 60_000,
   });
-  const sessions: RunSession[] = data?.sessions ?? [];
+  const retrySessions = useMutation({
+    mutationFn: () => sessionsQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const loading = sessionsQuery.isPending && !sessionsQuery.isFetched;
+  const loadFailed = sessionsQuery.isError || (sessionsQuery.isPending && sessionsQuery.isFetched);
+  const retryState = retrySessions.isPending
+    ? "retrying"
+    : sessionsQuery.isError && retrySessions.error === sessionsQuery.error
+      ? "failed"
+      : "idle";
+  const sessions = sessionsQuery.data?.sessions ?? [];
   const [expanded, setExpanded] = useState<string | null>(null);
 
   return (
@@ -130,22 +166,23 @@ export function SessionsView() {
       flush
       actions={
         <span className="font-mono text-2xs tabular-nums text-muted">
-          {isError ? "—" : sessions.length}
+          {loadFailed ? "—" : sessions.length}
         </span>
       }
     >
-      {isLoading ? (
+      {loading ? (
         <div className="p-4">
           <LoadingState variant="list" label="Loading sessions…" />
         </div>
-      ) : isError ? (
+      ) : loadFailed ? (
         <div className="p-3">
           <InlineQueryError
             message="Couldn't load sessions."
-            onRetry={() => void refetch()}
+            onRetry={() => retrySessions.mutate()}
+            retryState={retryState}
           />
         </div>
-      ) : sessions.length === 0 ? (
+      ) : sessionsQuery.isSuccess && sessions.length === 0 ? (
         <EmptyState
           compact
           icon={MessagesSquare}
@@ -162,9 +199,9 @@ export function SessionsView() {
                   type="button"
                   onClick={() => setExpanded(open ? null : session.session_id)}
                   aria-expanded={open}
-                  className="focus-ring flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover"
+                  className="focus-ring flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)] max-sm:gap-x-2 max-sm:gap-y-1.5"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2 max-sm:contents">
                     <ChevronRight
                       className={cn(
                         "h-3.5 w-3.5 shrink-0 text-subtle transition-transform",
@@ -184,14 +221,14 @@ export function SessionsView() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3">
+                  <div className="flex shrink-0 items-center gap-3 max-sm:col-start-2">
                     <StatusMix counts={session.status_counts} />
-                    <span className="font-mono text-2xs tabular-nums text-subtle">
+                    <span className="font-mono text-2xs tabular-nums text-subtle max-sm:whitespace-nowrap">
                       {session.run_count} run{session.run_count === 1 ? "" : "s"}
                     </span>
                   </div>
                 </button>
-                {open && <SessionRuns sessionId={session.session_id} />}
+                {open && <SessionRuns session={session} />}
               </li>
             );
           })}

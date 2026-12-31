@@ -1,6 +1,6 @@
 # Coverage delta
 
-Baseline revision: `52ebd0e`. Production code is unchanged; only tests and reports changed.
+Historical pre-merge comparison: baseline `52ebd0e` versus test-suite commit `d692818`. The subsequent 517-commit merge changed production code and is outside these percentages.
 
 ## Test-set caveat
 

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -69,6 +69,7 @@ import { canvasNodeTypes, flowNodeTypeForData } from "@/components/canvas/nodes/
 import { CanvasSidebar, type CanvasSidebarTab } from "@/components/canvas/CanvasSidebar";
 import { supportsErrorBranch } from "@/components/canvas/nodes/category";
 import type { DiffKind } from "@/components/canvas/VersionDiffView";
+import { FixThisRun } from "@/components/runs/FixThisRun";
 import { EdgeInspector } from "@/components/canvas/EdgeInspector";
 import { DRAG_TYPE } from "@/components/canvas/NodePalette";
 import { QuickAddMenu } from "@/components/canvas/QuickAddMenu";
@@ -165,6 +166,18 @@ import {
 } from "@/components/layout/CommandPalette";
 
 const edgeTypes = { default: GradientEdge, smoothstep: GradientEdge };
+const desktopCanvasQuery = "(min-width: 640px)";
+const desktopMinZoom = 0.5;
+
+function subscribeToCanvasBreakpoint(onChange: () => void) {
+  const media = window.matchMedia(desktopCanvasQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function isDesktopCanvas() {
+  return window.matchMedia(desktopCanvasQuery).matches;
+}
 
 interface WorkflowCanvasProps {
   workflowId: string;
@@ -172,6 +185,7 @@ interface WorkflowCanvasProps {
   initialGraph: WorkflowGraph;
   versionId?: string;
   initialDraftRevision?: number;
+  draftRevision?: number;
 }
 
 function WorkflowCanvasInner({
@@ -179,7 +193,8 @@ function WorkflowCanvasInner({
   workflowName,
   initialGraph,
   versionId,
-  initialDraftRevision = 0,
+  initialDraftRevision,
+  draftRevision,
 }: WorkflowCanvasProps) {
   const queryClient = useQueryClient();
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
@@ -193,8 +208,10 @@ function WorkflowCanvasInner({
     fitView,
     deleteElements,
     getViewport,
+    getZoom,
     setViewport,
     setCenter,
+    zoomTo,
   } = useReactFlow();
 
   const initialNodes = useMemo<Node[]>(() => graphToNodes(initialGraph), [initialGraph]);
@@ -204,7 +221,8 @@ function WorkflowCanvasInner({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initialEdges);
 
   const [sidebarTab, setSidebarTab] = useState<CanvasSidebarTab>("nodes");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const isDesktop = useSyncExternalStore(subscribeToCanvasBreakpoint, isDesktopCanvas);
+  const [sidebarOpen, setSidebarOpen] = useState(isDesktopCanvas);
   const [canvasMode, setCanvasMode] = useState<"compose" | "run">("compose");
   const isRunLens = canvasMode === "run";
   const [runLensNodeId, setRunLensNodeId] = useState<string | null>(null);
@@ -246,8 +264,11 @@ function WorkflowCanvasInner({
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [displayName, setDisplayName] = useState(workflowName);
   const [currentVersionId, setCurrentVersionId] = useState(versionId);
+  // Bound to the graph this canvas loaded. A 409 refetch advances the server
+  // revision without replacing these nodes, so the ref stays put until a save
+  // of this graph succeeds or the canvas remounts with the reloaded graph.
+  const draftRevisionRef = useRef(draftRevision ?? initialDraftRevision ?? 0);
   const [currentVersionNumber, setCurrentVersionNumber] = useState<number | null>(null);
-  const draftRevisionRef = useRef(initialDraftRevision);
   const [draftConflict, setDraftConflict] = useState(false);
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const [liveEvents, setLiveEvents] = useState<Array<Record<string, unknown>>>([]);
@@ -265,6 +286,12 @@ function WorkflowCanvasInner({
   // active streaming only; this predicate protects the underlying graph for
   // the complete lifetime of a non-terminal run.
   const isRunLocked = isRunning || (!!run && !isTerminalRunStatus(run.status));
+  const terminalRunId = run && isTerminalRunStatus(run.status) ? run.id : null;
+  useEffect(() => {
+    if (!terminalRunId) return;
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workflowEvalHistory(workflowId), exact: true });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.workflowQuality(workflowId), exact: true });
+  }, [queryClient, terminalRunId, workflowId]);
   const isCanvasReadOnly = isRunLens || isRunLocked;
   const [deleteConfirm, setDeleteConfirm] = useState<{ nodeIds: string[]; edgeIds: string[] } | null>(
     null
@@ -274,7 +301,9 @@ function WorkflowCanvasInner({
   // user confirms (the history.clear() below is not undoable).
   const [pendingVersionSelect, setPendingVersionSelect] = useState<WorkflowVersion | null>(null);
   const [canvasAnnouncement, setCanvasAnnouncement] = useState("");
-  const [diffHighlights, setDiffHighlights] = useState<Record<string, DiffKind> | null>(null);
+  const [versionDiffHighlights, setVersionDiffHighlights] = useState<Record<string, DiffKind> | null>(null);
+  const [assistDiffHighlights, setAssistDiffHighlights] = useState<Record<string, DiffKind> | null>(null);
+  const diffHighlights = assistDiffHighlights ?? versionDiffHighlights;
   const lastSavedGraphRef = useRef(graphSignature(initialNodes, initialEdges));
   const savedVersionIdRef = useRef(versionId);
   const [historicalVersionNumber, setHistoricalVersionNumber] = useState<number | null>(null);
@@ -508,6 +537,12 @@ function WorkflowCanvasInner({
       if (nextFrame != null) window.cancelAnimationFrame(nextFrame);
     };
   }, [canvasMode, fitView, viewportAnimMs]);
+
+  useEffect(() => {
+    if (isDesktop && getZoom() < desktopMinZoom) {
+      void zoomTo(desktopMinZoom);
+    }
+  }, [getZoom, isDesktop, zoomTo]);
 
   // On opening replay, park the scrubber at the end (matches the final canvas)
   // so nothing jumps; the user scrubs back to watch. Reset when it closes.
@@ -1395,16 +1430,22 @@ function WorkflowCanvasInner({
   );
 
   // N4: loading a version is a hard replace (history.clear is not undoable);
-  // confirm when the canvas is dirty so a misclick can't erase edits.
+  // confirm when the canvas is dirty so a misclick can't erase edits. Dirtiness
+  // is read from live refs because VersionHistory calls this after awaiting the
+  // version GET, and edits made while it loads must still trigger the confirm.
+  // Focused DraftTextarea drafts are flushed first so they count as edits too.
   const handleVersionSelect = useCallback(
     (version: WorkflowVersion) => {
-      if (isDirty) {
+      flushSync(() => {
+        flushDraftTextareas();
+      });
+      if (graphSignature(nodesRef.current, edgesRef.current) !== lastSavedGraphRef.current) {
         setPendingVersionSelect(version);
         return;
       }
       applyVersionSelect(version);
     },
-    [isDirty, applyVersionSelect]
+    [applyVersionSelect]
   );
 
   const handleExport = useCallback(() => {
@@ -1508,21 +1549,38 @@ function WorkflowCanvasInner({
    *  and back reseeds the canvas from the just-saved version, not a stale one. */
   const syncWorkflowCache = useCallback(
     async (version: WorkflowVersion) => {
+      let refreshed: Workflow | undefined;
       try {
-        const refreshed = await api.getWorkflow(workflowId);
+        refreshed = await api.getWorkflow(workflowId);
         draftRevisionRef.current = refreshed.draft_revision ?? draftRevisionRef.current;
-        queryClient.setQueryData<Workflow>(queryKeys.workflow(workflowId), (prev) => ({
-          ...(prev || {}),
-          ...refreshed,
+      } catch {
+        // The save committed; use the saved version until the next authoritative refresh.
+      }
+      queryClient.setQueryData<Workflow>(queryKeys.workflow(workflowId), (prev) => {
+        const base = refreshed ?? prev;
+        if (!base) {
+          return {
+            id: workflowId,
+            name: displayName,
+            created_at: version.created_at,
+            updated_at: version.created_at,
+            latest_version: version,
+            draft_version: version,
+            draft_revision: version.draft_revision ?? undefined,
+          };
+        }
+        return {
+          ...base,
           updated_at: version.created_at,
           latest_version: version,
-        }));
-      } catch {
-        // The save committed; the next save retries the authoritative refresh.
-      }
+          draft_version: version,
+          draft_revision:
+            typeof version.draft_revision === "number" ? version.draft_revision : base.draft_revision,
+        };
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workflowVersions(workflowId) });
     },
-    [queryClient, workflowId]
+    [queryClient, workflowId, displayName]
   );
 
   const handleSave = useCallback(
@@ -1559,6 +1617,9 @@ function WorkflowCanvasInner({
           save_as_new_version: saveAsNewVersion,
           expected_draft_revision: draftRevisionRef.current,
         });
+        if (typeof version.draft_revision === "number") {
+          draftRevisionRef.current = version.draft_revision;
+        }
         setCurrentVersionId(version.id);
         setCurrentVersionNumber(version.version_number);
         savedVersionIdRef.current = version.id;
@@ -1567,11 +1628,11 @@ function WorkflowCanvasInner({
         await syncWorkflowCache(version);
         toast.success(saveAsNewVersion ? "Saved as new version" : "Workflow saved");
       } catch (error) {
-        const draftConflict = error instanceof ApiRequestError && error.status === 409;
-        toast.error(draftConflict
+        const isDraftConflict = error instanceof ApiRequestError && error.status === 409;
+        toast.error(isDraftConflict
           ? "Another draft was saved. Export local edits before reloading the latest saved draft."
           : error instanceof Error ? error.message : "Failed to save workflow");
-        if (draftConflict) setDraftConflict(true);
+        if (isDraftConflict) setDraftConflict(true);
       } finally {
         isSavingRef.current = false;
         setIsSaving(false);
@@ -1677,6 +1738,7 @@ function WorkflowCanvasInner({
     setRightTab("results");
     setShowResults(false);
 
+    let draftSaveConflict = false;
     try {
       const graph = toGraph(nodesNow, edgesNow);
       const graphKey = graphSignature(nodesNow, edgesNow);
@@ -1690,6 +1752,9 @@ function WorkflowCanvasInner({
             save_as_new_version: false,
             expected_draft_revision: draftRevisionRef.current,
           });
+          if (typeof version.draft_revision === "number") {
+            draftRevisionRef.current = version.draft_revision;
+          }
           versionId = version.id;
           setCurrentVersionId(version.id);
           setCurrentVersionNumber(version.version_number);
@@ -1699,8 +1764,8 @@ function WorkflowCanvasInner({
           await syncWorkflowCache(version);
         } catch (error) {
           if (error instanceof ApiRequestError && error.status === 409) {
+            draftSaveConflict = true;
             setDraftConflict(true);
-            toast.error("Another draft was saved. The run was not started against stale authoring state.");
           }
           throw error;
         } finally {
@@ -1988,7 +2053,13 @@ function WorkflowCanvasInner({
     } catch (error) {
       runStartPendingRef.current = false;
       setIsRunStarting(false);
-      toast.error(error instanceof Error ? error.message : "Failed to start workflow");
+      if (draftSaveConflict) {
+        toast.error("Another draft was saved. The run was not started against stale authoring state.");
+      } else if (error instanceof ApiRequestError && error.status === 409) {
+        toast.error("The draft changed. Reload the workflow before saving.");
+      } else {
+        toast.error(error instanceof Error ? error.message : "Failed to start workflow");
+      }
       setIsRunning(false);
       runSourceRef.current?.close();
       runSourceRef.current = null;
@@ -2136,7 +2207,7 @@ function WorkflowCanvasInner({
       record();
       setNodes(graphToNodes(proposed));
       setEdges(graphToEdges(proposed));
-      setDiffHighlights(null);
+      setAssistDiffHighlights(null);
       setTimeout(() => fitView({ padding: 0.2, maxZoom: 1.2, duration: viewportAnimMs }), 50);
     },
     [record, setNodes, setEdges, fitView, viewportAnimMs]
@@ -2144,14 +2215,14 @@ function WorkflowCanvasInner({
 
   const handleAssistPreview = useCallback((diff: GraphDiff | null) => {
     if (!diff) {
-      setDiffHighlights(null);
+      setAssistDiffHighlights(null);
       return;
     }
     const map: Record<string, DiffKind> = {};
     diff.added_node_ids.forEach((id) => (map[id] = "added"));
     diff.removed_node_ids.forEach((id) => (map[id] = "removed"));
     diff.changed_node_ids.forEach((id) => (map[id] = "changed"));
-    setDiffHighlights(map);
+    setAssistDiffHighlights(map);
   }, []);
 
   // MVP2 — command-palette "Add node" drops a node from its registry type.
@@ -2570,7 +2641,7 @@ function WorkflowCanvasInner({
           e.preventDefault();
           redo();
         } else if (key === "c") {
-          if (selectedNodeIds.length > 0) {
+          if (selectedNodeIds.length > 0 && window.getSelection()?.isCollapsed !== false) {
             e.preventDefault();
             handleCopy();
           }
@@ -3187,6 +3258,7 @@ function WorkflowCanvasInner({
             <HeaderActions
               workflowId={workflowId}
               versionId={currentVersionId}
+              dirty={isDirty}
               onSave={() => handleSave(false)}
               onSaveAsNew={() => handleSave(true)}
               onImport={handleImportClick}
@@ -3214,7 +3286,8 @@ function WorkflowCanvasInner({
             workflowId={workflowId}
             currentVersionId={currentVersionId}
             onSelectVersion={handleVersionSelect}
-            onDiffHighlight={setDiffHighlights}
+            onDiffHighlight={setVersionDiffHighlights}
+            dirty={isDirty}
           />
         )}
         <div className="flex min-w-0 flex-1 flex-col">
@@ -3310,6 +3383,7 @@ function WorkflowCanvasInner({
             defaultEdgeOptions={{ type: "default" }}
             connectionLineComponent={ConnectionLine}
             onSelectionChange={handleSelectionChange}
+            minZoom={isDesktop ? desktopMinZoom : 0.2}
             fitView
             fitViewOptions={{ padding: 0.08, maxZoom: 1.35 }}
             className="canvas-flow bg-background"
@@ -3332,7 +3406,7 @@ function WorkflowCanvasInner({
               size={1.25}
               color="var(--canvas-grid)"
             />
-            {!isRunLens && (
+            {!isRunLens && isDesktop && (
               <MiniMap
                 nodeColor={minimapNodeColor}
                 nodeStrokeWidth={0}
@@ -3568,6 +3642,7 @@ function WorkflowCanvasInner({
             </TabsContent>
             <TabsContent value="results">
               <div>
+                {run && !isRunning && <div className="p-3"><FixThisRun run={run} dirty={isDirty} /></div>}
                 <RunResultsPanel
                   embedded
                   run={run}

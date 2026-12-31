@@ -6,13 +6,18 @@ current vs trailing-baseline windows are exercised; asserts on the pure
 ``_rule_breach`` decision so there are no webhook/commit side effects.
 """
 
+import threading
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
 from app.auth.deps import DEFAULT_DEV_USER_ID
 from app.db import models
-from app.db.database import SessionLocal
-from app.services.alerts import _metric_value, _rule_breach
+from app.db.database import Base, SessionLocal
+from app.services.alerts import _metric_value, _rule_breach, evaluate_alert_rules
 
 
 def _mk_workflow(db):
@@ -156,17 +161,21 @@ def test_baseline_excludes_current_window():
         db.close()
 
 
-def test_alert_cooldown_claim_single_winner():
-    """Two concurrent evaluate ticks fire a breaching rule once: the CAS
-    loser skips the duplicate event (regression for R2-22)."""
-    import threading
-
-    from app.services.alerts import evaluate_alert_rules
-
-    db = SessionLocal()
+@pytest.fixture
+def isolated_alert_sessions(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'alerts.db'}")
     try:
+        Base.metadata.create_all(engine)
+        yield sessionmaker(bind=engine)
+    finally:
+        engine.dispose()
+
+
+def test_alert_cooldown_claim_single_winner(isolated_alert_sessions):
+    """Concurrent evaluate ticks fire a breaching rule once: the CAS
+    losers skip the duplicate event (regression for R2-22)."""
+    with isolated_alert_sessions() as db:
         wf, version = _mk_workflow(db)
-        version_id, workflow_id = version.id, wf.id
         for _ in range(3):
             db.add(_run(version, status="failed", minutes_ago=5))
         rule = models.AlertRule(
@@ -177,17 +186,12 @@ def test_alert_cooldown_claim_single_winner():
         db.add(rule)
         db.commit()
         rule_id = rule.id
-    finally:
-        db.close()
 
     results = []
 
     def _tick():
-        s = SessionLocal()
-        try:
-            results.append(evaluate_alert_rules(s))
-        finally:
-            s.close()
+        with isolated_alert_sessions() as db:
+            results.append(evaluate_alert_rules(db))
 
     threads = [threading.Thread(target=_tick) for _ in range(3)]
     for t in threads:
@@ -196,12 +200,6 @@ def test_alert_cooldown_claim_single_winner():
         t.join()
     assert sum(results) == 1
 
-    db = SessionLocal()
-    try:
+    with isolated_alert_sessions() as db:
         count = db.query(models.AlertEvent).filter(models.AlertEvent.rule_id == rule_id).count()
         assert count == 1
-        db.query(models.AlertEvent).filter(models.AlertEvent.rule_id == rule_id).delete(synchronize_session=False)
-        db.query(models.AlertRule).filter(models.AlertRule.id == rule_id).delete(synchronize_session=False)
-        _cleanup(db, workflow_id)
-    finally:
-        db.close()

@@ -94,6 +94,7 @@ export function WorkflowNameEditor({
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             e.preventDefault();
             commit();
           } else if (e.key === "Escape") {

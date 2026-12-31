@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Fragment, useId, useState, type FormEvent, type MouseEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Search, Waypoints } from "lucide-react";
 import { SectionCard } from "@/components/ui/section-card";
 import { Input } from "@/components/ui/input";
@@ -38,6 +38,21 @@ const KIND_OPTIONS = [
 
 const STATUS_OPTIONS = ["completed", "failed", "cancelled", "blocked", "warn"];
 
+const NUMBER_FILTER_PAIRS = [
+  [
+    { name: "minLatency", param: "min_latency_ms", label: "Min latency", unit: "ms", placeholder: "min ms" },
+    { name: "maxLatency", param: "max_latency_ms", label: "Max latency", unit: "ms", placeholder: "max ms" },
+  ],
+  [
+    { name: "minTokens", param: "min_tokens", label: "Min tokens", unit: "", placeholder: "min tok" },
+    { name: "maxTokens", param: "max_tokens", label: "Max tokens", unit: "", placeholder: "max tok" },
+  ],
+] as const;
+const NUMBER_FILTERS = NUMBER_FILTER_PAIRS.flat();
+
+type NumberFilterName = (typeof NUMBER_FILTER_PAIRS)[number][number]["name"];
+type FilterErrors = Partial<Record<NumberFilterName, string>>;
+
 interface DraftFilters {
   workflowId: string;
   source: string;
@@ -45,10 +60,6 @@ interface DraftFilters {
   status: string;
   model: string;
   nodeId: string;
-  minLatency: string;
-  maxLatency: string;
-  minTokens: string;
-  maxTokens: string;
 }
 
 const EMPTY_DRAFT: DraftFilters = {
@@ -58,17 +69,9 @@ const EMPTY_DRAFT: DraftFilters = {
   status: "any",
   model: "",
   nodeId: "",
-  minLatency: "",
-  maxLatency: "",
-  minTokens: "",
-  maxTokens: "",
 };
 
-function toApiFilters(draft: DraftFilters, offset: number): TraceSearchFilters {
-  const num = (s: string) => {
-    const n = Number(s);
-    return s.trim() !== "" && Number.isFinite(n) ? n : undefined;
-  };
+function toApiFilters(draft: DraftFilters): TraceSearchFilters {
   return {
     workflow_id: draft.workflowId !== "all" ? draft.workflowId : undefined,
     source: (draft.source as TraceSearchFilters["source"]) || "all",
@@ -76,12 +79,7 @@ function toApiFilters(draft: DraftFilters, offset: number): TraceSearchFilters {
     status: draft.status !== "any" ? draft.status : undefined,
     model: draft.model.trim() || undefined,
     node_id: draft.nodeId.trim() || undefined,
-    min_latency_ms: num(draft.minLatency),
-    max_latency_ms: num(draft.maxLatency),
-    min_tokens: num(draft.minTokens),
-    max_tokens: num(draft.maxTokens),
     limit: PAGE_SIZE,
-    offset,
   };
 }
 
@@ -135,36 +133,67 @@ function HitRow({ hit }: { hit: TraceSearchHit }) {
 }
 
 export function TraceSearch() {
+  const queryClient = useQueryClient();
+  const errorIdPrefix = useId();
   const [draft, setDraft] = useState<DraftFilters>(EMPTY_DRAFT);
-  const [applied, setApplied] = useState<DraftFilters | null>(null);
+  const [errors, setErrors] = useState<FilterErrors>({});
+  const [applied, setApplied] = useState<TraceSearchFilters | null>(null);
   const [offset, setOffset] = useState(0);
 
-  const { data: workflows = [] } = useQuery({
+  const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
   });
 
-  const filters = useMemo(
-    () => (applied ? toApiFilters(applied, offset) : null),
-    [applied, offset]
-  );
+  const searchHash = applied ? filtersHash(applied) : "idle";
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
-    queryKey: queryKeys.traceSearch(filters ? filtersHash(filters) : "idle"),
-    queryFn: () => api.searchObservabilitySpans(filters ?? {}),
-    enabled: filters !== null,
-    placeholderData: (prev) => prev,
+  const { data, isLoading, isError, refetch, isFetching, isPlaceholderData } = useQuery({
+    queryKey: queryKeys.traceSearch(searchHash, offset),
+    queryFn: () => api.searchObservabilitySpans({ ...applied, offset }),
+    enabled: applied !== null,
+    placeholderData: (prev, previousQuery) =>
+      previousQuery?.queryKey[1] === searchHash ? prev : undefined,
   });
 
   const set = (patch: Partial<DraftFilters>) =>
     setDraft((cur) => ({ ...cur, ...patch }));
 
-  const submit = () => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isFetching) return;
+
+    const next = toApiFilters(draft);
+    const nextErrors: FilterErrors = {};
+    for (const { name, param } of NUMBER_FILTERS) {
+      const input = event.currentTarget.elements.namedItem(name);
+      if (!(input instanceof HTMLInputElement)) continue;
+      const value = input.valueAsNumber;
+      if (
+        input.validity.badInput ||
+        (input.value !== "" && (!Number.isInteger(value) || value < 0))
+      ) {
+        nextErrors[name] = "enter a whole number of 0 or more.";
+      } else if (input.value !== "") {
+        if (Number.isSafeInteger(value)) next[param] = value;
+        else nextErrors[name] = "use a smaller whole number.";
+      }
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    // An explicit Search always shows fresh first-page results, even when the
+    // filters (and so the query key) are unchanged or the page is cached.
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.traceSearch(filtersHash(next), 0),
+      exact: true,
+    });
     setOffset(0);
-    setApplied({ ...draft });
+    setApplied(next);
   };
 
-  const clear = () => {
+  const clear = (event: MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.form?.reset();
+    setErrors({});
     setDraft(EMPTY_DRAFT);
     setApplied(null);
     setOffset(0);
@@ -175,6 +204,10 @@ export function TraceSearch() {
   const pageEnd = Math.min(offset + PAGE_SIZE, total);
   const canPrev = offset > 0;
   const canNext = offset + PAGE_SIZE < total;
+  const prevDisabled = !canPrev || isFetching;
+  const nextDisabled = !canNext || isFetching;
+  const invalidFields = NUMBER_FILTERS.filter(({ name }) => errors[name]);
+  const errorId = (name: NumberFilterName) => `${errorIdPrefix}-${name}-error`;
 
   return (
     <SectionCard
@@ -182,28 +215,47 @@ export function TraceSearch() {
       flush
       actions={
         <span className="font-mono text-2xs text-muted tabular-nums">
-          {filters ? `${total} hits` : ""}
+          {data ? `${total} hits` : ""}
         </span>
       }
     >
       {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+      <form
+        noValidate
+        onSubmit={submit}
+        className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3"
+      >
         <Select
           value={draft.workflowId}
           onValueChange={(v) => set({ workflowId: v })}
         >
-          <SelectTrigger size="sm" className="w-44" aria-label="Workflow">
+          <SelectTrigger
+            size="sm"
+            className="w-44 max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+            aria-label="Workflow"
+          >
             <SelectValue placeholder="All workflows" />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent
+            position="popper"
+            align="start"
+            className="w-max min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] max-w-[min(28rem,var(--radix-select-content-available-width))] [&>[data-position=popper]]:min-w-0"
+          >
             <SelectItem value="all">All workflows</SelectItem>
-            {workflows.map((wf) => (
-              <SelectItem key={wf.id} value={wf.id}>
+            {(workflowsQuery.data ?? []).map((wf) => (
+              <SelectItem key={wf.id} value={wf.id} className="[overflow-wrap:anywhere]">
                 {wf.name}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {workflowsQuery.isError && (
+          <InlineQueryError
+            message="Workflows could not be loaded."
+            detail={workflowsQuery.error.message}
+            onRetry={() => void workflowsQuery.refetch()}
+          />
+        )}
 
         <Select value={draft.source} onValueChange={(v) => set({ source: v })}>
           <SelectTrigger size="sm" className="w-32" aria-label="Record type">
@@ -260,63 +312,45 @@ export function TraceSearch() {
           aria-label="Node id"
           className="w-28"
         />
-        <span className="flex items-center gap-1">
-          <Input
-            size="sm"
-            type="number"
-            min={0}
-            value={draft.minLatency}
-            onChange={(e) => set({ minLatency: e.target.value })}
-            placeholder="min ms"
-            aria-label="Min latency ms"
-            className="w-20"
-          />
-          <span className="text-muted" aria-hidden>
-            –
+        {NUMBER_FILTER_PAIRS.map((pair) => (
+          <span key={pair[0].name} className="flex items-center gap-1">
+            {pair.map(({ name, label, unit, placeholder }, index) => {
+              const error = errors[name];
+              return (
+                <Fragment key={name}>
+                  {index > 0 && (
+                    <span className="text-muted" aria-hidden>
+                      –
+                    </span>
+                  )}
+                  <Input
+                    size="sm"
+                    type="number"
+                    name={name}
+                    min={0}
+                    onInput={() => {
+                      if (error) {
+                        setErrors((current) => ({ ...current, [name]: undefined }));
+                      }
+                    }}
+                    placeholder={placeholder}
+                    aria-label={unit ? `${label} ${unit}` : label}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? errorId(name) : undefined}
+                    className="w-20 aria-[invalid=true]:border-destructive"
+                  />
+                </Fragment>
+              );
+            })}
           </span>
-          <Input
-            size="sm"
-            type="number"
-            min={0}
-            value={draft.maxLatency}
-            onChange={(e) => set({ maxLatency: e.target.value })}
-            placeholder="max ms"
-            aria-label="Max latency ms"
-            className="w-20"
-          />
-        </span>
-        <span className="flex items-center gap-1">
-          <Input
-            size="sm"
-            type="number"
-            min={0}
-            value={draft.minTokens}
-            onChange={(e) => set({ minTokens: e.target.value })}
-            placeholder="min tok"
-            aria-label="Min tokens"
-            className="w-20"
-          />
-          <span className="text-muted" aria-hidden>
-            –
-          </span>
-          <Input
-            size="sm"
-            type="number"
-            min={0}
-            value={draft.maxTokens}
-            onChange={(e) => set({ maxTokens: e.target.value })}
-            placeholder="max tok"
-            aria-label="Max tokens"
-            className="w-20"
-          />
-        </span>
+        ))}
 
         {/* Action pinned to the bar's end so a wrapped row never strands the
             submit button mid-line, away from the filters it applies. */}
         <span className="ml-auto flex items-center gap-2">
           <Button
+            type="submit"
             size="sm"
-            onClick={submit}
             disabled={isFetching}
             className="gap-1.5"
           >
@@ -324,12 +358,21 @@ export function TraceSearch() {
             Search
           </Button>
           {applied && (
-            <Button size="sm" variant="ghost" onClick={clear}>
+            <Button type="button" size="sm" variant="ghost" onClick={clear}>
               Clear
             </Button>
           )}
         </span>
-      </div>
+        {invalidFields.length > 0 && (
+          <div className="basis-full space-y-1">
+            {invalidFields.map(({ name, label }) => (
+              <p key={name} id={errorId(name)} role="alert" className="text-xs text-destructive">
+                {label}: {errors[name]}
+              </p>
+            ))}
+          </div>
+        )}
+      </form>
 
       {/* Results */}
       {!applied ? (
@@ -368,15 +411,17 @@ export function TraceSearch() {
             ))}
           </ul>
           <div className="flex items-center justify-between border-t border-border px-4 py-2">
-            <span className="font-mono text-2xs text-subtle tabular-nums">
-              {pageStart}–{pageEnd} of {total}
+            <span aria-live="polite" className="font-mono text-2xs text-subtle tabular-nums">
+              {isPlaceholderData ? "Loading page…" : `${pageStart}–${pageEnd} of ${total}`}
             </span>
             <div className="flex items-center gap-1">
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canPrev || isFetching}
-                onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                tabIndex={canPrev ? undefined : -1}
+                aria-disabled={prevDisabled || undefined}
+                className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+                onClick={() => { if (!prevDisabled) setOffset((o) => Math.max(0, o - PAGE_SIZE)); }}
                 aria-label="Previous page"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
@@ -384,8 +429,10 @@ export function TraceSearch() {
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!canNext || isFetching}
-                onClick={() => setOffset((o) => o + PAGE_SIZE)}
+                tabIndex={canNext ? undefined : -1}
+                aria-disabled={nextDisabled || undefined}
+                className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+                onClick={() => { if (!nextDisabled) setOffset((o) => o + PAGE_SIZE); }}
                 aria-label="Next page"
               >
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden />

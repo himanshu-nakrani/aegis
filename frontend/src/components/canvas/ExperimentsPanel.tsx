@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, FlaskConical, Plus, Sparkles, X } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -28,6 +28,69 @@ import { DatasetExamples } from "@/components/runs/DatasetExamples";
 interface ExperimentsPanelProps {
   workflowId: string;
   currentVersionId?: string;
+  active: boolean;
+}
+
+const MIN_MATRIX_MODELS = 2;
+/** Matches the API's `MAX_MATRIX_MODELS` (backend/app/api/experiments.py). */
+const MAX_MATRIX_MODELS = 10;
+
+type PendingAction =
+  "dataset" | "item" | "batch" | "regression" | "matrix" | "capture" | "import" | "draft" | "apply" | null;
+
+function AddTestInputForm({
+  datasetId,
+  pending,
+  setPending,
+  onAdded,
+}: {
+  datasetId: string;
+  pending: PendingAction;
+  setPending: (pending: "item" | null) => void;
+  onAdded: () => void;
+}) {
+  const [newItemInput, setNewItemInput] = useState("");
+
+  const addItem = async () => {
+    const submittedInput = newItemInput;
+    const trimmed = submittedInput.trim();
+    if (!trimmed || pending) return;
+    setPending("item");
+    try {
+      await api.addDatasetItem(datasetId, { input_text: trimmed });
+      setNewItemInput((current) => (current === submittedInput ? "" : current));
+      onAdded();
+      toast.success("Item added");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to add item");
+    } finally {
+      setPending(null);
+    }
+  };
+
+  return (
+    <div className="flex gap-2">
+      <Input
+        value={newItemInput}
+        onChange={(e) => setNewItemInput(e.target.value)}
+        placeholder="Add test input…"
+        aria-label="Add test input"
+        size="sm"
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+          if (e.key === "Enter") void addItem();
+        }}
+      />
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={addItem}
+        disabled={pending === "item" || !newItemInput.trim()}
+      >
+        {pending === "item" ? "Adding…" : "Add"}
+      </Button>
+    </div>
+  );
 }
 
 function verdictBadge(exp: Experiment) {
@@ -46,18 +109,15 @@ function verdictBadge(exp: Experiment) {
 }
 
 /** Golden datasets + batch/regression experiments for one workflow. */
-export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPanelProps) {
+export function ExperimentsPanel({ workflowId, currentVersionId, active }: ExperimentsPanelProps) {
   const queryClient = useQueryClient();
   const [newDatasetName, setNewDatasetName] = useState("");
-  const [newItemInput, setNewItemInput] = useState("");
   const [selectedDataset, setSelectedDataset] = useState<string>("");
   const [baselineVersion, setBaselineVersion] = useState<string>("");
   const [captureFilter, setCaptureFilter] = useState<"recent" | "failed" | "low_eval">("failed");
-  const [importError, setImportError] = useState("");
+  const [importError, setImportError] = useState<{ datasetId: string; message: string } | null>(null);
   /** One pending action at a time keeps every mutation double-click-safe. */
-  const [pending, setPending] = useState<
-    "dataset" | "item" | "batch" | "regression" | "matrix" | "capture" | "import" | "draft" | "apply" | null
-  >(null);
+  const [pending, setPending] = useState<PendingAction>(null);
   const [evalDraft, setEvalDraft] = useState<DraftEvalSuiteResponse | null>(null);
   /** Selected {provider, model} pairs for a multi-model matrix experiment. */
   const [matrixModels, setMatrixModels] = useState<
@@ -67,10 +127,12 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   const {
     data: datasets = [],
     isError: datasetsError,
+    isSuccess: datasetsLoaded,
     refetch: refetchDatasets,
   } = useQuery({
     queryKey: queryKeys.datasets(workflowId),
     queryFn: () => api.listDatasets(workflowId),
+    enabled: active,
   });
   const {
     data: experiments = [],
@@ -80,8 +142,10 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   } = useQuery({
     queryKey: queryKeys.experiments(workflowId),
     queryFn: () => api.listExperiments(workflowId),
+    enabled: active,
+    staleTime: 0,
     refetchInterval: (query) =>
-      (query.state.data || []).some((e) => ["pending", "running"].includes(e.status))
+      active && (query.state.data || []).some((e) => ["pending", "running"].includes(e.status))
         ? 4000
         : false,
   });
@@ -92,15 +156,19 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   } = useQuery({
     queryKey: queryKeys.workflowVersions(workflowId),
     queryFn: () => api.listVersions(workflowId),
+    enabled: active,
   });
-  const { data: modelCatalog } = useQuery({
+  const modelCatalogQuery = useQuery({
     queryKey: queryKeys.modelCatalog,
     queryFn: () => api.listModels(),
+    enabled: active,
   });
+  const modelCatalogLoading = modelCatalogQuery.isPending ||
+    (modelCatalogQuery.isError && modelCatalogQuery.isFetching);
 
   /** Flattened catalog into selectable matrix pairs (provider default + each
    *  listed model); deduped by provider/model. */
-  const matrixOptions = (modelCatalog?.providers ?? []).flatMap((p) =>
+  const matrixOptions = (modelCatalogQuery.data?.providers ?? []).flatMap((p) =>
     Array.from(new Set(p.models.length ? p.models : [p.default])).map((model) => ({
       provider: p.provider,
       providerLabel: p.label,
@@ -109,14 +177,22 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   );
 
   const toggleMatrixModel = (provider: string, model: string) => {
-    setMatrixModels((current) =>
-      current.some((m) => m.provider === provider && m.model === model)
-        ? current.filter((m) => !(m.provider === provider && m.model === model))
-        : [...current, { provider, model }]
-    );
+    setMatrixModels((current) => {
+      if (current.some((m) => m.provider === provider && m.model === model)) {
+        return current.filter((m) => !(m.provider === provider && m.model === model));
+      }
+      return current.length < MAX_MATRIX_MODELS ? [...current, { provider, model }] : current;
+    });
   };
+  const matrixHintId = useId();
+  const matrixAtCap = matrixModels.length >= MAX_MATRIX_MODELS;
+  const matrixSelectionValid =
+    matrixModels.length >= MIN_MATRIX_MODELS && matrixModels.length <= MAX_MATRIX_MODELS;
 
   const activeDataset = selectedDataset || datasets[0]?.id || "";
+  const activeDatasetRow = datasets.find((dataset) => dataset.id === activeDataset);
+  const datasetIsEmpty = datasetsLoaded && activeDatasetRow?.item_count === 0;
+  const canLaunch = pending === null && !datasetIsEmpty;
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.datasets(workflowId) });
@@ -134,21 +210,6 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
       toast.success("Dataset created");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to create dataset");
-    } finally {
-      setPending(null);
-    }
-  };
-
-  const addItem = async () => {
-    if (!activeDataset || !newItemInput.trim() || pending) return;
-    setPending("item");
-    try {
-      await api.addDatasetItem(activeDataset, { input_text: newItemInput.trim() });
-      setNewItemInput("");
-      refresh();
-      toast.success("Item added");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to add item");
     } finally {
       setPending(null);
     }
@@ -176,13 +237,13 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
     }
   };
 
-  const importCsv = async (file: File) => {
-    if (!activeDataset || pending) return;
+  const importCsv = async (datasetId: string, file: File) => {
+    if (!datasetId || pending) return;
     setPending("import");
-    setImportError("");
+    setImportError(null);
     try {
       if (file.size > 2_000_000) throw new Error("CSV must be at most 2 MB");
-      const result = await api.importDatasetCsv(activeDataset, await file.text());
+      const result = await api.importDatasetCsv(datasetId, await file.text());
       refresh();
       toast.success(`Imported ${result.imported} examples`);
     } catch (error) {
@@ -193,7 +254,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           message = parsed.detail.errors.map((row: { row: number; message: string }) => `Row ${row.row}: ${row.message}`).join("\n");
         }
       } catch { /* A plain server error is already readable. */ }
-      setImportError(`Nothing imported. ${message}`);
+      setImportError({ datasetId, message: `Nothing imported. ${message}` });
     } finally {
       setPending(null);
     }
@@ -265,7 +326,7 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
   };
 
   const launch = async (kind: "batch" | "regression") => {
-    if (pending) return;
+    if (!canLaunch) return;
     if (!activeDataset || !currentVersionId) {
       toast.error("Save the workflow and pick a dataset first");
       return;
@@ -294,13 +355,13 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
 
   /** Run the dataset once per selected model and compare per-model metrics. */
   const launchMatrix = async () => {
-    if (pending) return;
+    if (!canLaunch) return;
     if (!activeDataset || !currentVersionId) {
       toast.error("Save the workflow and pick a dataset first");
       return;
     }
-    if (matrixModels.length < 2) {
-      toast.error("Pick at least two models to compare");
+    if (!matrixSelectionValid) {
+      toast.error(`Pick ${MIN_MATRIX_MODELS}–${MAX_MATRIX_MODELS} models to compare`);
       return;
     }
     setPending("matrix");
@@ -333,12 +394,15 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
         )}
         {datasets.length > 0 && (
           <Select value={activeDataset} onValueChange={setSelectedDataset}>
-            <SelectTrigger className="w-full" aria-label="Dataset">
+            <SelectTrigger
+              className="w-full max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+              aria-label="Dataset"
+            >
               <SelectValue placeholder="Select dataset" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-w-[calc(100vw-20px)]">
               {datasets.map((d) => (
-                <SelectItem key={d.id} value={d.id}>
+                <SelectItem key={d.id} value={d.id} className="[overflow-wrap:anywhere] [&>span:last-child]:max-w-56">
                   {d.name} ({d.item_count})
                 </SelectItem>
               ))}
@@ -456,26 +520,13 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           </div>
         )}
         {activeDataset && (
-          <div className="flex gap-2">
-            <Input
-              value={newItemInput}
-              onChange={(e) => setNewItemInput(e.target.value)}
-              placeholder="Add test input…"
-              aria-label="Add test input"
-              size="sm"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addItem();
-              }}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={addItem}
-              disabled={pending === "item" || !newItemInput.trim()}
-            >
-              {pending === "item" ? "Adding…" : "Add"}
-            </Button>
-          </div>
+          <AddTestInputForm
+            key={activeDataset}
+            datasetId={activeDataset}
+            pending={pending}
+            setPending={setPending}
+            onAdded={refresh}
+          />
         )}
         {activeDataset && (
           <div className="flex gap-2 border-t border-border pt-2">
@@ -517,13 +568,15 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = "";
-                  if (file) void importCsv(file);
+                  if (file) void importCsv(activeDataset, file);
                 }}
               />
             </label>
-            {importError && <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{importError}</p>}
+            {importError?.datasetId === activeDataset && (
+              <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{importError.message}</p>
+            )}
             <p className="text-2xs text-subtle">Copied completed runs use their output as expected. Failures and negative feedback are unlabelled; observed output is kept in metadata.</p>
-            <DatasetExamples datasetId={activeDataset} />
+            <DatasetExamples datasetId={activeDataset} enabled={active} />
           </div>
         )}
         </div>
@@ -535,13 +588,16 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
           Batch scores the current version on the dataset. Regression compares it against a
           baseline version and renders a pass/fail verdict.
         </p>
+        <p role="status" className="text-caption empty:sr-only">
+          {datasetIsEmpty && "Add an example to this dataset to run an experiment."}
+        </p>
         <div className="flex flex-col gap-2">
           <Button
             variant="outline"
             size="sm"
             className="w-full justify-center"
             onClick={() => void launch("batch")}
-            disabled={pending !== null}
+            disabled={!canLaunch}
           >
             <FlaskConical className="h-3.5 w-3.5" />
             {pending === "batch" ? "Starting…" : "Batch"}
@@ -569,53 +625,88 @@ export function ExperimentsPanel({ workflowId, currentVersionId }: ExperimentsPa
             size="sm"
             className="w-full justify-center"
             onClick={() => void launch("regression")}
-            disabled={pending !== null}
+            disabled={!canLaunch}
           >
             {pending === "regression" ? "Starting…" : "Regression"}
           </Button>
-          {matrixOptions.length > 0 && (
-            <div className="space-y-2 border-t border-border pt-2">
-              <p className="text-2xs text-subtle">
-                Matrix: run the same dataset once per model and compare eval,
-                failures, cost, and latency side by side.
-              </p>
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Matrix models">
-                {matrixOptions.map((option) => {
-                  const selected = matrixModels.some(
-                    (m) => m.provider === option.provider && m.model === option.model
-                  );
-                  return (
-                    <button
-                      key={`${option.provider}/${option.model}`}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => toggleMatrixModel(option.provider, option.model)}
-                      className={`focus-ring inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors ${
-                        selected
-                          ? "border-primary bg-primary-muted text-foreground"
-                          : "border-border text-muted hover:bg-surface-hover"
-                      }`}
-                      title={`${option.providerLabel} · ${option.model}`}
-                    >
-                      {selected && <Check className="h-3 w-3" aria-hidden />}
-                      {option.provider}/{option.model}
-                    </button>
-                  );
-                })}
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full justify-center"
-                onClick={() => void launchMatrix()}
-                disabled={pending !== null || matrixModels.length < 2}
-              >
-                {pending === "matrix"
-                  ? "Starting…"
-                  : `Matrix${matrixModels.length > 0 ? ` (${matrixModels.length} model${matrixModels.length === 1 ? "" : "s"})` : ""}`}
-              </Button>
-            </div>
-          )}
+          <div className="space-y-2 border-t border-border pt-2">
+            <p className="text-2xs text-subtle">
+              Matrix: run the same dataset once per model and compare eval,
+              failures, cost, and latency side by side.
+            </p>
+            {modelCatalogLoading && (
+              <LoadingState
+                variant="inline"
+                label={modelCatalogQuery.isFetched ? "Retrying model catalog…" : "Loading models…"}
+              />
+            )}
+            {modelCatalogQuery.isError && !modelCatalogLoading && (
+              <InlineQueryError
+                message="Couldn't load model catalog"
+                onRetry={() => void modelCatalogQuery.refetch({ cancelRefetch: false })}
+              />
+            )}
+            {modelCatalogQuery.isSuccess && matrixOptions.length === 0 && (
+              <p className="text-2xs text-subtle">No models available.</p>
+            )}
+            {matrixOptions.length > 0 && (
+              <>
+                <p
+                  id={matrixHintId}
+                  className="flex justify-between gap-2 text-2xs text-subtle"
+                  aria-live="polite"
+                >
+                  <span>
+                    Choose {MIN_MATRIX_MODELS}–{MAX_MATRIX_MODELS} models
+                  </span>
+                  <span className="tabular-nums">
+                    {matrixModels.length}/{MAX_MATRIX_MODELS} selected
+                  </span>
+                </p>
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="Matrix models"
+                  aria-describedby={matrixHintId}
+                >
+                  {matrixOptions.map((option) => {
+                    const selected = matrixModels.some(
+                      (m) => m.provider === option.provider && m.model === option.model
+                    );
+                    return (
+                      <button
+                        key={`${option.provider}/${option.model}`}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={!selected && matrixAtCap}
+                        onClick={() => toggleMatrixModel(option.provider, option.model)}
+                        className={`focus-ring inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selected
+                            ? "border-primary bg-primary-muted text-foreground"
+                            : "border-border text-muted enabled:hover:bg-surface-hover"
+                        }`}
+                        title={`${option.providerLabel} · ${option.model}`}
+                      >
+                        {selected && <Check className="h-3 w-3" aria-hidden />}
+                        {option.provider}/{option.model}
+                      </button>
+                    );
+                  })}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full justify-center"
+                  onClick={() => void launchMatrix()}
+                  disabled={!canLaunch || !matrixSelectionValid}
+                >
+                  {pending === "matrix"
+                    ? "Starting…"
+                    : `Matrix${matrixModels.length > 0 ? ` (${matrixModels.length} model${matrixModels.length === 1 ? "" : "s"})` : ""}`}
+                </Button>
+              </>
+            )}
+          </div>
         </div>
         </div>
       </InspectorSection>

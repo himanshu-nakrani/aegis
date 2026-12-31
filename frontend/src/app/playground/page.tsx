@@ -1,13 +1,15 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { History } from "lucide-react";
 import { toast } from "sonner";
 
 import { Page } from "@/components/layout/Page";
 import { PageHeader } from "@/components/ui/page-header";
 import { InlineQueryError } from "@/components/ui/inline-error";
+import { LoadingState } from "@/components/ui/loading-state";
 import { formatDurationMs } from "@/lib/format";
 import { formatRelativeTime } from "@/lib/format-date";
 import { Button } from "@/components/ui/button";
@@ -21,7 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { api, type PlaygroundModelTarget, type PlaygroundRunResponse } from "@/lib/api";
+import { api, ApiRequestError, type PlaygroundModelTarget, type PlaygroundRunResponse, type PlaygroundRunSummary } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { LLM_PROVIDERS, getProvider } from "@/lib/llm-providers";
 
@@ -56,13 +58,28 @@ function PlaygroundInner() {
     { provider: "google", model: "gemini-2.5-flash" },
   ]);
   const [running, setRunning] = useState(false);
-  const [response, setResponse] = useState<PlaygroundRunResponse | null>(null);
+  const [output, setOutput] = useState<{ response: PlaygroundRunResponse; selectedRunId?: string } | null>(null);
+  const historyPickRevision = useRef(0);
+  const outputsHeading = useRef<HTMLHeadingElement>(null);
+  const response = output?.response;
 
   const promptsQuery = useQuery({ queryKey: queryKeys.prompts, queryFn: () => api.listPrompts() });
+  const retryPrompts = useMutation({
+    mutationFn: () => promptsQuery.refetch({ cancelRefetch: false, throwOnError: true }),
+  });
+  const promptsLoadFailed = promptsQuery.isError || (promptsQuery.isPending && promptsQuery.isFetched);
+  const promptsRetryState = promptsQuery.isFetching
+    ? "retrying"
+    : promptsQuery.isError && retryPrompts.error === promptsQuery.error
+      ? "failed"
+      : "idle";
   const historyQuery = useQuery({
     queryKey: queryKeys.playgroundRuns,
     queryFn: () => api.listPlaygroundRuns(),
   });
+  const historyLoading = historyQuery.isPending && !historyQuery.isFetched;
+  const historyLoadFailed = historyQuery.isError || (historyQuery.isPending && historyQuery.isFetched);
+  const recentRuns = historyQuery.data ?? [];
   const promptDetailQuery = useQuery({
     queryKey: queryKeys.prompt(promptId),
     queryFn: () => api.getPrompt(promptId),
@@ -70,13 +87,29 @@ function PlaygroundInner() {
   });
 
   const prompts = promptsQuery.data ?? [];
-  const detail = promptDetailQuery.data;
+  // A failed refetch keeps the last loaded data, which must not stay usable.
+  const detail = promptDetailQuery.isError ? undefined : promptDetailQuery.data;
+  const [submittedRun, setSubmittedRun] = useState<{
+    result: PlaygroundRunResponse;
+    promptName: string | undefined;
+  } | null>(null);
 
-  const activeTemplate = promptId
-    ? (version === "current"
-        ? detail?.versions.find((v) => v.version === detail.current_version)?.template
-        : detail?.versions.find((v) => v.version === Number(version))?.template) ?? ""
-    : template;
+  const selectedVersion = detail?.versions.find(
+    (v) => v.version === (version === "current" ? detail.current_version : Number(version))
+  );
+  const activeTemplate = promptId ? selectedVersion?.template ?? "" : template;
+  const promptMissing =
+    promptDetailQuery.error instanceof ApiRequestError && promptDetailQuery.error.status === 404;
+  const templateReady = promptId ? selectedVersion !== undefined : template.trim() !== "";
+  const showOutputSource =
+    submittedRun !== null && submittedRun.result === response &&
+    ((response.prompt_id ?? "") !== promptId ||
+      (selectedVersion !== undefined && response.prompt_version !== selectedVersion.version));
+
+  const selectPromptSource = (value: string) => {
+    setPromptId(value === "inline" ? "" : value);
+    setVersion("current");
+  };
 
   // Seed variable fields when the template's variable set changes.
   const variableNames = extractVariables(activeTemplate).filter(
@@ -94,9 +127,20 @@ function PlaygroundInner() {
   const updateModel = (index: number, patch: Partial<PlaygroundModelTarget>) =>
     setModels((prev) => prev.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 
+  const showSavedRun = (savedRun: PlaygroundRunSummary) => {
+    historyPickRevision.current += 1;
+    setOutput({ response: savedRun, selectedRunId: savedRun.id });
+    const heading = outputsHeading.current;
+    if (!heading) return;
+    heading.focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    heading.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "start" });
+  };
+
   const run = async () => {
+    const historyPickAtSubmit = historyPickRevision.current;
     setRunning(true);
-    setResponse(null);
+    setOutput(null);
     try {
       const result = await api.runPlayground({
         ...(promptId
@@ -114,7 +158,10 @@ function PlaygroundInner() {
             credential_name: m.credential_name,
           })),
       });
-      setResponse(result);
+      if (historyPickRevision.current === historyPickAtSubmit) {
+        setOutput({ response: result });
+        setSubmittedRun({ result, promptName: detail?.name });
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.playgroundRuns });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Playground run failed");
@@ -142,34 +189,35 @@ function PlaygroundInner() {
               </h2>
             </div>
 
-            {promptsQuery.isError && (
+            {promptsLoadFailed && (
               <div className="mb-4">
                 <InlineQueryError
                   message="Couldn't load saved prompts"
-                  detail={promptsQuery.error.message}
-                  onRetry={() => void promptsQuery.refetch()}
+                  detail={promptsQuery.error?.message}
+                  onRetry={() => retryPrompts.mutate()}
+                  retryState={promptsRetryState}
                 />
               </div>
             )}
 
             <div className="space-y-5">
-              <div className={promptId ? "grid gap-4 sm:grid-cols-2" : "space-y-2"}>
+              <div className={promptId ? "grid grid-cols-1 gap-4 sm:grid-cols-2" : "space-y-2"}>
                 <div className="space-y-2">
                   <Label htmlFor="playground-prompt-source">Prompt source</Label>
                   <Select
-                    value={promptId || "inline"}
-                    onValueChange={(value) => {
-                      setPromptId(value === "inline" ? "" : value);
-                      setVersion("current");
-                    }}
+                    value={promptMissing ? "" : promptId || "inline"}
+                    onValueChange={selectPromptSource}
                   >
-                    <SelectTrigger id="playground-prompt-source" className="w-full">
-                      <SelectValue placeholder="Inline template" />
+                    <SelectTrigger
+                      id="playground-prompt-source"
+                      className="w-full max-sm:[&>span[data-slot=select-value]]:block max-sm:[&>span[data-slot=select-value]]:truncate"
+                    >
+                      <SelectValue placeholder={promptMissing ? "Choose a prompt" : "Inline template"} />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="max-sm:max-w-[calc(100vw-2.5rem)]">
                       <SelectItem value="inline">Inline template</SelectItem>
                       {prompts.map((prompt) => (
-                        <SelectItem key={prompt.id} value={prompt.id}>
+                        <SelectItem key={prompt.id} value={prompt.id} className="max-sm:[overflow-wrap:anywhere]">
                           {prompt.name} (v{prompt.current_version})
                         </SelectItem>
                       ))}
@@ -180,7 +228,7 @@ function PlaygroundInner() {
                 {promptId && (
                   <div className="space-y-2">
                     <Label htmlFor="playground-prompt-version">Version</Label>
-                    <Select value={version} onValueChange={setVersion}>
+                    <Select value={version} onValueChange={setVersion} disabled={!detail}>
                       <SelectTrigger id="playground-prompt-version" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
@@ -197,13 +245,35 @@ function PlaygroundInner() {
                 )}
               </div>
 
-              {promptId ? (
+              {promptMissing ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-3 rounded-md border border-destructive/25 bg-destructive/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">Prompt not found</p>
+                    <p className="text-xs leading-5 text-muted">
+                      It may have been deleted. Choose another saved prompt, or write an inline
+                      template.
+                    </p>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => selectPromptSource("inline")}>
+                    Use inline template
+                  </Button>
+                </div>
+              ) : promptDetailQuery.isError ? (
+                <InlineQueryError
+                  message="Couldn't load the selected prompt"
+                  detail={promptDetailQuery.error.message}
+                  onRetry={() => void promptDetailQuery.refetch()}
+                />
+              ) : promptId ? (
                 <details className="border-t border-border pt-3">
                   <summary className="focus-ring cursor-pointer py-2 text-sm font-medium text-foreground">
                     Selected template
                   </summary>
                   <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words border-l-2 border-border pl-4 text-sm leading-6 text-muted">
-                    {activeTemplate || "Loading template…"}
+                    {promptDetailQuery.isPending ? "Loading template…" : activeTemplate}
                   </pre>
                 </details>
               ) : (
@@ -311,6 +381,8 @@ function PlaygroundInner() {
                             updateModel(index, {
                               provider,
                               model: getProvider(provider).defaultModels[0] ?? "",
+                              credential_id: null,
+                              credential_name: null,
                             })
                           }
                         >
@@ -384,7 +456,7 @@ function PlaygroundInner() {
                 // blank rows must not reach a 400.
                 disabled={
                   running ||
-                  (!promptId && !template.trim()) ||
+                  !templateReady ||
                   models.filter((model) => model.model.trim()).length === 0
                 }
               >
@@ -401,7 +473,9 @@ function PlaygroundInner() {
           <div className="mb-4 border-b border-border pb-3">
             <h2
               id="playground-outputs-heading"
-              className="text-base font-semibold text-foreground"
+              ref={outputsHeading}
+              tabIndex={-1}
+              className="focus-ring scroll-mt-16 text-base font-semibold text-foreground md:scroll-mt-6"
             >
               Outputs
             </h2>
@@ -413,6 +487,17 @@ function PlaygroundInner() {
             </p>
           ) : (
             <div className="space-y-6">
+              {showOutputSource && (
+                <p className="flex items-start gap-2 text-xs leading-5 text-muted">
+                  <History aria-hidden="true" className="mt-[3px] size-3.5 shrink-0" />
+                  <span className="[overflow-wrap:anywhere]">
+                    {response.prompt_id
+                      ? `Ran with saved prompt ${submittedRun.promptName ?? response.prompt_id} (v${response.prompt_version})`
+                      : "Ran with inline template"}
+                    {" · prompt selection has changed"}
+                  </span>
+                </p>
+              )}
               <details className="border-b border-border pb-4">
                 <summary className="focus-ring cursor-pointer py-2 text-sm font-medium text-foreground">
                   Rendered template
@@ -459,22 +544,26 @@ function PlaygroundInner() {
           Recent runs
         </h2>
         <div className="mt-3">
-          {historyQuery.isError ? (
+          {historyLoading ? (
+            <div role="status">
+              <LoadingState variant="inline" label="Loading recent runs…" />
+            </div>
+          ) : historyLoadFailed ? (
             <InlineQueryError
               message="Couldn't load recent runs"
-              detail={historyQuery.error.message}
-              onRetry={() => void historyQuery.refetch()}
+              detail={historyQuery.error?.message}
+              onRetry={() => void historyQuery.refetch({ cancelRefetch: false })}
+              retryState={historyQuery.isFetching ? "retrying" : historyQuery.errorUpdateCount > 1 ? "failed" : "idle"}
             />
-          ) : (historyQuery.data ?? []).length === 0 ? (
-            <p className="py-3 text-sm text-muted">No runs yet.</p>
-          ) : (
+          ) : recentRuns.length > 0 ? (
             <ul className="divide-y divide-border border-y border-border">
-              {(historyQuery.data ?? []).map((savedRun) => (
+              {recentRuns.map((savedRun) => (
                 <li key={savedRun.id}>
                   <button
                     type="button"
-                    className="focus-ring w-full px-3 py-3 text-left transition-colors hover:bg-surface-input"
-                    onClick={() => setResponse(savedRun)}
+                    aria-pressed={output?.selectedRunId === savedRun.id}
+                    className="focus-ring w-full border-l-2 border-transparent py-3 pl-2.5 pr-3 text-left transition-colors hover:bg-surface-input aria-pressed:border-foreground aria-pressed:bg-surface-input"
+                    onClick={() => showSavedRun(savedRun)}
                   >
                     <span className="text-xs text-muted">
                       {savedRun.created_at
@@ -488,7 +577,9 @@ function PlaygroundInner() {
                 </li>
               ))}
             </ul>
-          )}
+          ) : historyQuery.isSuccess ? (
+            <p className="py-3 text-sm text-muted">No runs yet.</p>
+          ) : null}
         </div>
       </section>
     </Page>

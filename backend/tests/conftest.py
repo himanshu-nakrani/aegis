@@ -14,9 +14,43 @@ logger = logging.getLogger("aegis.tests.conftest")
 # The app no longer calls Base.metadata.create_all on startup (Alembic owns the
 # schema). Relax the startup migration gate under test so the TestClient
 # lifespan does not refuse to boot before this fixture has migrated the DB.
-settings.migration_check_strict = False
+# PostgreSQL runs use the real Alembic schema, so there the gate stays strict.
+_ON_POSTGRESQL = engine.dialect.name == "postgresql"
+settings.migration_check_strict = _ON_POSTGRESQL
 # Tests opt into sampling explicitly rather than making background judge calls.
 settings.online_eval_sample_rate = 0.0
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--fail-on-skip",
+        action="store_true",
+        help="Fail the session if any selected test is skipped or xfailed.",
+    )
+
+
+def pytest_collection_modifyitems(items):
+    if _ON_POSTGRESQL:
+        return
+    skip = pytest.mark.skip(reason="requires a PostgreSQL DATABASE_URL")
+    for item in items:
+        if item.get_closest_marker("postgresql"):
+            item.add_marker(skip)
+
+
+def _skipped(reporter) -> list:
+    return reporter.getreports("skipped") + reporter.getreports("xfailed")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session, exitstatus):
+    # An empty selection already fails: pytest exits 5 when nothing is collected.
+    if exitstatus != pytest.ExitCode.OK or not session.config.getoption("--fail-on-skip"):
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if _skipped(reporter):
+        reporter.write_line("\n--fail-on-skip: selected tests were skipped or xfailed", red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def _stamp_alembic_head() -> None:
@@ -49,8 +83,10 @@ def setup_database():
     # Alembic owns the schema in production, but SQLite tests build it from the
     # models (create_all) to avoid SQLite-only UUID affinity artifacts in the
     # historical migrations. We stamp Alembic head so the startup gate passes.
-    Base.metadata.create_all(bind=engine)
-    _stamp_alembic_head()
+    # On PostgreSQL, create_all or a stamp would hide missing migrations.
+    if not _ON_POSTGRESQL:
+        Base.metadata.create_all(bind=engine)
+        _stamp_alembic_head()
     yield
 
 

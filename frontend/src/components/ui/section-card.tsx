@@ -15,6 +15,7 @@ interface SectionCardProps {
   headerTone?: "plain" | "inset";
   id?: string;
   className?: string;
+  headerClassName?: string;
   /** Extra classes for the body wrapper (flex sizing, custom gutters). */
   bodyClassName?: string;
   children: React.ReactNode;
@@ -29,6 +30,7 @@ export function SectionCard({
   headerTone = "plain",
   id,
   className,
+  headerClassName,
   bodyClassName,
   children,
 }: SectionCardProps) {
@@ -46,7 +48,8 @@ export function SectionCard({
           "flex items-start justify-between gap-3 border-b px-4 py-3",
           headerTone === "inset"
             ? "border-border-mid bg-surface-input"
-            : "border-border"
+            : "border-border",
+          headerClassName
         )}
       >
         <div className="min-w-0">

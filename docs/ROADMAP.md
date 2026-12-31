@@ -5,8 +5,8 @@
 > against a codebase audit of Aegis. Full research report:
 > `~/Documents/Visual_AI_Agent_Builders_Research_20260723/` (Markdown/HTML/PDF).
 >
-> **Last updated:** 2026-10-31 (P0.2 MCP client+server shipped; P0.1 leftovers — Ollama, provider
-> matrix — shipped; P1.1 RAG depth substantially shipped via phase 6 knowledge libraries).
+> This is the older parity roadmap. See [Future Plan](../FUTURE_PLAN.md) for sequencing and the
+> [README](../README.md) for current product behavior.
 > Re-verify competitor facts before acting — this market moves monthly.
 
 ## Framing
@@ -80,20 +80,18 @@ Priority key: **P0** = table-stakes the app conspicuously lacks; **P1** = depth 
   `/knowledge` with paste/file/URL ingest, configurable chunk strategy (sentence/paragraph/fixed),
   keyword/BM25/TF-IDF/embedding/hybrid-RRF retrieval, optional LLM rerank and query rewrite,
   tag filters, a query bench, and `kb_retrieve` source-library + method overrides. Connector
-  controls and multimodal capability reporting exist. Live Drive/Notion/S3 sync and a real media
-  ingest were not verified: without authenticated ownership and encryption, all three providers
-  stay disabled and connecting does not start ingestion.
+  controls and multimodal capability reporting exist. Remaining: multimodal content and usable
+  Drive/Notion/S3 source connectors. Drive has OAuth scaffolding but does not complete the grant
+  exchange. Live Drive/Notion/S3 sync and a real media ingest were not verified: without
+  authenticated ownership and encryption, all three providers stay disabled and connecting does
+  not start ingestion.
 
 ### P1.2 · Evaluation rigor — online evals + CI gates
-- **Gap:** have datasets/experiments/eval scores; likely missing **LLM-as-judge with custom
-  rubrics**, **CI regression gating** (fail a version on quality/latency drop), and **online evals**
-  sampling live production traffic at a configurable rate.
+- **Status:** Custom LLM-judge rubrics, CI regression gating on eval/failure results, and
+  configurable online eval sampling have shipped. Publishing a repair candidate or a version
+  at or after an adopted repair requires a passing release check.
 - **Why it matters:** fastest-rising axis in the research; Vellum/LangSmith lead here and n8n
   shipped native evals. Natural extension of what exists.
-- **Proposed approach:** add LLM-as-judge metric type with editable rubric; a "gate on regression"
-  toggle for publish; an online-eval sampler that scores a fraction of prod runs and feeds the
-  dashboard.
-- **Effort:** M.
 
 - **Status (2026-11-23):** quality-gated publication and human-directed repair are implemented.
   A browser repair with an invalid Gemini key saved a reviewed instruction as an unpublished
@@ -107,13 +105,10 @@ Priority key: **P0** = table-stakes the app conspicuously lacks; **P1** = depth 
   key, creating no documents. Drive, Notion, and S3 were not live-synced.
 
 ### P1.3 · Durable execution / run resilience
-- **Gap:** runs are in-process asyncio (we just added orphaned-run reconciliation); no
-  checkpointing / resume-after-failure. A restart mid-run loses the run.
+- **Status:** Shipped. Runs checkpoint completed node outputs, can resume after a restart,
+  and can execute in a dedicated worker. This does not provide exactly-once external side effects.
 - **Why it matters:** LangGraph's durable execution (checkpoint at every node, resume exactly where
   it left off) is *the* production-grade differentiator for long-running agents.
-- **Proposed approach:** persist per-node state/checkpoints; on boot, resume in-flight runs instead
-  of only reconciling them to failed. Consider a worker-mode execution path.
-- **Effort:** L.
 
 ### P1.4 · Connector breadth (lean on MCP + HTTP, add a few first-class)
 - **Gap:** ~a dozen native integrations + generic HTTP, vs 1,965 (n8n) → 9,000 (Zapier).
@@ -150,7 +145,84 @@ monetization / pricing UI.
 
 1. ~~**P0.2 MCP client+server**~~ — shipped 2026-10 (was the gap a savvy evaluator noticed
    first). MCP unblocked the P2 prompt-playground and reduces the pressure on P1.4 connector breadth.
-2. **P1.2 eval rigor** and remaining **P1.1 RAG depth** (source connectors, multimodal) — deepen the
-   two axes where a v1 already exists.
-3. **P1.3 durable execution** — when workflows get long-running or worker-mode is needed.
-4. P1.4 / P2 as opportunistic follow-ons.
+2. Remaining **P1.1 RAG depth** (source connectors, multimodal).
+3. P1.4 / P2 as opportunistic follow-ons.
+
+---
+
+## Future scope — approval semantics (noted 2026-12-29)
+
+Ideas worth adopting, seen in Charter (open-source, self-hosted Dify alternative,
+Show HN 2026-12-28). Aegis already has database-backed approval gates; these sharpen
+the semantics rather than adding a new surface:
+
+- **Shadow mode for new workflows/versions** — a newly published version proposes
+  actions without executing side effects, so operators can inspect proposed tool
+  calls, costs and traces before granting it write access. Release is an explicit
+  promotion step, mirroring the existing Drafts → In review → Live lifecycle.
+- **Exact-action approvals** — an approval binds to the exact action (tool, arguments,
+  target) that was shown; if anything changes, approval is void and must be re-granted.
+  Closes the gap where a human approves a plan and the agent executes a modified version.
+- **Hard run budgets** — per-workflow caps on steps, tool calls, tokens, wall-clock
+  time and runs/day. On hitting a cap, finish the current job then stop; a manual
+  kill switch halts immediately. Complements existing cost breakdown with enforcement.
+- **Explicit scope declaration** — `duties` / `not_duties` style fields on a workflow
+  version, checked by guardrails before execution, so intended scope is reviewable
+  alongside the graph rather than implicit in prompts.
+- **Agents-as-code export** — a versioned, git-friendly package format (YAML manifest:
+  duties, model class, budgets, graph) so a workflow can be reviewed, diffed and
+  tested like code, complementing the visual canvas rather than replacing it.
+
+---
+
+## Future scope — 2027 bets (research 2026-12-29)
+
+Ranked by interview signal × solo-buildable × differentiation. Landscape note:
+Flowise is dead (archived Aug 2026); n8n/Dify/Langflow consolidated the canvas
+market — do not compete on nodes/integrations. Win on the safety/eval plane.
+
+1. **MCP security gateway** — SHA-256 tool-schema/description pinning + rug-pull
+   diff alerts, unpinned-server warnings, per-tool allowlists + argument
+   validation, secret/PII egress scan, session taint (untrusted tool output
+   cannot trigger exfiltration tools), audit log. MCP tool-poisoning is
+   unowned by incumbents; demoable attack → block.
+2. **Trajectory evals** — tool-selection/argument correctness, plan adherence,
+   step grounding, loop/retry detection; judge calibration vs human labels;
+   failure localisation (which step/field failed). Extends existing evals + CI gate.
+3. **Exact-action approvals + shadow mode, rigorously** — see approval-semantics
+   section above; approval bound to hash(tool, args, context, policy version),
+   shadow runs simulate side-effects and diff vs live.
+4. **Replay / fork / time-travel** — fork a run at step N with edited prompt or
+   tool result, compare cost/quality; deterministic replay of recorded outputs
+   for regression.
+5. **Agents-as-code export/import + duties as enforceable policy** — git package
+   (graph, duties/not_duties compiled to tool allowlists/data-scope/approval
+   triggers, eval suite, budgets), PR diff view, CI eval gate on package change.
+6. **Red-team suite** — injection / tool-poisoning / PII-exfil scenarios as a CI
+   eval pack with an ASR dashboard; publish the numbers.
+7. **Durable semantics** — idempotency keys per tool call, compensation/undo,
+   exactly-once effect (not execution), kill-worker-mid-run chaos test.
+8. **OTel GenAI export/import + A2A surface** — interop over rebuilding
+   observability; publish as Agent Card with the same approval/budget policy.
+
+Sequencing: Q1 2027 safety plane (1+3+budgets) with attack demos; Q2 trajectory
+evals + replay + red-team with a published benchmark. Each release: blog + demo + numbers.
+
+**Stop:** more canvas nodes, model providers, SaaS integrations, general
+observability UI, prompt-playground clones, swarm demos, SSO/multi-tenancy/billing.
+
+### From GenAI project specs (2026-12-29)
+
+**Spec 06 — AI software engineering agent → Aegis verification design (not a coding agent):**
+- Pinned-task semantics: record base revision, allowed scope, budget; a changed base
+  invalidates publication approval (exact-action approval applied to diffs/artifacts).
+- Reproduce-first: no patch/action without a failing reproduction or evidence record;
+  "cannot reproduce" is a first-class outcome with evidence attached.
+- Independent grader: clean runner applies the change to the pinned base and runs the
+  trusted suite; the agent cannot edit the grading harness, weaken tests, or skip checks.
+- Bounded attempts: max attempts / files / lines / time; abort repeated identical patches;
+  separate model failure, test failure, flaky test, runner failure, cancellation.
+- Review-before-export: diff + costs + failing tests + limitations shown; export is
+  revision-bound approval, never auto-merge/deploy.
+- Live test case: OpenRoleKB nightly eval (runner crashes, empty report) as the
+  reproduction/grader fixture.

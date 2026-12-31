@@ -118,11 +118,11 @@ export function CostBreakdownTable({
                 key={col.key}
                 scope="col"
                 className={cn(
-                  "whitespace-nowrap px-4 py-2 font-mono text-2xs font-medium uppercase tracking-wide text-subtle",
+                  "whitespace-nowrap px-4 py-2 font-mono text-2xs font-medium uppercase tracking-wide text-subtle max-sm:px-1.5",
                   col.align === "right" ? "text-right" : "text-left",
                   // Absorb the table's slack so the label cell can actually
                   // ellipsize instead of forcing whole-table horizontal scroll.
-                  col.key === nameKey && "w-full max-w-0"
+                  col.key === nameKey && "w-full max-w-0 max-sm:min-w-[7.5rem]"
                 )}
               >
                 {col.header}
@@ -152,9 +152,9 @@ export function CostBreakdownTable({
                   <td
                     key={col.key}
                     className={cn(
-                      "px-4 py-2",
+                      "px-4 py-2 max-sm:px-1.5",
                       col.align === "right"
-                        ? "text-right font-mono tabular-nums"
+                        ? "text-right font-mono tabular-nums max-sm:text-xs"
                         : "text-left",
                       col.key === nameKey && "w-full max-w-0",
                       isName ? "text-foreground" : "text-muted",
@@ -162,8 +162,8 @@ export function CostBreakdownTable({
                     )}
                   >
                     {isName ? (
-                      <span className="flex min-w-0 items-baseline gap-1.5">
-                        <span className="truncate font-medium">{text}</span>
+                      <span className="flex min-w-0 items-baseline gap-1.5 max-sm:flex-wrap max-sm:gap-y-0">
+                        <span className="font-medium max-sm:[overflow-wrap:anywhere] sm:truncate">{text}</span>
                         {showId && (
                           <span
                             className="shrink-0 font-mono text-2xs tabular-nums text-subtle"
@@ -193,7 +193,7 @@ export function CostBreakdownTable({
                     <td
                       key={col.key}
                       className={cn(
-                        "px-4 py-2 font-mono text-2xs uppercase tracking-wide text-subtle",
+                        "px-4 py-2 font-mono text-2xs uppercase tracking-wide text-subtle max-sm:px-1.5",
                         col.align === "right" ? "text-right" : "text-left",
                         col.key === nameKey && "w-full max-w-0"
                       )}
@@ -211,7 +211,7 @@ export function CostBreakdownTable({
                 return (
                   <td
                     key={col.key}
-                    className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-foreground"
+                    className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-foreground max-sm:px-1.5 max-sm:text-xs"
                   >
                     {text}
                   </td>

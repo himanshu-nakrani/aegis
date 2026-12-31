@@ -410,6 +410,9 @@ export interface WorkflowVersion {
   graph_json: WorkflowGraph;
   created_at: string;
   graph_hash?: string | null;
+  version_kind?: string;
+  draft_revision?: number | null;
+  is_draft?: boolean;
 }
 
 export interface WorkflowVersionListItem {

@@ -102,6 +102,7 @@ def list_queue(
     user_id: UUID = Depends(get_current_user_id),
     status_filter: str | None = Query(default=None, alias="status"),
     workflow_id: UUID | None = Query(default=None),
+    run_id: UUID | None = Query(default=None),
     unlabeled_first: bool = Query(default=True),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -113,6 +114,8 @@ def list_queue(
         query = query.filter(models.AnnotationTask.status == status_filter)
     if workflow_id:
         query = query.filter(models.AnnotationTask.workflow_id == workflow_id)
+    if run_id:
+        query = query.filter(models.AnnotationTask.run_id == run_id)
     order = [models.AnnotationTask.priority.desc(), models.AnnotationTask.created_at.desc()]
     if unlabeled_first:
         order.insert(0, case((models.AnnotationTask.status == "pending", 0), else_=1))

@@ -7,7 +7,7 @@ import { MobileNav } from "@/components/layout/MobileNav";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { ShortcutsHelp, SHORTCUTS_HELP_EVENT } from "@/components/layout/ShortcutsHelp";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { isEditableTarget } from "@/lib/shortcuts";
+import { hasOpenDialog, isEditableTarget, isInOverlay } from "@/lib/shortcuts";
 import { isCanvasRoute } from "@/components/layout/nav-items";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -27,10 +27,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "?" && !isEditableTarget(e.target)) {
-        e.preventDefault();
-        setHelpOpen(true);
-      }
+      if (e.key !== "?" || isEditableTarget(e.target) || isInOverlay(e.target) || hasOpenDialog()) return;
+      e.preventDefault();
+      setHelpOpen(true);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);

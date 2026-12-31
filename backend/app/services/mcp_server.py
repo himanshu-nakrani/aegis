@@ -391,6 +391,7 @@ async def call_tool(
                 headers,
                 raw_body,
                 MCP_PATH,
+                session_scope="mcp",
             )
         finally:
             db.close()

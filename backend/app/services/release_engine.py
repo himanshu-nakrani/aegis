@@ -1035,15 +1035,15 @@ def publish_evaluated_release(db: Session, user_id: UUID, workflow_id: UUID, *, 
     """
     check, manifest = authorize_publication(db, user_id, workflow_id, version_id=version_id,
         release_check_id=release_check_id, expected_publication_generation=expected_publication_generation)
-    if check.published_release_id:
-        release = db.query(WorkflowRelease).filter(WorkflowRelease.id == check.published_release_id).first()
-        return {"release_id": str(release.id), "execution_manifest_id": str(manifest.id), "release_check_id": str(check.id), "publication_generation": release.publication_generation}
     workflow = db.query(models.Workflow).filter(models.Workflow.id == workflow_id).first()
     version = db.query(models.WorkflowVersion).filter(models.WorkflowVersion.id == version_id).first()
-    release = record_publication(db, user_id, workflow, check, manifest, commit=False)
-    if apply_publication:
-        apply_publication(db, workflow, version, release)
-    db.commit()
+    if check.published_release_id:
+        release = db.query(WorkflowRelease).filter(WorkflowRelease.id == check.published_release_id).first()
+    else:
+        release = record_publication(db, user_id, workflow, check, manifest, commit=False)
+        if apply_publication:
+            apply_publication(db, workflow, version, release)
+        db.commit()
     return {
         "workflow_id": str(workflow_id), "published_version_id": str(version_id),
         "published_version_number": version.version_number, "release_id": str(release.id),

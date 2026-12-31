@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Page } from "@/components/layout/Page";
 import { Activity, ClipboardList, Download, ThumbsDown, ThumbsUp, Wrench } from "lucide-react";
 import { toast } from "sonner";
@@ -15,6 +15,7 @@ import { SectionCard } from "@/components/ui/section-card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Alert } from "@/components/ui/alert";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { OutputBlock } from "@/components/ui/output-block";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatCard } from "@/components/ui/stat-card";
@@ -23,10 +24,11 @@ import { GuardrailEventsPanel } from "@/components/results/GuardrailEventsPanel"
 import { TraceIdBadge } from "@/components/observability/TraceIdBadge";
 import { TraceTimeline } from "@/components/runs/TraceTimeline";
 import { ExplainFailureCallout } from "@/components/runs/ExplainFailureCallout";
+import { FixThisRun } from "@/components/runs/FixThisRun";
 import { ApprovalMetadata, type PendingApprovalMetadata } from "@/components/runs/ApprovalMetadata";
 import { DatasetExamples } from "@/components/runs/DatasetExamples";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api, ApiRequestError } from "@/lib/api";
+import { api, ApiRequestError, type AnnotationTask } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatCostUsd, formatDurationMs } from "@/lib/format";
 import { formatFullTimestamp, formatRelativeTime } from "@/lib/format-date";
@@ -55,6 +57,9 @@ function mergeNodeResult(existing: NodeResult[], event: Record<string, unknown>)
 }
 
 const EMPTY_LLM_CALLS: LlmCall[] = [];
+const LIVE_STATUSES = new Set(["pending", "running", "awaiting_approval"]);
+const SUBMIT_FEEDBACK_KEY = ["submit-run-feedback"] as const;
+type FeedbackSubmission = Parameters<typeof api.submitFeedback>[0];
 
 function formatDuration(start?: string | null, end?: string | null) {
   if (!start || !end) return "—";
@@ -72,6 +77,12 @@ function traceAttemptCount(metrics?: Record<string, unknown> | null): number {
   return Array.isArray(window) ? window.length : 0;
 }
 
+const REVIEW_STATUS_LABELS: Record<AnnotationTask["status"], string> = {
+  pending: "Queued for review",
+  labeled: "Reviewed",
+  skipped: "Review skipped",
+};
+
 export function RunDetailView({ runId }: { runId: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -81,6 +92,9 @@ export function RunDetailView({ runId }: { runId: string }) {
   const runQuery = useQuery({
     queryKey: queryKeys.run(runId),
     queryFn: ({ signal }) => api.getRun(runId, { signal }),
+    // SQLite persists decisions without sending them to already-attached streams.
+    refetchInterval: (query) => query.state.data?.status === "awaiting_approval" ? 2000 : false,
+    refetchIntervalInBackground: true,
   });
   const run = runQuery.data ?? null;
   const loading = runQuery.isPending;
@@ -88,14 +102,14 @@ export function RunDetailView({ runId }: { runId: string }) {
   // never managed to load falls through to the error state.
   const loadError = run ? null : runQuery.error;
   const { refetch: refetchRun } = runQuery;
-  const setRun = useCallback(
-    (updater: (current: WorkflowRun | null) => WorkflowRun | null) => {
-      queryClient.setQueryData<WorkflowRun>(queryKeys.run(runId), (current) =>
-        updater(current ?? null) ?? undefined
-      );
-    },
-    [queryClient, runId]
-  );
+  const refreshRun = useCallback((id: string, withAuxiliary = false) => {
+    const keys = withAuxiliary
+      ? [queryKeys.run(id), queryKeys.runTimeline(id), queryKeys.runTrace(id), queryKeys.runLlmCalls(id)]
+      : [queryKeys.run(id)];
+    return Promise.all(keys.map((queryKey) =>
+      queryClient.invalidateQueries({ queryKey, exact: true })
+    ));
+  }, [queryClient]);
   // Tracing config is optional decoration (trace link base URL); it must never
   // block or fail the run view.
   const tracingQuery = useQuery({
@@ -110,34 +124,93 @@ export function RunDetailView({ runId }: { runId: string }) {
   useDocumentTitle(
     run ? `Run ${run.id.slice(0, 8)} · ${runStatusLabel(run.status)}` : null
   );
-  const [feedbackGiven, setFeedbackGiven] = useState<1 | -1 | null>(null);
+  const runRatingKey = queryKeys.runRating(runId);
+  const runRatingQuery = useQuery({
+    queryKey: runRatingKey,
+    queryFn: async ({ signal }) => {
+      const feedback = await api.listRunFeedback(runId, { signal });
+      // The API lists newest first. Node feedback does not rate the run.
+      return feedback.find((entry) => entry.node_id === null)?.rating ?? null;
+    },
+    enabled: Boolean(run),
+    staleTime: 0,
+  });
+  const feedbackMutation = useMutation({
+    mutationKey: SUBMIT_FEEDBACK_KEY,
+    mutationFn: api.submitFeedback,
+    onSuccess: async (result, { run_id, rating }) => {
+      const queryKey = queryKeys.runRating(run_id);
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, rating);
+      if (result.annotation) {
+        void queryClient.invalidateQueries({ queryKey: ["annotation-queue"] });
+      }
+    },
+    onError: (_, { run_id }) =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.runRating(run_id),
+        exact: true,
+        refetchType: "all",
+      }),
+  });
+  const pendingFeedback = useMutationState({
+    filters: { mutationKey: SUBMIT_FEEDBACK_KEY, exact: true, status: "pending" },
+    select: (mutation) => mutation.state.variables as FeedbackSubmission,
+  }).find((submission) => submission.run_id === runId);
+  const feedbackGiven = runRatingQuery.data ?? pendingFeedback?.rating ?? null;
+  const feedbackDisabled = !runRatingQuery.isSuccess || runRatingQuery.isFetching ||
+    feedbackGiven !== null;
+  const feedbackLoadFailed = runRatingQuery.isError || (runRatingQuery.isPending && runRatingQuery.isFetched);
   const [selectedDataset, setSelectedDataset] = useState("");
   const [copiedDataset, setCopiedDataset] = useState("");
   const [addingRun, setAddingRun] = useState(false);
   const [queueingReview, setQueueingReview] = useState(false);
-  const [queuedForReview, setQueuedForReview] = useState(false);
+  // Enqueue is deduped per run whatever the task status, so any existing task
+  // means the run has already been sent to review.
+  const reviewTaskQuery = useQuery<AnnotationTask | null>({
+    queryKey: queryKeys.runReviewTask(runId),
+    queryFn: async ({ signal }) =>
+      (await api.listAnnotationQueue({ run_id: runId, limit: 1 }, { signal })).items[0] ?? null,
+    enabled: Boolean(run),
+    staleTime: 0,
+  });
+  const reviewStatus = reviewTaskQuery.data?.status;
+  const canQueueForReview = !queueingReview && reviewTaskQuery.data === null &&
+    reviewTaskQuery.isSuccess && !reviewTaskQuery.isFetching;
+  const reviewStatusLoadFailed = reviewTaskQuery.data == null &&
+    (reviewTaskQuery.isError || (reviewTaskQuery.isPending && reviewTaskQuery.isFetched));
   useEffect(() => {
     setSelectedDataset("");
     setCopiedDataset("");
-    setFeedbackGiven(null);
-    setQueuedForReview(false);
   }, [runId]);
   // In-flight approval decision — gates BOTH buttons so a double-click (or an
   // Approve-then-Reject) can't race two contradictory decisions on the gate.
-  const [deciding, setDeciding] = useState<"approve" | "reject" | null>(null);
-  const streamAttached = useRef(false);
+  const [decisionInFlight, setDeciding] = useState<{ runId: string; action: "approve" | "reject" } | null>(null);
+  const deciding = decisionInFlight?.runId === runId ? decisionInFlight.action : null;
   // #27: durable seq survives streamEpoch remounts so a flap resumes instead
   // of replaying the whole run from seq 0.
   const lastStreamSeq = useRef<string | null>(null);
-  // N5: ids we've already decided — replays for them must not re-park the run.
-  const resolvedApprovalIds = useRef<Set<string>>(new Set());
+  const resolvedApprovals = useRef({ runId, ids: new Set<string>() });
   // A client navigation reuses this component. Seq and decided-approval ids
   // from the previous run must not resume or suppress the next one.
   useEffect(() => {
     lastStreamSeq.current = null;
-    resolvedApprovalIds.current = new Set();
-    streamAttached.current = false;
+    resolvedApprovals.current = { runId, ids: new Set() };
+    setDeciding(null);
   }, [runId]);
+  const reconcileDecision = useCallback((id: string, approvalId: string, approved?: boolean) => {
+    if (resolvedApprovals.current.runId === id) resolvedApprovals.current.ids.add(approvalId);
+    if (approved === undefined) return;
+    queryClient.setQueryData<WorkflowRun>(queryKeys.run(id), (current) => {
+      const pending = current?.metrics_json?.pending_approval as PendingApprovalMetadata | undefined;
+      if (!current || !LIVE_STATUSES.has(current.status) || pending?.approval_id !== approvalId) return current;
+      return {
+        ...current,
+        status: approved ? "running" : "failed",
+        metrics_json: { ...current.metrics_json, pending_approval: undefined },
+      };
+    });
+  }, [queryClient]);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const prevStatusRef = useRef<string | null>(null);
 
@@ -198,9 +271,9 @@ export function RunDetailView({ runId }: { runId: string }) {
   useEffect(() => {
     if (!runStatus) return;
     if (["completed", "failed", "cancelled"].includes(runStatus)) {
-      refetchTimeline();
-      refetchTrace();
-      refetchLlmCalls();
+      refetchTimeline({ cancelRefetch: false });
+      refetchTrace({ cancelRefetch: false });
+      refetchLlmCalls({ cancelRefetch: false });
     }
   }, [runStatus, refetchTimeline, refetchTrace, refetchLlmCalls]);
   const workflowQuery = useQuery({
@@ -212,104 +285,74 @@ export function RunDetailView({ runId }: { runId: string }) {
   const [repairError, setRepairError] = useState<string | null>(null);
 
   const applyStreamEvent = useCallback((event: Record<string, unknown>) => {
-    setRun((current) => {
-      if (!current) return current;
-
+    const queryKey = queryKeys.run(runId);
+    if (event.type === "approval_required" || event.type === "approval_escalated") {
+      // The park may be from replay; only GET knows which gate is pending now.
+      if (typeof event.approval_id !== "string" || !resolvedApprovals.current.ids.has(event.approval_id)) {
+        void refreshRun(runId);
+      }
+    } else if (event.type === "approval_decision") {
+      if (typeof event.approval_id !== "string" || typeof event.approved !== "boolean") return;
+      reconcileDecision(runId, event.approval_id, event.approved);
+      void refreshRun(runId, !event.approved);
+    } else if (event.type === "node_started" || event.type === "node_completed") {
       if (event.type === "node_completed") {
-        return {
+        queryClient.setQueryData<WorkflowRun>(queryKey, (current) => current && ({
           ...current,
           node_results: mergeNodeResult(current.node_results || [], event),
-        };
+        }));
       }
-
-      if (event.type === "run_started" && typeof event.trace_id === "string") {
-        return {
-          ...current,
-          metrics_json: {
-            ...(current.metrics_json || {}),
-            trace_id: event.trace_id,
-          },
-        };
+      if (queryClient.getQueryData<WorkflowRun>(queryKey)?.status === "awaiting_approval") {
+        void refreshRun(runId);
       }
+    } else if (event.type === "run_started" && typeof event.trace_id === "string") {
+      queryClient.setQueryData<WorkflowRun>(queryKey, (current) => current && ({
+        ...current,
+        metrics_json: { ...current.metrics_json, trace_id: event.trace_id },
+      }));
+    }
+  }, [queryClient, reconcileDecision, refreshRun, runId]);
 
-      if (event.type === "run_completed") {
-        return {
-          ...current,
-          status: "completed",
-          final_output: (event.final_output as string | null) ?? current.final_output,
-          metrics_json: (event.metrics as Record<string, unknown> | null) ?? current.metrics_json,
-          node_results:
-            (event.node_results as NodeResult[] | undefined) ?? current.node_results,
-        };
-      }
-
-      if (event.type === "run_failed") {
-        return {
-          ...current,
-          status: "failed",
-          final_output: String(event.error || current.final_output || "Workflow failed"),
-        };
-      }
-
-      if (event.type === "run_cancelled") {
-        return { ...current, status: "cancelled" };
-      }
-
-      if (event.type === "approval_required" || event.type === "approval_escalated") {
-        // N5: replayed stream events can re-apply a resolved approval park —
-        // a decided run must not regress to awaiting_approval. Skip events
-        // whose approval_id we already resolved; a *new* park on a different
-        // node (resume re-park) still applies.
-        if (
-          typeof event.approval_id === "string" &&
-          resolvedApprovalIds.current.has(event.approval_id)
-        ) {
-          return current;
-        }
-        const pending = {
-          ...(current.metrics_json?.pending_approval as PendingApprovalMetadata | undefined),
-          ...event,
-          approval_id: typeof event.approval_id === "string" ? event.approval_id : "",
-          node_id: String(event.node_id || ""),
-          review: String(event.review || (current.metrics_json?.pending_approval as PendingApprovalMetadata | undefined)?.review || ""),
-        };
-        return {
-          ...current,
-          status: "awaiting_approval",
-          metrics_json: {
-            ...(current.metrics_json || {}),
-            pending_approval: pending,
-          },
-        };
-      }
-
-      return current;
-    });
-  }, [setRun]);
-
-  const streamableStatus = run?.status;
+  const canStream = !!run && LIVE_STATUSES.has(run.status);
   const [streamEpoch, setStreamEpoch] = useState(0);
   // Debounce reconnect toasts — while the backend is unreachable the stream
   // loops every ~3s; surface the warning at most once per 30s.
   const lastDisconnectToastAt = useRef(0);
 
   useEffect(() => {
-    if (
-      !streamableStatus ||
-      !["pending", "running", "awaiting_approval"].includes(streamableStatus)
-    ) {
-      streamAttached.current = false;
-      return;
-    }
-    if (streamAttached.current) return;
-    streamAttached.current = true;
+    if (!canStream) return;
 
+    let streamEnded = false;
+    let disposed = false;
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    const reconcileStreamEnd = async () => {
+      await refreshRun(runId, true);
+      if (disposed) return;
+      const state = queryClient.getQueryState<WorkflowRun>(queryKeys.run(runId));
+      if (!state?.data || !LIVE_STATUSES.has(state.data.status)) return;
+      // The stream can close before a recoverable GET failure or between run attempts.
+      recoveryTimer = setTimeout(() => {
+        if (state.status === "error") void reconcileStreamEnd();
+        else setStreamEpoch((n) => n + 1);
+      }, 2000);
+    };
     const stream = api.streamRun(
       runId,
-      applyStreamEvent,
+      (event) => {
+        if (event.type === "stream_end" || event.type === "run_completed" ||
+            event.type === "run_failed" || event.type === "run_cancelled") {
+          if (streamEnded) return;
+          streamEnded = true;
+          lastStreamSeq.current = stream.getLastEventId();
+          stream.close();
+          void reconcileStreamEnd();
+          return;
+        }
+        applyStreamEvent(event);
+      },
       () => {
+        if (streamEnded) return;
         lastStreamSeq.current = stream.getLastEventId();
-        streamAttached.current = false;
         setStreamEpoch((n) => n + 1);
         const now = Date.now();
         if (now - lastDisconnectToastAt.current >= 30_000) {
@@ -321,17 +364,19 @@ export function RunDetailView({ runId }: { runId: string }) {
     );
 
     return () => {
+      disposed = true;
+      clearTimeout(recoveryTimer);
       lastStreamSeq.current = stream.getLastEventId();
       stream.close();
-      streamAttached.current = false;
     };
-  }, [runId, streamableStatus, applyStreamEvent, streamEpoch]);
+  }, [runId, canStream, applyStreamEvent, queryClient, refreshRun, streamEpoch]);
 
   if (loading) {
     return <RunDetailSkeleton />;
   }
 
-  if (loadError) {
+  const isNotFound = loadError instanceof ApiRequestError && loadError.status === 404;
+  if (loadError && !isNotFound) {
     return (
       <div className="page-container">
         <ApiConnectionState
@@ -388,28 +433,29 @@ export function RunDetailView({ runId }: { runId: string }) {
     | PendingApprovalMetadata
     | undefined;
 
-  const submitFeedback = (rating: 1 | -1) => {
-    setFeedbackGiven(rating);
-    api
-      .submitFeedback({ run_id: run.id, rating, ...(rating === -1 && selectedDataset ? { dataset_id: selectedDataset } : {}) })
-      .then((result) => {
-        if (result.dataset) {
-          refreshDataset(result.dataset.dataset_id);
-          toast.success(`Feedback recorded · ${result.dataset.added ? "added to" : "already in"} ${result.dataset.dataset_name}`);
-        } else toast.success("Feedback recorded");
-      })
-      .catch((error) => {
-        setFeedbackGiven(null);
-        toast.error(error instanceof Error ? error.message : "Failed to record feedback");
+  const submitFeedback = async (rating: 1 | -1) => {
+    if (feedbackDisabled) return;
+    try {
+      const result = await feedbackMutation.mutateAsync({
+        run_id: run.id,
+        rating,
+        ...(rating === -1 && selectedDataset ? { dataset_id: selectedDataset } : {}),
       });
+      if (result.dataset) {
+        refreshDataset(result.dataset.dataset_id);
+        toast.success(`Feedback recorded · ${result.dataset.added ? "added to" : "already in"} ${result.dataset.dataset_name}`);
+      } else toast.success("Feedback recorded");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to record feedback");
+    }
   };
 
   const queueForReview = async () => {
-    if (queueingReview || queuedForReview) return;
+    if (!canQueueForReview) return;
     setQueueingReview(true);
     try {
       const result = await api.enqueueAnnotation({ run_id: run.id });
-      setQueuedForReview(true);
+      if ("task" in result) queryClient.setQueryData(queryKeys.runReviewTask(run.id), result.task);
       void queryClient.invalidateQueries({ queryKey: ["annotation-queue"] });
       toast.success("created" in result && result.created ? "Run queued for review" : "Run already in review queue");
     } catch (error) {
@@ -437,38 +483,25 @@ export function RunDetailView({ runId }: { runId: string }) {
   };
 
   const decide = async (approved: boolean) => {
-    if (!pendingApproval?.approval_id) return;
-    setDeciding(approved ? "approve" : "reject");
+    if (deciding || !pendingApproval?.approval_id) return;
+    const targetRunId = run.id;
+    const submission = { runId: targetRunId, action: approved ? "approve" : "reject" } as const;
+    setDeciding(submission);
     const decidedId = pendingApproval.approval_id;
     try {
-      await api.approveRun(runId, {
+      await api.approveRun(targetRunId, {
         approval_id: decidedId,
         approved,
         ...(approved ? {} : { comment: "Rejected by reviewer" }),
       });
-      // Mark resolved so a replayed approval_required can't re-park the run.
-      resolvedApprovalIds.current.add(decidedId);
-      setRun((current) =>
-        current?.id === run.id &&
-        (current.metrics_json?.pending_approval as PendingApprovalMetadata | undefined)?.approval_id === decidedId
-          ? {
-              ...current,
-              status: approved ? "running" : "failed",
-              metrics_json: {
-                ...(current.metrics_json || {}),
-                pending_approval: undefined,
-              },
-            }
-          : current
-      );
+      reconcileDecision(targetRunId, decidedId, approved);
+      await refreshRun(targetRunId, !approved);
       if (approved) toast.success("Approval sent");
       else toast.message("Run rejected");
     } catch (error) {
-      // 409 = the backend already resolved this approval; resync and inform
-      // instead of leaving the stale pending approval panel on screen.
-      if (error instanceof ApiRequestError && error.status === 409) {
-        resolvedApprovalIds.current.add(decidedId);
-        void refetchRun();
+      if (error instanceof ApiRequestError && (error.status === 400 || error.status === 409)) {
+        reconcileDecision(targetRunId, decidedId);
+        await refreshRun(targetRunId, true);
         toast.message("Approval already resolved");
       } else {
         toast.error(
@@ -476,7 +509,7 @@ export function RunDetailView({ runId }: { runId: string }) {
         );
       }
     } finally {
-      setDeciding(null);
+      setDeciding((current) => current === submission ? null : current);
     }
   };
   const repairEligible = isTerminalRunStatus(run.status) && Boolean(workflowId && run.workflow_version_id && workflowQuery.data?.draft_version?.id);
@@ -585,7 +618,11 @@ export function RunDetailView({ runId }: { runId: string }) {
 
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <StatCard label="Status" value={runStatusLabel(run.status)} />
+          <StatCard
+            label="Status"
+            value={runStatusLabel(run.status)}
+            valueClassName="min-w-0 text-xl/7 font-semibold [overflow-wrap:anywhere]"
+          />
           <StatCard label="Duration" value={duration} />
           <StatCard label="Nodes" value={String(metrics.node_count ?? resultCount)} />
           <StatCard
@@ -612,8 +649,8 @@ export function RunDetailView({ runId }: { runId: string }) {
             }
           />
         </div>
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-background/20 px-4 py-2.5 font-mono text-xs text-muted">
-          <span>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-background/20 px-4 py-2.5 text-xs text-muted">
+          <span className="font-mono">
             {completedRel !== null && completedRel === createdRel
               ? "created & completed"
               : "created"}{" "}
@@ -622,7 +659,7 @@ export function RunDetailView({ runId }: { runId: string }) {
             </time>
           </span>
           {run.completed_at && completedRel !== createdRel && (
-            <span>
+            <span className="font-mono">
               completed{" "}
               <time dateTime={run.completed_at} title={formatFullTimestamp(run.completed_at)}>
                 {completedRel}
@@ -630,39 +667,58 @@ export function RunDetailView({ runId }: { runId: string }) {
             </span>
           )}
           {typeof metrics.trace_id === "string" && (
-            <span className="truncate">trace:{metrics.trace_id}</span>
+            <span className="truncate font-mono">trace:{metrics.trace_id}</span>
           )}
           <span className="ml-auto flex items-center gap-2">
-            <span className="font-sans text-2xs uppercase tracking-[0.06em] text-subtle">
+            <span className="text-2xs uppercase tracking-[0.06em] text-subtle">
               Rate this run
             </span>
             <SegmentedControl
               ariaLabel="Rate this run"
               value={feedbackGiven === 1 ? "up" : feedbackGiven === -1 ? "down" : null}
-              onChange={(side) => submitFeedback(side === "up" ? 1 : -1)}
+              onChange={(side) => void submitFeedback(side === "up" ? 1 : -1)}
               options={[
-                { value: "up", label: "Good result", hideLabel: true, icon: ThumbsUp, disabled: feedbackGiven !== null },
-                { value: "down", label: "Bad result", hideLabel: true, icon: ThumbsDown, disabled: feedbackGiven !== null },
+                { value: "up", label: "Good result", hideLabel: true, icon: ThumbsUp, disabled: feedbackDisabled },
+                { value: "down", label: "Bad result", hideLabel: true, icon: ThumbsDown, disabled: feedbackDisabled },
               ]}
             />
             <Button
               variant="outline"
               size="sm"
-              disabled={queueingReview || queuedForReview}
+              disabled={!canQueueForReview}
               onClick={() => void queueForReview()}
             >
               <ClipboardList className="h-4 w-4" />
-              {queuedForReview ? "Queued for review" : "Queue for review"}
+              {reviewStatus ? REVIEW_STATUS_LABELS[reviewStatus] : "Queue for review"}
             </Button>
           </span>
         </div>
+        {feedbackLoadFailed && (
+          <InlineQueryError message="Couldn't load run rating" onRetry={() => void runRatingQuery.refetch()} />
+        )}
+        {reviewStatusLoadFailed && (
+          <InlineQueryError
+            message="Couldn't load review status"
+            onRetry={() => void reviewTaskQuery.refetch({ cancelRefetch: false })}
+          />
+        )}
         <div className="space-y-2 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center gap-2">
             <Select value={selectedDataset || "default"} onValueChange={(value) => { setSelectedDataset(value === "default" ? "" : value); setCopiedDataset(""); }}>
-              <SelectTrigger size="sm" className="w-64" aria-label="Run dataset target"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <SelectTrigger
+                size="sm"
+                className="w-64 max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+                aria-label="Run dataset target"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-w-[calc(100vw-20px)]">
                 <SelectItem value="default">Default dataset for this workflow</SelectItem>
-                {(datasetsQuery.data || []).map((dataset) => <SelectItem key={dataset.id} value={dataset.id}>{dataset.name} ({dataset.item_count})</SelectItem>)}
+                {(datasetsQuery.data || []).map((dataset) => (
+                  <SelectItem key={dataset.id} value={dataset.id} className="[overflow-wrap:anywhere]">
+                    {dataset.name} ({dataset.item_count})
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <Button variant="outline" size="sm" disabled={addingRun || !workflowId || !run.input_text.trim() || datasetsQuery.isError || datasetsQuery.isPending} onClick={() => void addViewedRun()}>
@@ -734,6 +790,9 @@ export function RunDetailView({ runId }: { runId: string }) {
             llmCalls={llmCalls}
             timeline={timelineQuery.data}
             trace={traceQuery.data}
+            onRetrySteps={
+              traceQuery.isLoadingError ? () => void refetchTrace() : undefined
+            }
             runLive={["pending", "running", "awaiting_approval"].includes(run.status)}
             awaitingResults={
               resultCount === 0 && ["pending", "running"].includes(run.status)
@@ -751,6 +810,8 @@ export function RunDetailView({ runId }: { runId: string }) {
           >
             <OutputBlock maxHeight="md">{run.input_text}</OutputBlock>
           </SectionCard>
+
+          {["completed", "failed", "cancelled"].includes(run.status) && <FixThisRun run={run} />}
         </div>
 
         {hasSidePanel && (

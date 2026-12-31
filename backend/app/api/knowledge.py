@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-
 import asyncio
 from uuid import UUID
 
@@ -19,6 +17,7 @@ from app.services.knowledge_library import (
     delete_base,
     delete_source,
     fetch_public_document,
+    get_owned,
     list_bases,
     list_sources,
     query_base,
@@ -157,8 +156,6 @@ def post_document(
     return add_text(db, user_id, base_id, title=payload.title, text=payload.text, tags=payload.tags)
 
 
-
-
 @router.post("/{base_id}/documents/upload", status_code=201)
 async def post_upload(
     base_id: UUID,
@@ -269,19 +266,31 @@ def post_query(
     )
 
 
-@router.get("/libraries/{library_id}/revisions")
-def knowledge_revisions(library_id: UUID, db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id)):
-    from app.services.knowledge_revisions import list_revisions
-    return {"revisions": list_revisions(db, user_id, knowledge_base_id=library_id)}
+@router.post("/{base_id}/drive/connect")
+def post_drive_connect(
+    base_id: UUID,
+    db: Session = Depends(get_db),
+    user_id: UUID = Depends(get_current_user_id),
+):
+    get_owned(db, user_id, base_id)
+    from app.services.drive_sync import start_oauth
+
+    result = start_oauth(db, user_id=user_id, knowledge_base_id=base_id)
+    db.commit()
+    return result
 
 
-@router.get("/revisions/{revision_id}")
-def knowledge_revision_detail(revision_id: UUID, db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id)):
-    from app.services.knowledge_revisions import revision_detail
-    return revision_detail(db, user_id, revision_id)
+@router.get("/drive/callback")
+def drive_callback(
+    state: str | None = None,
+    binding: str | None = None,
+    db: Session = Depends(get_db),
+):
+    from app.services.drive_sync import reject_callback
 
-
-@router.get("/revision/{revision_id}")
-def knowledge_revision_query(revision_id: UUID, query: str = Query(min_length=1, max_length=4000), top_k: int = Query(default=6, ge=1, le=50), db: Session = Depends(get_db), user_id: UUID = Depends(get_current_user_id)):
-    from app.services.knowledge_revisions import query_revision
-    return query_revision(db, user_id, revision_id, query=query, top_k=top_k)
+    try:
+        reject_callback(db, state=state, binding=binding)
+    except HTTPException:
+        db.commit()
+        raise
+    return {"status": "failed"}

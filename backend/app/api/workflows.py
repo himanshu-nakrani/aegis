@@ -31,6 +31,13 @@ from app.schemas.workflow import (
     WorkflowVersionResponse,
 )
 from app.services.compiler import clear_compile_cache
+from app.services.draft_graph import (
+    DraftConflict,
+    annotate_version,
+    authoring_version,
+    bind_initial_draft,
+    save_authoring_graph,
+)
 from app.services.schedule_sync import sync_workflow_schedule
 from app.services.eval import compute_aggregate_score, scores_delta
 from app.services.graph_validation import GraphValidationError, validate_workflow_graph
@@ -50,7 +57,6 @@ from app.services.schedule_info import list_user_scheduled_workflows, list_workf
 from app.services.workflow_import import WorkflowImportError, normalize_workflow_import
 from app.services.workflow_capabilities import validate_mcp_tool_bindings
 
-from app.services.workflow_versions import append_version, draft_version, workflow_response
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
 # Endpoint-side write bounds: these dict/str payloads land in JSON or
@@ -87,7 +93,34 @@ def _get_user_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.
 
 
 def _latest_version(db: Session, workflow_id: UUID) -> models.WorkflowVersion | None:
-    return draft_version(db, workflow_id)
+    """Authoring draft, not the highest version number.
+
+    An unadopted repair candidate can have a higher number and must not be
+    what the canvas, export, or an unsaved run treats as the current graph.
+    """
+    workflow = db.get(models.Workflow, workflow_id)
+    if workflow is None:
+        return None
+    return authoring_version(db, workflow)
+
+
+def _version_out(version: models.WorkflowVersion, workflow: models.Workflow) -> WorkflowVersionResponse:
+    return WorkflowVersionResponse.model_validate(annotate_version(version, workflow))
+
+
+def _workflow_out(workflow: models.Workflow, version: models.WorkflowVersion | None) -> WorkflowResponse:
+    latest = _version_out(version, workflow) if version is not None else None
+    return WorkflowResponse(
+        id=workflow.id,
+        name=workflow.name,
+        description=workflow.description,
+        webhook_url=workflow.webhook_url,
+        created_at=workflow.created_at,
+        updated_at=workflow.updated_at,
+        latest_version=latest,
+        draft_version=latest,
+        draft_revision=int(workflow.draft_revision or 0),
+    )
 
 
 @router.get("", response_model=list[WorkflowListItem])
@@ -155,7 +188,14 @@ def create_workflow(
     db.add(workflow)
     db.flush()
 
-    version, _ = append_version(db, workflow, payload.graph_json, expected_draft_revision=0)
+    version = models.WorkflowVersion(
+        workflow_id=workflow.id,
+        version_number=1,
+        graph_json=payload.graph_json,
+    )
+    db.add(version)
+    db.flush()
+    bind_initial_draft(workflow, version)
     sync_workflow_schedule(
         db,
         workflow_id=workflow.id,
@@ -165,7 +205,7 @@ def create_workflow(
     db.commit()
     db.refresh(workflow)
 
-    return workflow_response(db, workflow)
+    return _workflow_out(workflow, version)
 
 
 @router.get("/schedules", response_model=list[ScheduledWorkflowInfo])
@@ -278,12 +318,19 @@ def import_workflow(
     db.add(workflow)
     db.flush()
 
-    version, _ = append_version(db, workflow, graph, expected_draft_revision=0)
+    version = models.WorkflowVersion(
+        workflow_id=workflow.id,
+        version_number=1,
+        graph_json=graph,
+    )
+    db.add(version)
+    db.flush()
+    bind_initial_draft(workflow, version)
     sync_workflow_schedule(db, workflow_id=workflow.id, version_id=version.id, graph_json=graph)
     db.commit()
     db.refresh(workflow)
 
-    return workflow_response(db, workflow)
+    return _workflow_out(workflow, version)
 
 
 @router.get("/{workflow_id}", response_model=WorkflowResponse)
@@ -293,7 +340,8 @@ def get_workflow(
     user_id: UUID = Depends(get_current_user_id),
 ):
     workflow = _get_user_workflow(db, workflow_id, user_id)
-    return workflow_response(db, workflow)
+    latest = _latest_version(db, workflow_id)
+    return _workflow_out(workflow, latest)
 
 
 @router.get("/{workflow_id}/quality")
@@ -368,26 +416,28 @@ def import_into_workflow(
         )
         if not workflow:
             raise HTTPException(status_code=404, detail="Workflow not found")
-        published_id = workflow.published_version_id
         try:
-            version, _ = append_version(
+            version = save_authoring_graph(
                 db,
                 workflow,
                 graph,
-                expected_draft_revision=None,
-                save_as_new_version=payload.save_as_new_version,
+                expected_revision=payload.expected_draft_revision,
+                save_as_new=payload.save_as_new_version,
             )
-            if published_id is None:
-                sync_workflow_schedule(
-                    db, workflow_id=workflow_id, version_id=version.id, graph_json=version.graph_json
-                )
             db.commit()
+        except DraftConflict as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "DRAFT_CHANGED", "draft_revision": exc.revision},
+            ) from exc
         except IntegrityError:
             db.rollback()
             continue
         db.refresh(version)
+        db.refresh(workflow)
         clear_compile_cache()
-        return version
+        return _version_out(version, workflow)
 
     raise HTTPException(status_code=409, detail="Version conflict: concurrent saves collided. Please retry.")
 
@@ -441,7 +491,8 @@ def update_workflow(
 
     db.commit()
     db.refresh(workflow)
-    return workflow_response(db, workflow)
+    latest = _latest_version(db, workflow_id)
+    return _workflow_out(workflow, latest)
 
 
 @router.get("/{workflow_id}/versions", response_model=list[WorkflowVersionListItem])
@@ -464,6 +515,7 @@ def list_versions(
             version_number=version.version_number,
             created_at=version.created_at,
             node_count=len((version.graph_json or {}).get("nodes", [])),
+            version_kind=version.version_kind or "authoring",
         )
         for version in versions
     ]
@@ -476,7 +528,7 @@ def get_version(
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
 ):
-    _get_user_workflow(db, workflow_id, user_id)
+    workflow = _get_user_workflow(db, workflow_id, user_id)
     version = (
         db.query(models.WorkflowVersion)
         .filter(
@@ -487,7 +539,7 @@ def get_version(
     )
     if not version:
         raise HTTPException(status_code=404, detail="Version not found")
-    return version
+    return _version_out(version, workflow)
 
 
 @router.post("/{workflow_id}/versions", response_model=WorkflowVersionResponse)
@@ -513,26 +565,28 @@ def save_version(
         )
         if not workflow:
             raise HTTPException(status_code=404, detail="Workflow not found")
-        published_id = workflow.published_version_id
         try:
-            version, _ = append_version(
+            version = save_authoring_graph(
                 db,
                 workflow,
                 payload.graph_json,
-                expected_draft_revision=payload.expected_draft_revision,
-                save_as_new_version=payload.save_as_new_version,
+                expected_revision=payload.expected_draft_revision,
+                save_as_new=payload.save_as_new_version,
             )
-            if published_id is None:
-                sync_workflow_schedule(
-                    db, workflow_id=workflow_id, version_id=version.id, graph_json=version.graph_json
-                )
             db.commit()
+        except DraftConflict as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "DRAFT_CHANGED", "draft_revision": exc.revision},
+            ) from exc
         except IntegrityError:
             db.rollback()
             continue
         db.refresh(version)
+        db.refresh(workflow)
         clear_compile_cache()
-        return version
+        return _version_out(version, workflow)
 
     raise HTTPException(status_code=409, detail="Version conflict: concurrent saves collided. Please retry.")
 
@@ -559,8 +613,14 @@ def duplicate_workflow(
     db.add(copy)
     db.flush()
 
-    version, _ = append_version(db, copy, latest.graph_json, expected_draft_revision=0)
+    version = models.WorkflowVersion(
+        workflow_id=copy.id,
+        version_number=1,
+        graph_json=latest.graph_json,
+    )
+    db.add(version)
     db.flush()
+    bind_initial_draft(copy, version)
     sync_workflow_schedule(
         db,
         workflow_id=copy.id,
@@ -570,7 +630,7 @@ def duplicate_workflow(
     db.commit()
     db.refresh(copy)
 
-    return workflow_response(db, copy)
+    return _workflow_out(copy, version)
 
 
 def _flatten_eval_scores(raw_scores: dict) -> dict:
@@ -838,12 +898,20 @@ def list_knowledge_documents(
     user_id: UUID = Depends(get_current_user_id),
 ):
     _get_user_workflow(db, workflow_id, user_id)
+    from app.services.knowledge_revisions import KnowledgeAccessDenied, revision_chunk_ids
+
+    try:
+        allowed = revision_chunk_ids(db, workflow_id=workflow_id)
+    except KnowledgeAccessDenied as exc:
+        raise HTTPException(status_code=409, detail=exc.reason) from exc
     rows = (
         db.query(models.KnowledgeDocument)
         .filter(models.KnowledgeDocument.workflow_id == workflow_id)
         .order_by(models.KnowledgeDocument.updated_at.desc())
         .all()
     )
+    if allowed is not None:
+        rows = [row for row in rows if row.id in allowed]
     return [KnowledgeDocumentResponse.from_row(row) for row in rows]
 
 
@@ -855,14 +923,21 @@ def create_knowledge_document(
     user_id: UUID = Depends(get_current_user_id),
 ):
     _get_user_workflow(db, workflow_id, user_id)
+    from app.services.knowledge_revisions import lock_scope
+
+    lock_scope(db, workflow_id=workflow_id)
     row = models.KnowledgeDocument(
         workflow_id=workflow_id,
         title=payload.title,
         text=payload.text,
+        source_document_id=uuid.uuid4(),
     )
     db.add(row)
     db.flush()
     apply_embedding(row, db)
+    from app.services.knowledge_revisions import seal_scope
+
+    seal_scope(db, workflow_id=workflow_id)
     db.commit()
     db.refresh(row)
     return KnowledgeDocumentResponse.from_row(row)
@@ -931,6 +1006,9 @@ def _index_uploaded_chunks(
         chunks = chunk_text(parsed.text, DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP)
         if not chunks:
             raise HTTPException(status_code=400, detail="Document has no readable text")
+        from app.services.knowledge_revisions import lock_scope
+
+        lock_scope(db, workflow_id=workflow_id)
         base_title = ((title or "").strip() or filename)[:_DOC_TITLE_MAX]
         source_id = uuid.uuid4()
         multi = len(chunks) > 1
@@ -955,9 +1033,9 @@ def _index_uploaded_chunks(
             db.add(row)
             db.flush()
             apply_embedding(row, db)
-        from app.db import knowledge_models as km
-        from app.services.knowledge_revisions import activate_manual_inline
-        activate_manual_inline(db, user_id, workflow_id, documents=[{"remote_file_id": str(source_id), "name": filename, "text": parsed.text, "mime": parsed.source_mime or mime or "text/plain", "tags": []}], settings={})
+        from app.services.knowledge_revisions import seal_scope
+
+        seal_scope(db, workflow_id=workflow_id)
         db.commit()
         return UploadKnowledgeResponse(
             document_id=source_id,
@@ -1123,8 +1201,32 @@ def delete_knowledge_document(
         raise HTTPException(status_code=404, detail="Document not found")
     from app.services.vector_search import delete_embedding_vector
 
-    delete_embedding_vector(db, document_id)
-    db.delete(row)
+    from app.services.knowledge_revisions import source_identity
+
+    source_id = source_identity(db, row)
+    targets = (
+        db.query(models.KnowledgeDocument)
+        .filter(
+            models.KnowledgeDocument.workflow_id == workflow_id,
+            models.KnowledgeDocument.document_version_id.is_(None),
+            (models.KnowledgeDocument.source_document_id == source_id)
+            | (models.KnowledgeDocument.id == source_id),
+        )
+        .all()
+    )
+    if row.document_version_id is None and row not in targets:
+        targets.append(row)
+    for target in targets:
+        delete_embedding_vector(db, target.id)
+        db.delete(target)
+    from app.services.knowledge_revisions import seal_scope
+
+    seal_scope(
+        db,
+        workflow_id=workflow_id,
+        origin="delete",
+        omit_source_ids={source_id} if source_id is not None else {row.id},
+    )
     db.commit()
     return {"status": "deleted", "id": str(document_id)}
 

@@ -51,8 +51,6 @@ async def execute_sub_workflow(
     # session never blocks the event loop. The session is opened, read, and
     # closed entirely inside the thread; only the plain graph_json dict escapes.
     def _load_graph_json() -> dict | None:
-        if resolved_graph_json is not None:
-            return deepcopy(resolved_graph_json)
         db = SessionLocal()
         try:
             if user_id is None:
@@ -69,17 +67,26 @@ async def execute_sub_workflow(
             ).first()
             if not workflow or not workflow.versions:
                 return None
+            if resolved_graph_json is not None:
+                return deepcopy(resolved_graph_json)
             version_id = (parent_context or {}).get("_releaseSubWorkflowVersions", {}).get(workflow_key)
             if version_id is not None:
-                selected = db.query(models.WorkflowVersion).filter(models.WorkflowVersion.id == version_id, models.WorkflowVersion.workflow_id == workflow_id).first()
+                selected = (
+                    db.query(models.WorkflowVersion)
+                    .filter(
+                        models.WorkflowVersion.id == version_id,
+                        models.WorkflowVersion.workflow_id == workflow_id,
+                    )
+                    .first()
+                )
                 if selected is None:
                     return None
                 return selected.graph_json
-            version = next((item for item in workflow.versions if item.id == workflow.draft_version_id), None)
-            if version is not None:
-                return version.graph_json
-            version = max(workflow.versions, key=lambda v: v.version_number)
-            return version.graph_json
+
+            from app.services.draft_graph import published_or_draft
+
+            version = published_or_draft(db, workflow)
+            return version.graph_json if version is not None else None
         finally:
             db.close()
 
@@ -99,7 +106,20 @@ async def execute_sub_workflow(
             "input": parent_context.get("input"),
             "last_output": parent_context.get("last_output"),
         }
-        for key in ("_run_id", "_workflow_id", "_emit", "_mark_awaiting_approval", "_resume_after_tool_approval", "_approval_lock", "_guardrail_policy_plugin", "_token_budget"):
+        for key in (
+            "_run_id",
+            "_workflow_id",
+            "_emit",
+            "_mark_awaiting_approval",
+            "_resume_after_tool_approval",
+            "_approval_lock",
+            "_guardrail_policy_plugin",
+            "_token_budget",
+            "_releaseSubWorkflowVersions",
+            "_evaluation_model_config",
+            "_evaluation_fixture_replay",
+            "_execution_read_only",
+        ):
             if key in parent_context:
                 context_ref[key] = parent_context[key]
 

@@ -4,20 +4,31 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
-import { Button } from "@/components/ui/button";
+import { InlineQueryError } from "@/components/ui/inline-error";
 
 /** The actual saved rows, including labels and run provenance, not a count-only toast. */
-export function DatasetExamples({ datasetId }: { datasetId: string }) {
+export function DatasetExamples({ datasetId, enabled = true }: { datasetId: string; enabled?: boolean }) {
   const query = useQuery({
     queryKey: queryKeys.dataset(datasetId),
     queryFn: () => api.getDataset(datasetId),
+    enabled,
   });
-  if (query.isPending) return <p className="text-xs text-muted">Loading dataset examples…</p>;
-  if (query.isError) return <Button variant="outline" size="sm" onClick={() => void query.refetch()}>Retry dataset examples</Button>;
+  if (query.isPending && !query.isFetched) return <p className="text-xs text-muted">Loading dataset examples…</p>;
+  if (query.isError || !query.data) {
+    const retryState = query.isFetching ? "retrying" : query.isError && query.errorUpdateCount > 1 ? "failed" : "idle";
+    return (
+      <InlineQueryError
+        message="Couldn't load dataset examples"
+        retryLabel="Retry dataset examples"
+        retryState={retryState}
+        onRetry={() => void query.refetch({ cancelRefetch: false })}
+      />
+    );
+  }
   const dataset = query.data;
   return (
     <div className="space-y-2 text-xs">
-      <p className="font-medium">{dataset.name} · {dataset.item_count} examples</p>
+      <p className="font-medium [overflow-wrap:anywhere]">{dataset.name} · {dataset.item_count} examples</p>
       {dataset.items.length === 0 && <p className="text-muted">No examples yet.</p>}
       <div className="max-h-64 space-y-2 overflow-y-auto">
         {dataset.items.map((item) => (

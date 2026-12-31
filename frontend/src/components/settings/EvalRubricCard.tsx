@@ -1,8 +1,8 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Pencil, Play, Plus, X } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, Pencil, Play, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import { InlineQueryError } from "@/components/ui/inline-error";
 import { Row } from "@/components/ui/row";
@@ -32,6 +32,51 @@ const DEFAULT_WEIGHTS: Record<Dim, number> = {
   relevance: 0.25,
   toxicity: 0.15,
 };
+const WEIGHT_RANGE_ERROR = "Each weight must be a number from 0 to 1.";
+
+/** Weights stay raw input strings so a cleared field reads as blank, not 0. */
+function toWeightDrafts(weights: Record<string, number>): Record<string, string> {
+  return Object.fromEntries(Object.entries(weights).map(([dim, weight]) => [dim, String(weight)]));
+}
+
+function parseWeight(raw: string) {
+  const trimmed = raw.trim();
+  return trimmed === "" ? NaN : Number(trimmed);
+}
+
+function isWeightInRange(weight: number) {
+  return weight >= 0 && weight <= 1;
+}
+
+type RubricDraft = {
+  editingId: string | null;
+  name: string;
+  label: string;
+  criteria: string;
+  instruction: string;
+  weights: Record<string, string>;
+};
+
+const EMPTY_DRAFT: RubricDraft = {
+  editingId: null,
+  name: "",
+  label: "",
+  criteria: "",
+  instruction: "",
+  weights: toWeightDrafts(DEFAULT_WEIGHTS),
+};
+
+function isSameDraft(current: RubricDraft, submitted: RubricDraft) {
+  return (
+    current.editingId === submitted.editingId &&
+    current.name === submitted.name &&
+    current.label === submitted.label &&
+    current.criteria === submitted.criteria &&
+    current.instruction === submitted.instruction &&
+    Object.keys(current.weights).length === Object.keys(submitted.weights).length &&
+    Object.entries(submitted.weights).every(([dim, weight]) => current.weights[dim] === weight)
+  );
+}
 
 /**
  * Custom rubric editor: create, edit (per-dimension weights + criteria), and
@@ -41,6 +86,7 @@ export function EvalRubricCard() {
   const queryClient = useQueryClient();
   const baseId = useId();
   const fieldId = (name: string) => `${baseId}-${name}`;
+  const deleteButtonId = (id: string) => fieldId(`delete-${id}`);
   const {
     data: presets = [],
     isLoading,
@@ -61,14 +107,16 @@ export function EvalRubricCard() {
     (safePage + 1) * RUBRICS_PAGE_SIZE
   );
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [label, setLabel] = useState("");
-  const [criteria, setCriteria] = useState("");
-  const [instruction, setInstruction] = useState("");
-  const [weights, setWeights] = useState<Record<Dim, number>>(DEFAULT_WEIGHTS);
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const { editingId, name, label, criteria, instruction, weights } = draft;
+  const parsedWeights = Object.fromEntries(
+    Object.entries(weights).map(([dim, raw]) => [dim, parseWeight(raw)])
+  );
+  const invalidDims = new Set(DIMS.filter((dim) => !isWeightInRange(parsedWeights[dim])));
+  const weightsAreValid = invalidDims.size === 0;
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EvalPreset | null>(null);
+  const deleteOpenerRef = useRef<{ button: HTMLButtonElement; index: number } | null>(null);
 
   const [sampleInput, setSampleInput] = useState("");
   const [sampleOutput, setSampleOutput] = useState("");
@@ -77,21 +125,20 @@ export function EvalRubricCard() {
   const [preview, setPreview] = useState<EvalPreview | null>(null);
   const [ragPreview, setRagPreview] = useState<RagPreview | null>(null);
 
-  const resetForm = () => {
-    setEditingId(null);
-    setName("");
-    setLabel("");
-    setCriteria("");
-    setInstruction("");
-    setWeights(DEFAULT_WEIGHTS);
+  const updateDraft = (fields: Partial<RubricDraft>) => {
+    setDraft((current) => ({ ...current, ...fields }));
   };
 
+  const resetForm = () => setDraft(EMPTY_DRAFT);
+
   const startEdit = (preset: EvalPreset) => {
-    setEditingId(preset.id);
-    setLabel(preset.label);
-    setCriteria(preset.criteria);
-    setInstruction(preset.instruction ?? "");
-    setWeights({ ...DEFAULT_WEIGHTS, ...(preset.score_weights as Record<Dim, number> | undefined) });
+    updateDraft({
+      editingId: preset.id,
+      label: preset.label,
+      criteria: preset.criteria,
+      instruction: preset.instruction ?? "",
+      weights: toWeightDrafts({ ...DEFAULT_WEIGHTS, ...preset.score_weights }),
+    });
   };
 
   const save = async () => {
@@ -103,28 +150,40 @@ export function EvalRubricCard() {
       toast.error("Internal name is required");
       return;
     }
+    if (!weightsAreValid) {
+      toast.error(WEIGHT_RANGE_ERROR);
+      return;
+    }
     setSaving(true);
     try {
+      let createdId: string | undefined;
       if (editingId) {
         await api.updateEvalPreset(editingId, {
           label: label.trim(),
           criteria: criteria.trim(),
           instruction: instruction.trim() || null,
-          score_weights: weights,
+          score_weights: parsedWeights,
         });
         toast.success("Rubric updated");
       } else {
-        await api.createEvalPreset({
+        const created = await api.createEvalPreset({
           name: name.trim(),
           label: label.trim(),
           criteria: criteria.trim(),
           instruction: instruction.trim() || undefined,
-          score_weights: weights,
+          score_weights: parsedWeights,
         });
+        createdId = created.id;
         toast.success("Rubric saved");
       }
       await queryClient.invalidateQueries({ queryKey: queryKeys.evalPresets });
-      resetForm();
+      setDraft((current) => {
+        if (isSameDraft(current, draft)) return EMPTY_DRAFT;
+        if (createdId && current.editingId === null && current.name.trim() === name.trim()) {
+          return { ...current, editingId: createdId };
+        }
+        return current;
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save rubric");
     } finally {
@@ -135,6 +194,10 @@ export function EvalRubricCard() {
   const runPreview = async () => {
     if (!sampleOutput.trim()) {
       toast.error("Add a sample output to score");
+      return;
+    }
+    if (!weightsAreValid) {
+      toast.error(WEIGHT_RANGE_ERROR);
       return;
     }
     setPreviewing(true);
@@ -148,7 +211,7 @@ export function EvalRubricCard() {
           output_text: sampleOutput,
           criteria: criteria.trim() || undefined,
           instruction: instruction.trim() || undefined,
-          score_weights: weights,
+          score_weights: parsedWeights,
         }),
         sampleContext.trim()
           ? api.previewRag({
@@ -187,7 +250,7 @@ export function EvalRubricCard() {
       ) : (
         <div className="space-y-2">
           <ul className="divide-y divide-border overflow-hidden rounded-md border border-border">
-            {pageRubrics.map((preset) => (
+            {pageRubrics.map((preset, index) => (
               <li key={preset.id}>
                 <Row className="flex-col items-stretch gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
@@ -205,8 +268,15 @@ export function EvalRubricCard() {
                       Edit
                     </Button>
                     <RowDeleteButton
+                      id={deleteButtonId(preset.id)}
                       aria-label={`Delete rubric ${preset.label}`}
-                      onClick={() => setDeleteTarget(preset)}
+                      onClick={(event) => {
+                        deleteOpenerRef.current = {
+                          button: event.currentTarget,
+                          index: safePage * RUBRICS_PAGE_SIZE + index,
+                        };
+                        setDeleteTarget(preset);
+                      }}
                     />
                   </div>
                 </Row>
@@ -269,7 +339,7 @@ export function EvalRubricCard() {
             <Input
               id={fieldId("name")}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => updateDraft({ name: e.target.value })}
               placeholder="support_quality_v2"
             />
           </div>
@@ -279,7 +349,7 @@ export function EvalRubricCard() {
           <Input
             id={fieldId("label")}
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
+            onChange={(e) => updateDraft({ label: e.target.value })}
             placeholder="Support Quality v2"
           />
         </div>
@@ -289,18 +359,23 @@ export function EvalRubricCard() {
             id={fieldId("criteria")}
             rows={2}
             value={criteria}
-            onChange={(e) => setCriteria(e.target.value)}
+            onChange={(e) => updateDraft({ criteria: e.target.value })}
             placeholder="Tone, accuracy, and resolution quality"
           />
         </div>
         <details className="rounded-md border border-border bg-surface-input p-3">
           <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-semibold text-foreground [&::-webkit-details-marker]:hidden">
             <span>Advanced scoring options</span>
-            <span className="text-2xs font-normal text-muted">
-              {instruction.trim() || DIMS.some((dim) => weights[dim] !== DEFAULT_WEIGHTS[dim])
-                ? "Configured"
-                : "Optional"}
-            </span>
+            {weightsAreValid ? (
+              <span className="text-2xs font-normal text-muted">
+                {instruction.trim() ||
+                DIMS.some((dim) => parsedWeights[dim] !== DEFAULT_WEIGHTS[dim])
+                  ? "Configured"
+                  : "Optional"}
+              </span>
+            ) : (
+              <span className="text-2xs font-medium text-destructive">Check weights</span>
+            )}
           </summary>
           <div className="mt-3 space-y-3 border-t border-border pt-3">
             <div className="space-y-1.5">
@@ -309,7 +384,7 @@ export function EvalRubricCard() {
                 id={fieldId("instruction")}
                 rows={2}
                 value={instruction}
-                onChange={(e) => setInstruction(e.target.value)}
+                onChange={(e) => updateDraft({ instruction: e.target.value })}
                 placeholder="Override the default grading instruction"
               />
             </div>
@@ -327,21 +402,45 @@ export function EvalRubricCard() {
                       max={1}
                       step={0.05}
                       value={weights[dim]}
-                      onChange={(e) =>
-                        setWeights((w) => ({ ...w, [dim]: Number(e.target.value) }))
-                      }
+                      onChange={(e) => {
+                        const weight = e.target.value;
+                        setDraft((current) => ({
+                          ...current,
+                          weights: { ...current.weights, [dim]: weight },
+                        }));
+                      }}
                       aria-label={`${dim} weight`}
+                      aria-invalid={invalidDims.has(dim) || undefined}
+                      className="aria-[invalid=true]:border-destructive"
+                      aria-describedby={invalidDims.has(dim) ? fieldId("weights-error") : undefined}
                     />
                   </div>
                 ))}
               </div>
-              <p className="form-hint">
-                Weighted mean (toxicity inverted). Weights are normalized at scoring time.
-              </p>
+              {weightsAreValid ? (
+                <p className="form-hint">
+                  Weighted mean (toxicity inverted). Weights are normalized at scoring time.
+                </p>
+              ) : (
+                <p
+                  id={fieldId("weights-error")}
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs font-medium leading-relaxed text-destructive"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {WEIGHT_RANGE_ERROR}
+                </p>
+              )}
             </div>
           </div>
         </details>
-        <Button type="button" size="sm" onClick={save} disabled={saving} className="gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          onClick={save}
+          disabled={saving || !weightsAreValid}
+          className="gap-1.5"
+        >
           {editingId ? <Pencil className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
           {saving ? "Saving…" : editingId ? "Update rubric" : "Add rubric"}
         </Button>
@@ -445,6 +544,22 @@ export function EvalRubricCard() {
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = deleteOpenerRef.current;
+          deleteOpenerRef.current = null;
+          if (!opener) return;
+
+          const pageIndex = opener.index - safePage * RUBRICS_PAGE_SIZE;
+          const neighbor = pageRubrics[Math.min(pageIndex, pageRubrics.length - 1)];
+          const target = opener.button.isConnected
+            ? opener.button
+            : (neighbor && document.getElementById(deleteButtonId(neighbor.id))) ??
+              document.getElementById(fieldId("name")) ??
+              document.getElementById(fieldId("label"));
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title="Delete rubric?"
         description={

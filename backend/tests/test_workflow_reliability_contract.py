@@ -268,6 +268,33 @@ def _child_graph() -> dict:
     )
 
 
+def _seed_child_workflow(label: str, user_id: UUID) -> UUID:
+    workflow_id = _id(f"{label}-workflow")
+    version_id = _id(f"{label}-version")
+    with SessionLocal() as db:
+        db.add(
+            models.Workflow(
+                id=workflow_id,
+                user_id=user_id,
+                name=label,
+                draft_version_id=version_id,
+                created_at=_FIXED_NOW,
+                updated_at=_FIXED_NOW,
+            )
+        )
+        db.add(
+            models.WorkflowVersion(
+                id=version_id,
+                workflow_id=workflow_id,
+                version_number=1,
+                graph_json=_child_graph(),
+                created_at=_FIXED_NOW,
+            )
+        )
+        db.commit()
+    return workflow_id
+
+
 def _output_policy() -> GuardrailPolicyPlugin:
     return GuardrailPolicyPlugin(
         {
@@ -297,6 +324,8 @@ def _parent_context(policy: GuardrailPolicyPlugin) -> dict:
 )
 async def test_normal_child_workflow_inherits_parent_output_policy(monkeypatch):
     policy = _output_policy()
+    user_id = _id("child-user")
+    workflow_id = _seed_child_workflow("normal-child", user_id)
     model = _ScriptedModel(
         model="local-child",
         replies=[LlmResponse(content=types.Content(role="model", parts=[types.Part(text=json.dumps("forbidden"))]))],
@@ -305,9 +334,9 @@ async def test_normal_child_workflow_inherits_parent_output_policy(monkeypatch):
 
     result = await asyncio.wait_for(
         sub_workflow.execute_sub_workflow(
-            _id("normal-child"),
+            workflow_id,
             "child input",
-            user_id=_id("child-user"),
+            user_id=user_id,
             parent_context=_parent_context(policy),
             resolved_graph_json=_child_graph(),
         ),
@@ -323,6 +352,8 @@ async def test_normal_child_workflow_inherits_parent_output_policy(monkeypatch):
 @pytest.mark.asyncio
 async def test_tool_context_child_workflow_inherits_parent_output_policy(monkeypatch):
     policy = _output_policy()
+    user_id = _id("child-user")
+    workflow_id = _seed_child_workflow("tool-context-child", user_id)
     model = _ScriptedModel(
         model="local-tool-child",
         replies=[LlmResponse(content=types.Content(role="model", parts=[types.Part(text=json.dumps("forbidden"))]))],
@@ -335,9 +366,9 @@ async def test_tool_context_child_workflow_inherits_parent_output_policy(monkeyp
 
     result = await asyncio.wait_for(
         sub_workflow.execute_sub_workflow(
-            _id("tool-context-child"),
+            workflow_id,
             "child input",
-            user_id=_id("child-user"),
+            user_id=user_id,
             parent_context=_parent_context(policy),
             tool_context=SimpleNamespace(_invocation_context=invocation),
             resolved_graph_json=_child_graph(),

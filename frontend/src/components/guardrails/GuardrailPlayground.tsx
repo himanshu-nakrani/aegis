@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { CheckCircle2, Play } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -80,6 +80,7 @@ export function GuardrailPlayground() {
   const [result, setResult] = useState<GuardrailVerdict | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [roundTripMs, setRoundTripMs] = useState<number | null>(null);
+  const testRequestIdRef = useRef(0);
   // Snapshot of what was tested, so highlighting reflects the tested input
   // rather than later edits to the form.
   const [tested, setTested] = useState<{
@@ -103,7 +104,17 @@ export function GuardrailPlayground() {
       preset.sample === sample
   );
 
+  const resetTestState = () => {
+    testRequestIdRef.current++;
+    setTesting(false);
+    setResult(null);
+    setRequestError(null);
+    setTested(null);
+    setRoundTripMs(null);
+  };
+
   const handleTest = async () => {
+    const requestId = ++testRequestIdRef.current;
     setTesting(true);
     const keywordList = keywords
       .split(",")
@@ -119,9 +130,11 @@ export function GuardrailPlayground() {
         blocked_keywords: keywordList,
         detect_pii: guardrailType === "presidio",
       });
+      if (testRequestIdRef.current !== requestId) return;
       setResult(response);
       setRequestError(null);
     } catch (error) {
+      if (testRequestIdRef.current !== requestId) return;
       // A network/API failure is not a policy verdict — keep the result null so
       // we don't render a misleading FAIL band with keyword highlights.
       setResult(null);
@@ -129,6 +142,7 @@ export function GuardrailPlayground() {
         error instanceof Error ? error.message : "Couldn't reach the guardrail API"
       );
     } finally {
+      if (testRequestIdRef.current !== requestId) return;
       setRoundTripMs(performance.now() - start);
       setTested({ type: guardrailType, mode, keywords: keywordList, sample });
       setTesting(false);
@@ -144,17 +158,14 @@ export function GuardrailPlayground() {
     setGuardrailType(config.guardrail_type);
     setMode(config.mode);
     setKeywords(config.blocked_keywords.join(", "));
-    if (config.sample) setSample(config.sample);
+    if (config.sample !== undefined) setSample(config.sample);
     const extras = Object.fromEntries(
       Object.entries(config).filter(
         ([key]) => !["guardrail_type", "mode", "blocked_keywords", "sample"].includes(key)
       )
     );
     setPolicyExtras(extras);
-    setResult(null);
-    setRequestError(null);
-    setTested(null);
-    setRoundTripMs(null);
+    resetTestState();
   };
 
   const activePolicyLabel = selectedPreset?.label ?? "Custom policy";
@@ -189,10 +200,8 @@ export function GuardrailPlayground() {
                         setMode(preset.mode);
                         setKeywords(preset.keywords);
                         setSample(preset.sample);
-                        setResult(null);
-                        setRequestError(null);
-                        setTested(null);
-                        setRoundTripMs(null);
+                        setPolicyExtras({});
+                        resetTestState();
                       }}
                       aria-pressed={selected}
                       className={cn(
@@ -299,8 +308,8 @@ export function GuardrailPlayground() {
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="font-mono text-2xs tabular-nums text-subtle">{sample.length} chars</span>
-              <Button onClick={handleTest} disabled={testing} size="sm" className="w-full gap-1.5 sm:w-auto">
+              <span className="whitespace-nowrap font-mono text-2xs tabular-nums text-subtle">{sample.length} chars</span>
+              <Button onClick={handleTest} disabled={testing} size="sm" className="gap-1.5">
                 <Play className="h-3.5 w-3.5" aria-hidden />
                 {testing ? "Testing…" : "Test"}
               </Button>

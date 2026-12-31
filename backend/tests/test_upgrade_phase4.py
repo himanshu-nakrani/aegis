@@ -1,8 +1,10 @@
+import asyncio
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.observability import stream_observability
 from app.auth.deps import DEFAULT_DEV_USER_ID
 from app.db import models
 from app.db.database import SessionLocal
@@ -115,3 +117,31 @@ async def test_broadcast_observability_event():
 def test_observability_stream_route_registered():
     openapi = client.get("/openapi.json").json()
     assert "/api/observability/stream" in openapi["paths"]
+
+
+@pytest.mark.asyncio
+async def test_observability_stream_sends_initial_comment_before_events():
+    user_id = uuid4()
+    response = await stream_observability(user_id)
+    messages = asyncio.Queue()
+
+    async def send(message):
+        messages.put_nowait(message)
+
+    stream = asyncio.create_task(response.stream_response(send))
+    try:
+        headers = await asyncio.wait_for(messages.get(), timeout=1)
+        assert headers["type"] == "http.response.start"
+        assert headers["status"] == 200
+        assert dict(headers["headers"])[b"content-type"].startswith(b"text/event-stream")
+
+        first_chunk = await asyncio.wait_for(messages.get(), timeout=1)
+        assert first_chunk["body"] == b": connected\n\n"
+        assert first_chunk["more_body"] is True
+
+        await broadcast_observability_event(str(user_id), {"type": "run_completed"})
+        event_chunk = await asyncio.wait_for(messages.get(), timeout=1)
+        assert event_chunk["body"] == b'data: {"type": "run_completed"}\n\n'
+    finally:
+        stream.cancel()
+        await asyncio.gather(stream, return_exceptions=True)

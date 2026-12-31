@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { ReleaseDialog } from "@/components/releases/ReleaseDialog";
 import { Compass, Download, MoreHorizontal, Rocket, Save, Upload } from "lucide-react";
 
 import { startCanvasTour } from "@/components/onboarding/CanvasTour";
 import { DeploySheet } from "@/components/canvas/chrome/DeploySheet";
+import { usePublishVersion } from "@/components/canvas/use-publish-version";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -16,11 +16,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { toast } from "sonner";
 import { formatShortcutKeys } from "@/lib/shortcuts";
 
 export function HeaderActions({
   workflowId,
   versionId,
+  dirty,
   onSave,
   onSaveAsNew,
   onImport,
@@ -32,6 +34,8 @@ export function HeaderActions({
   workflowId?: string;
   /** Active/current version to publish. When absent, Publish is disabled. */
   versionId?: string;
+  /** Unsaved canvas edits exist. */
+  dirty?: boolean;
   onSave: () => void;
   onSaveAsNew: () => void;
   onImport: () => void;
@@ -40,8 +44,14 @@ export function HeaderActions({
   disabled?: boolean;
 }) {
   const [deployOpen, setDeployOpen] = React.useState(false);
-  const [releaseOpen, setReleaseOpen] = React.useState(false);
-
+  const { publish, publishingId, dialog } = usePublishVersion({
+    workflowId,
+    dirty,
+    onPublished: (versionNumber) => {
+      toast.success(`Published v${versionNumber}`);
+      setDeployOpen(true);
+    },
+  });
 
   const canPublish = !!workflowId && !!versionId;
 
@@ -67,11 +77,11 @@ export function HeaderActions({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setReleaseOpen(true)}
-            disabled={disabled || !canPublish}
+            onClick={() => { if (versionId) void publish(versionId); }}
+            disabled={disabled || !canPublish || publishingId !== null}
           >
             <Rocket className="h-4 w-4" />
-            Publish
+            {publishingId !== null ? "Publishing…" : "Publish"}
           </Button>
         </TooltipTrigger>
         <TooltipContent>
@@ -121,10 +131,15 @@ export function HeaderActions({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {workflowId ? <>
-        {versionId ? <ReleaseDialog workflowId={workflowId} versionId={versionId} open={releaseOpen} onOpenChange={setReleaseOpen} onPublished={() => setDeployOpen(true)} /> : null}
-        <DeploySheet open={deployOpen} onOpenChange={setDeployOpen} workflowId={workflowId} />
-      </> : null}
+      {dialog}
+
+      {workflowId ? (
+        <DeploySheet
+          open={deployOpen}
+          onOpenChange={setDeployOpen}
+          workflowId={workflowId}
+        />
+      ) : null}
     </div>
   );
 }

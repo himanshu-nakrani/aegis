@@ -58,6 +58,7 @@ def _serialize(dataset: models.Dataset, item_count: int | None = None) -> dict:
         "name": dataset.name,
         "revision": dataset.revision,
         "item_count": item_count if item_count is not None else len(dataset.items),
+        "revision": int(dataset.revision or 0),
         "created_at": dataset.created_at.isoformat() if dataset.created_at else None,
     }
 
@@ -169,7 +170,7 @@ def add_item(
         tags=payload.tags,
     )
     db.add(item)
-    dataset.revision += 1
+    dataset.revision = int(dataset.revision or 0) + 1
     db.commit()
     return {"id": str(item.id)}
 
@@ -193,7 +194,8 @@ def import_items(
                 tags=entry.tags,
             )
         )
-    dataset.revision += 1
+    if payload.items:
+        dataset.revision = int(dataset.revision or 0) + 1
     db.commit()
     return {"imported": len(payload.items)}
 
@@ -260,7 +262,7 @@ def delete_item(
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
     db.delete(item)
-    dataset.revision += 1
+    dataset.revision = int(dataset.revision or 0) + 1
     db.commit()
     return None
 

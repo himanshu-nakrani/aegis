@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown } from "lucide-react";
 import { toast } from "sonner";
 
 import { Page } from "@/components/layout/Page";
@@ -14,17 +15,28 @@ import { Textarea } from "@/components/ui/textarea";
 import { InlineQueryError } from "@/components/ui/inline-error";
 import { LoadingState } from "@/components/ui/loading-state";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { api, type PromptDetail } from "@/lib/api";
+import { api, type PromptDetail, type PromptSummary } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatRelativeTime } from "@/lib/format-date";
+import { cn } from "@/lib/utils";
+
+type VersionDraft = { template: string };
+
+// eslint-disable-next-line no-control-regex -- Match Python str.strip(), which also treats U+001C–U+001F as whitespace.
+const BLANK_TEMPLATE = new RegExp("^[\\p{White_Space}\\u001c-\\u001f]*$", "u");
 
 export default function PromptsPage() {
   const queryClient = useQueryClient();
+  const editorRef = useRef<HTMLElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const newPromptButtonRef = useRef<HTMLButtonElement>(null);
+  const deletePendingRef = useRef(false);
+  const createInteractionRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newName, setNewName] = useState("");
   const [newTemplate, setNewTemplate] = useState("");
-  const [newVersionTemplate, setNewVersionTemplate] = useState<string | null>(null);
+  const [versionDraft, setVersionDraft] = useState<VersionDraft | null>(null);
   // P7b: delete is gated behind a confirm — bound agent nodes fall back to
   // their inline instruction on delete, which the user must see.
   const [deleteTarget, setDeleteTarget] = useState<PromptDetail | null>(null);
@@ -39,53 +51,72 @@ export default function PromptsPage() {
     enabled: !!selectedId,
   });
 
-  const invalidate = () => {
+  const invalidate = (promptId = selectedId) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.prompts });
-    if (selectedId) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.prompt(selectedId) });
+    if (promptId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.prompt(promptId) });
     }
   };
 
   const createMutation = useMutation({
-    mutationFn: () =>
-      api.createPrompt({ name: newName.trim(), template: newTemplate }),
-    onSuccess: (prompt) => {
+    mutationFn: ({ name, template }: { name: string; template: string; interaction: number }) =>
+      api.createPrompt({ name: name.trim(), template }),
+    onSuccess: (prompt, { name, template, interaction }) => {
       toast.success(`Prompt "${prompt.name}" created`);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.prompts });
+      if (interaction !== createInteractionRef.current) {
+        setNewName((current) => (current === name ? "" : current));
+        setNewTemplate((current) => (current === template ? "" : current));
+        return;
+      }
       setNewName("");
       setNewTemplate("");
       setSelectedId(prompt.id);
       setCreatingPrompt(false);
-      setNewVersionTemplate(null);
-      invalidate();
+      setVersionDraft(null);
     },
     onError: (error) => toast.error(error.message),
   });
+  const isSavingCreateForm =
+    createMutation.isPending &&
+    createMutation.variables.interaction === createInteractionRef.current;
 
   const versionMutation = useMutation({
-    mutationFn: (template: string) =>
-      api.createPromptVersion(selectedId!, { template }),
-    onSuccess: (version) => {
+    mutationFn: ({ promptId, template }: {
+      promptId: string;
+      template: string;
+      draft: VersionDraft | null;
+    }) => api.createPromptVersion(promptId, { template }),
+    onSuccess: (version, { promptId, draft }) => {
       toast.success(`Version ${version.version} is now current`);
-      setNewVersionTemplate(null);
-      invalidate();
+      setVersionDraft((current) => (current === draft ? null : current));
+      invalidate(promptId);
     },
     onError: (error) => toast.error(error.message),
   });
 
   const rollbackMutation = useMutation({
-    mutationFn: (version: number) =>
-      api.rollbackPromptVersion(selectedId!, version),
-    onSuccess: () => {
+    mutationFn: ({ promptId, version }: {
+      promptId: string;
+      version: number;
+      draft: VersionDraft | null;
+    }) => api.rollbackPromptVersion(promptId, version),
+    onSuccess: (updated, { promptId, draft }) => {
       toast.success("Rolled back");
-      invalidate();
+      queryClient.setQueryData(queryKeys.prompt(promptId), updated);
+      setVersionDraft((current) => (current === draft ? null : current));
+      invalidate(promptId);
     },
     onError: (error) => toast.error(error.message),
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => api.deletePrompt(deleteTarget!.id),
-    onSuccess: () => {
+    mutationFn: (id: string) => api.deletePrompt(id),
+    onSuccess: (_, id) => {
       toast.success("Prompt deleted");
+      queryClient.setQueryData<PromptSummary[]>(queryKeys.prompts, (current) =>
+        current?.filter((prompt) => prompt.id !== id),
+      );
       setDeleteTarget(null);
       setSelectedId(null);
       invalidate();
@@ -103,9 +134,19 @@ export default function PromptsPage() {
   const currentVersion = detail
     ? detail.versions.find((version) => version.version === detail.current_version)
     : undefined;
+  const editorTemplate = versionDraft?.template ?? currentVersion?.template ?? "";
+  const isEditorTemplateBlank = BLANK_TEMPLATE.test(editorTemplate);
   const olderVersions = detail
     ? detail.versions.filter((version) => version.version !== detail.current_version)
     : [];
+
+  const goToEditor = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    editor.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "start" });
+  };
 
   return (
     <Page>
@@ -128,6 +169,7 @@ export default function PromptsPage() {
               Registry
             </h2>
             <Button
+              ref={newPromptButtonRef}
               variant="outline"
               size="sm"
               onClick={() => {
@@ -155,40 +197,71 @@ export default function PromptsPage() {
             <p className="py-4 text-sm text-muted">No prompts yet.</p>
           ) : (
             <ul className="divide-y divide-border">
-              {prompts.map((prompt) => (
-                <li key={prompt.id}>
-                  <button
-                    type="button"
-                    aria-pressed={!creatingPrompt && selectedId === prompt.id}
-                    onClick={() => {
-                      setSelectedId(prompt.id);
-                      setCreatingPrompt(false);
-                      setNewVersionTemplate(null);
-                    }}
+              {prompts.map((prompt) => {
+                const isSelected = !creatingPrompt && selectedId === prompt.id;
+                return (
+                  <li
+                    key={prompt.id}
                     className={
-                      "focus-ring w-full border-l-2 px-3 py-3 text-left transition-colors hover:bg-surface-input " +
-                      (!creatingPrompt && selectedId === prompt.id
-                        ? "border-foreground bg-surface-input"
-                        : "border-transparent")
+                      isSelected
+                        ? "grid grid-cols-[minmax(0,1fr)_auto] items-center bg-surface-input"
+                        : undefined
                     }
                   >
-                    <span className="block truncate text-sm font-medium text-foreground">
-                      {prompt.name}
-                    </span>
-                    <span className="mt-1 block text-xs leading-5 text-muted">
-                      v{prompt.current_version} · {prompt.version_count} version
-                      {prompt.version_count === 1 ? "" : "s"} ·{" "}
-                      {prompt.updated_at ? formatRelativeTime(prompt.updated_at) : "—"}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        if (isSelected) return;
+                        createInteractionRef.current += 1;
+                        setSelectedId(prompt.id);
+                        setCreatingPrompt(false);
+                        setVersionDraft(null);
+                      }}
+                      className={
+                        "focus-ring w-full border-l-2 px-3 py-3 text-left transition-colors hover:bg-surface-input " +
+                        (isSelected ? "border-foreground" : "border-transparent")
+                      }
+                    >
+                      <span className="block truncate text-sm font-medium text-foreground">
+                        {prompt.name}
+                      </span>
+                      <span className="mt-1 block text-xs leading-5 text-muted">
+                        v{prompt.current_version} · {prompt.version_count} version
+                        {prompt.version_count === 1 ? "" : "s"} ·{" "}
+                        {prompt.updated_at ? formatRelativeTime(prompt.updated_at) : "—"}
+                      </span>
+                    </button>
+                    {isSelected && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mr-2 min-h-11 md:hidden"
+                        aria-controls="prompt-editor"
+                        onClick={goToEditor}
+                      >
+                        Go to editor <ArrowDown aria-hidden="true" />
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           </aside>
         )}
 
-        <div className="min-w-0 border-t border-border pt-6 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0">
+        <section
+          id="prompt-editor"
+          ref={editorRef}
+          tabIndex={-1}
+          aria-label={detail && !creatingPrompt ? `Prompt editor: ${detail.name}` : "Prompt editor"}
+          className={cn(
+            "focus-ring min-w-0 scroll-mt-14 pt-6 xl:pl-8 xl:pt-0",
+            !showInitialCreate && "border-t border-border xl:border-l xl:border-t-0",
+          )}
+        >
           {creatingPrompt || showInitialCreate ? (
             <div className="max-w-3xl">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
@@ -206,7 +279,10 @@ export default function PromptsPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setCreatingPrompt(false)}
+                    onClick={() => {
+                      createInteractionRef.current += 1;
+                      setCreatingPrompt(false);
+                    }}
                   >
                     Cancel
                   </Button>
@@ -218,6 +294,7 @@ export default function PromptsPage() {
                   <Input
                     id="prompt-name"
                     value={newName}
+                    readOnly={isSavingCreateForm}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="support-triage"
                   />
@@ -229,19 +306,24 @@ export default function PromptsPage() {
                     rows={12}
                     className="font-mono text-sm leading-6"
                     value={newTemplate}
+                    readOnly={isSavingCreateForm}
                     onChange={(e) => setNewTemplate(e.target.value)}
                     placeholder="You are a triage assistant. Classify: {{input}}"
                   />
                 </div>
                 <Button
-                  onClick={() => createMutation.mutate()}
+                  onClick={() => createMutation.mutate({
+                    name: newName,
+                    template: newTemplate,
+                    interaction: createInteractionRef.current,
+                  })}
                   disabled={
                     !newName.trim() ||
                     !newTemplate.trim() ||
                     createMutation.isPending
                   }
                 >
-                  Create prompt
+                  {isSavingCreateForm ? "Creating…" : "Create prompt"}
                 </Button>
               </div>
             </div>
@@ -281,6 +363,7 @@ export default function PromptsPage() {
                     <Link href={"/playground?prompt=" + detail.id}>Open in Playground</Link>
                   </Button>
                   <Button
+                    ref={deleteButtonRef}
                     variant="ghost"
                     size="sm"
                     onClick={() => setDeleteTarget(detail)}
@@ -307,14 +390,17 @@ export default function PromptsPage() {
                   <Textarea
                     id="new-prompt-version"
                     rows={14}
-                    className="font-mono text-sm leading-6"
-                    value={
-                      newVersionTemplate ??
-                      currentVersion?.template ??
-                      ""
-                    }
-                    onChange={(e) => setNewVersionTemplate(e.target.value)}
+                    className="font-mono text-sm leading-6 aria-[invalid=true]:border-destructive"
+                    value={editorTemplate}
+                    onChange={(e) => setVersionDraft({ template: e.target.value })}
+                    aria-invalid={isEditorTemplateBlank || undefined}
+                    aria-describedby={isEditorTemplateBlank ? "new-prompt-version-error" : undefined}
                   />
+                  {isEditorTemplateBlank && (
+                    <p id="new-prompt-version-error" role="alert" className="text-xs text-destructive">
+                      Enter a template before publishing.
+                    </p>
+                  )}
                 </div>
                 {currentVersion &&
                   (currentVersion.variables.length > 0 || currentVersion.notes) && (
@@ -332,14 +418,15 @@ export default function PromptsPage() {
                   </p>
                   <Button
                     className="w-full sm:w-auto"
-                    onClick={() =>
-                      versionMutation.mutate(
-                        newVersionTemplate ??
-                          currentVersion?.template ??
-                          ""
-                      )
-                    }
-                    disabled={versionMutation.isPending}
+                    onClick={() => {
+                      if (isEditorTemplateBlank) return;
+                      versionMutation.mutate({
+                        promptId: detail.id,
+                        template: editorTemplate,
+                        draft: versionDraft,
+                      });
+                    }}
+                    disabled={isEditorTemplateBlank || versionMutation.isPending}
                   >
                     Publish version {detail.versions.length + 1}
                   </Button>
@@ -364,7 +451,13 @@ export default function PromptsPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => rollbackMutation.mutate(version.version)}
+                            onClick={() =>
+                              rollbackMutation.mutate({
+                                promptId: detail.id,
+                                version: version.version,
+                                draft: versionDraft,
+                              })
+                            }
                             disabled={rollbackMutation.isPending}
                           >
                             Restore this version
@@ -388,25 +481,36 @@ export default function PromptsPage() {
               )}
             </div>
           )}
-        </div>
+        </section>
       </div>
 
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const trigger = deleteButtonRef.current;
+          const target = trigger && !trigger.disabled
+            ? trigger
+            : newPromptButtonRef.current ??
+              editorRef.current?.querySelector<HTMLInputElement>("#prompt-name");
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title={'Delete prompt "' + (deleteTarget?.name ?? "") + '"?'}
         description="Agent nodes bound to this prompt (promptRef) will fall back to their inline instruction. The delete is not reversible."
         confirmLabel="Delete prompt"
         loadingLabel="Deleting…"
         variant="destructive"
+        preserveConfirmFocus
         onConfirm={async () => {
+          deletePendingRef.current = true;
           try {
-            await deleteMutation.mutateAsync();
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : "Failed to delete prompt");
-            throw error;
+            await deleteMutation.mutateAsync(deleteTarget!.id);
+          } finally {
+            deletePendingRef.current = false;
           }
         }}
       />

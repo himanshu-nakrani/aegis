@@ -1,24 +1,37 @@
-"""Immutable knowledge revisions, activation, and fail-closed revision reads."""
+"""Immutable knowledge revisions, connector staging, and fail-closed reads.
+
+Manual library/workflow chunks and connector versions share one sealing path.
+Owner rows hold the active pointer and generations; document versions own their
+``KnowledgeDocument`` chunks. A sealed revision is the only set ``kb_retrieve``
+may read once a scope has one.
+"""
+
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db import knowledge_models as km
 from app.db import models
 from app.db.database import SessionLocal
 from app.services.documents import chunk_by_strategy
 from app.services.embeddings import _hashing_vector
-from app.services.knowledge_library import _citation, _rerank, _retrieve, _rewrite_query, _source_processing_from_mime
+from app.services.knowledge_library import (
+    _citation,
+    _rerank,
+    _retrieve,
+    _rewrite_query,
+    _source_processing_from_mime,
+)
 from app.services.retrieval import (
     MAX_LIBRARY_CHUNKS,
     RETRIEVAL_METHODS,
@@ -28,8 +41,67 @@ from app.services.retrieval import (
 )
 
 EMBEDDING_PROFILE = {"name": "local_hashing_v1", "dimensions": 768}
+LOCAL_PROFILE = {"family": "local_hashing_v1", "dim": 768}
+LEGACY_PROFILE = {"family": "legacy_unknown"}
 PARSER_VERSION = "documents_v1"
 CHUNKER_VERSION = "retrieval_v1"
+
+
+class KnowledgeAccessDenied(Exception):
+    def __init__(self, reason: str = "knowledge_access_denied", *, status_code: int = 409):
+        self.reason = reason
+        self.status_code = status_code
+        super().__init__(reason)
+
+
+class RevisionError(HTTPException):
+    def __init__(self, status_code: int, code: str, message: str, *, retryable: bool = False):
+        super().__init__(status_code=status_code, detail={
+            "code": code, "message": message, "retryable": retryable,
+            "job_id": None, "retry_at": None,
+        })
+        self.code = code
+
+
+@dataclass(frozen=True)
+class AccessStamp:
+    scope_kind: str
+    scope_id: str
+    revision_id: str
+    access_generation: int
+    valid_until: datetime | None
+
+
+@dataclass(frozen=True)
+class OwnerPointer:
+    """Read view over the canonical KnowledgeBase/Workflow pointer columns."""
+
+    active_revision_id: UUID | None
+    activation_generation: int
+    access_generation: int
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _sha(payload: object) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def canonical_hash(value: Any) -> str:
+    return _sha(value)
+
+
+def _profile_hash(profile: dict) -> str:
+    return _sha(profile)
 
 
 async def execute_knowledge_job(job_id: UUID, *, lease_token: UUID) -> dict[str, Any]:
@@ -70,29 +142,29 @@ async def dispatch_due_sources() -> None:
         now = utcnow()
         jobs: list[UUID] = []
         with SessionLocal() as db:
-            sources = db.query(km.KnowledgeSource).filter(
-                km.KnowledgeSource.paused.is_(False),
-                km.KnowledgeSource.status.notin_(("disconnected", "disconnecting", "syncing")),
-                km.KnowledgeSource.access_status == "allowed",
-                km.KnowledgeSource.active_job_id.is_(None),
-                or_(km.KnowledgeSource.next_sync_at <= now, km.KnowledgeSource.next_access_check_at <= now),
+            sources = db.query(models.KnowledgeSource).filter(
+                models.KnowledgeSource.paused.is_(False),
+                models.KnowledgeSource.status.notin_(("disconnected", "disconnecting", "syncing")),
+                models.KnowledgeSource.access_status == "allowed",
+                models.KnowledgeSource.active_job_id.is_(None),
+                or_(models.KnowledgeSource.next_sync_at <= now, models.KnowledgeSource.next_access_check_at <= now),
             ).limit(100).all()
             for source in sources:
                 claimed_at = source.next_sync_at
                 source_id = source.id
-                claimed = db.execute(update(km.KnowledgeSource).where(
-                    km.KnowledgeSource.id == source_id,
-                    km.KnowledgeSource.active_job_id.is_(None),
-                    km.KnowledgeSource.paused.is_(False),
-                    km.KnowledgeSource.next_sync_at.is_not(None),
-                    km.KnowledgeSource.next_sync_at <= now,
+                claimed = db.execute(update(models.KnowledgeSource).where(
+                    models.KnowledgeSource.id == source_id,
+                    models.KnowledgeSource.active_job_id.is_(None),
+                    models.KnowledgeSource.paused.is_(False),
+                    models.KnowledgeSource.next_sync_at.is_not(None),
+                    models.KnowledgeSource.next_sync_at <= now,
                 ).values(active_job_id=source.id)).rowcount
                 if claimed != 1:
                     continue
                 db.flush()
-                connection = db.query(km.KnowledgeConnection).filter(
-                    km.KnowledgeConnection.id == source.connection_id,
-                    km.KnowledgeConnection.user_id == source.user_id,
+                connection = db.query(models.KnowledgeConnection).filter(
+                    models.KnowledgeConnection.id == source.connection_id,
+                    models.KnowledgeConnection.user_id == source.user_id,
                 ).first()
                 if connection is None or connection.status != "connected":
                     source.active_job_id = None
@@ -112,88 +184,99 @@ async def dispatch_due_sources() -> None:
         await dispatch_job(job_id)
 
 
-def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _aware(value: datetime | None) -> datetime | None:
-    if value is not None and value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value
-
-
-def canonical_hash(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
-    ).hexdigest()
-
-
-@dataclass(frozen=True)
-class AccessStamp:
-    scope_kind: str
-    scope_id: str
-    revision_id: str
-    access_generation: int
-    valid_until: datetime | None
-
-
-class RevisionError(HTTPException):
-    def __init__(self, status_code: int, code: str, message: str, *, retryable: bool = False):
-        super().__init__(status_code=status_code, detail={
-            "code": code, "message": message, "retryable": retryable,
-            "job_id": None, "retry_at": None,
-        })
-        self.code = code
-
-
 def _scope_values(*, knowledge_base_id: UUID | None, workflow_id: UUID | None) -> dict[str, UUID | None]:
     if (knowledge_base_id is None) == (workflow_id is None):
         raise ValueError("Exactly one knowledge revision scope is required")
     return {"knowledge_base_id": knowledge_base_id, "workflow_id": workflow_id}
 
 
-def _scope_filter(query, model, *, knowledge_base_id: UUID | None, workflow_id: UUID | None):
+def _scope_filter(model, *, knowledge_base_id: UUID | None, workflow_id: UUID | None):
     if knowledge_base_id is not None:
-        return query.filter(model.knowledge_base_id == knowledge_base_id, model.workflow_id.is_(None))
-    return query.filter(model.workflow_id == workflow_id, model.knowledge_base_id.is_(None))
+        return model.knowledge_base_id == knowledge_base_id
+    return model.workflow_id == workflow_id
 
 
-def _pointer(
-    db: Session, user_id: UUID, *, knowledge_base_id: UUID | None, workflow_id: UUID | None,
-    create: bool = False,
-) -> km.KnowledgeRevisionPointer | None:
+def _owner_row(
+    db: Session,
+    *,
+    user_id: UUID | None = None,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+):
     scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
-    query = db.query(km.KnowledgeRevisionPointer).filter(km.KnowledgeRevisionPointer.user_id == user_id)
-    pointer = _scope_filter(query, km.KnowledgeRevisionPointer, **scope).first()
-    if pointer is None and create:
-        pointer = km.KnowledgeRevisionPointer(user_id=user_id, **scope)
-        db.add(pointer)
-        db.flush()
-    return pointer
+    model = models.KnowledgeBase if knowledge_base_id is not None else models.Workflow
+    scope_id = knowledge_base_id or workflow_id
+    query = db.query(model).filter(model.id == scope_id)
+    if user_id is not None:
+        query = query.filter(model.user_id == user_id)
+    return query.first()
+
+
+def _pointer_from_owner(row, *, knowledge_base_id: UUID | None) -> OwnerPointer:
+    if knowledge_base_id is not None:
+        return OwnerPointer(
+            active_revision_id=row.active_revision_id,
+            activation_generation=int(row.activation_generation or 0),
+            access_generation=int(row.access_generation or 0),
+        )
+    return OwnerPointer(
+        active_revision_id=row.active_knowledge_revision_id,
+        activation_generation=int(row.knowledge_activation_generation or 0),
+        access_generation=int(row.knowledge_access_generation or 0),
+    )
+
+
+def _read_pointer(
+    db: Session,
+    *,
+    user_id: UUID | None = None,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+) -> OwnerPointer | None:
+    row = _owner_row(
+        db, user_id=user_id, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+    )
+    if row is None:
+        return None
+    return _pointer_from_owner(row, knowledge_base_id=knowledge_base_id)
 
 
 def get_pointer(
-    db: Session, user_id: UUID, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None
-) -> km.KnowledgeRevisionPointer | None:
-    return _pointer(db, user_id, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    db: Session, user_id: UUID, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None,
+) -> OwnerPointer | None:
+    """Compatibility read view; no independent pointer row is read or written."""
+    return _read_pointer(
+        db, user_id=user_id, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+    )
+
+
+def _active_revision(
+    db: Session, *, knowledge_base_id: UUID | None, workflow_id: UUID | None,
+) -> models.KnowledgeRevision | None:
+    pointer = _read_pointer(
+        db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+    )
+    if pointer is None or pointer.active_revision_id is None:
+        return None
+    return db.get(models.KnowledgeRevision, pointer.active_revision_id)
 
 
 def resolve_active_revision(
-    db: Session, user_id: UUID, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None
+    db: Session, user_id: UUID, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None,
 ) -> dict[str, Any]:
     scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
-    pointer = _pointer(db, user_id, **scope)
-    scope_id = knowledge_base_id or workflow_id
+    pointer = _read_pointer(db, user_id=user_id, **scope)
     revision = None
-    if pointer and pointer.active_revision_id:
-        revision = db.query(km.KnowledgeRevision).filter(
-            km.KnowledgeRevision.id == pointer.active_revision_id,
-            km.KnowledgeRevision.user_id == user_id,
-            km.KnowledgeRevision.sealed_at.is_not(None),
+    if pointer is not None and pointer.active_revision_id is not None:
+        revision = db.query(models.KnowledgeRevision).filter(
+            models.KnowledgeRevision.id == pointer.active_revision_id,
+            models.KnowledgeRevision.user_id == user_id,
+            models.KnowledgeRevision.sealed_at.is_not(None),
+            _scope_filter(models.KnowledgeRevision, **scope),
         ).first()
     if revision is None:
-        scope_id = knowledge_base_id or workflow_id
         raise RevisionError(404, "knowledge_revision_not_found", "No sealed revision is active for this knowledge scope")
+    scope_id = knowledge_base_id or workflow_id
     return {
         "revision_id": str(revision.id),
         "content_hash": revision.content_hash,
@@ -207,30 +290,41 @@ def resolve_active_revision(
 def _denied(
     db: Session,
     user_id: UUID,
-    revision: km.KnowledgeRevision,
-    member: km.KnowledgeRevisionMember,
-    version: km.KnowledgeDocumentVersion,
-    document: km.KnowledgeSourceDocument,
+    version: models.KnowledgeDocumentVersion,
+    document: models.KnowledgeSourceDocument,
 ) -> str | None:
     if document.availability != "available":
         return document.denial_reason or "knowledge_revision_revoked"
     source = None
     if version.source_id:
-        source = db.query(km.KnowledgeSource).filter(
-            km.KnowledgeSource.id == version.source_id,
-            km.KnowledgeSource.user_id == user_id,
+        source = db.query(models.KnowledgeSource).filter(
+            models.KnowledgeSource.id == version.source_id,
+            models.KnowledgeSource.user_id == user_id,
         ).first()
         if source is None or source.status in {"disconnecting", "disconnected"} or source.access_status != "allowed":
             return "knowledge_revision_revoked"
-    denials = db.query(km.KnowledgeAccessDenial).filter(
-        km.KnowledgeAccessDenial.user_id == user_id,
-        km.KnowledgeAccessDenial.knowledge_base_id == revision.knowledge_base_id,
-        km.KnowledgeAccessDenial.workflow_id == revision.workflow_id,
+    denials = db.query(models.KnowledgeAccessDenial).filter(
+        models.KnowledgeAccessDenial.user_id == user_id,
+        _scope_filter(
+            models.KnowledgeAccessDenial,
+            knowledge_base_id=version.knowledge_base_id,
+            workflow_id=version.workflow_id,
+        ),
     ).all()
     for denial in denials:
-        if denial.source_document_id == document.id and version.document_access_epoch <= denial.through_document_epoch and (source is None or version.source_access_epoch < source.access_epoch):
-            return denial.reason
-        if denial.source_id is not None and version.source_id == denial.source_id and version.source_access_epoch <= denial.through_source_epoch:
+        if denial.source_document_id == document.id:
+            document_denied = (
+                denial.through_document_epoch == 0
+                or version.document_access_epoch <= denial.through_document_epoch
+            )
+            source_advanced = source is None or version.source_access_epoch < source.access_epoch
+            if document_denied and (denial.through_document_epoch == 0 or source_advanced):
+                return denial.reason
+        if (
+            denial.source_id is not None
+            and version.source_id == denial.source_id
+            and version.source_access_epoch <= denial.through_source_epoch
+        ):
             return denial.reason
     if source:
         if source.access_epoch != version.source_access_epoch or document.current_access_epoch > version.document_access_epoch:
@@ -241,27 +335,27 @@ def _denied(
     return None
 
 
-def assert_revision_allowed(db: Session, user_id: UUID, revision_id: UUID) -> AccessStamp:
-    revision = db.query(km.KnowledgeRevision).filter(
-        km.KnowledgeRevision.id == revision_id,
-        km.KnowledgeRevision.user_id == user_id,
-        km.KnowledgeRevision.sealed_at.is_not(None),
+def _assert_revision_allowed(db: Session, user_id: UUID, revision_id: UUID) -> AccessStamp:
+    revision = db.query(models.KnowledgeRevision).filter(
+        models.KnowledgeRevision.id == revision_id,
+        models.KnowledgeRevision.user_id == user_id,
+        models.KnowledgeRevision.sealed_at.is_not(None),
     ).first()
     if revision is None:
         raise RevisionError(404, "knowledge_revision_not_found", "Knowledge revision was not found")
-    members = db.query(km.KnowledgeRevisionMember).filter(
-        km.KnowledgeRevisionMember.revision_id == revision.id
+    members = db.query(models.KnowledgeRevisionMember).filter(
+        models.KnowledgeRevisionMember.revision_id == revision.id,
     ).all()
     versions = {
-        row.id: row for row in db.query(km.KnowledgeDocumentVersion).filter(
-            km.KnowledgeDocumentVersion.id.in_([m.document_version_id for m in members]),
-            km.KnowledgeDocumentVersion.user_id == user_id,
+        row.id: row for row in db.query(models.KnowledgeDocumentVersion).filter(
+            models.KnowledgeDocumentVersion.id.in_([m.document_version_id for m in members]),
+            models.KnowledgeDocumentVersion.user_id == user_id,
         ).all()
     } if members else {}
     documents = {
-        row.id: row for row in db.query(km.KnowledgeSourceDocument).filter(
-            km.KnowledgeSourceDocument.id.in_([m.source_document_id for m in members]),
-            km.KnowledgeSourceDocument.user_id == user_id,
+        row.id: row for row in db.query(models.KnowledgeSourceDocument).filter(
+            models.KnowledgeSourceDocument.id.in_([m.source_document_id for m in members]),
+            models.KnowledgeSourceDocument.user_id == user_id,
         ).all()
     } if members else {}
     expiry: datetime | None = None
@@ -270,7 +364,7 @@ def assert_revision_allowed(db: Session, user_id: UUID, revision_id: UUID) -> Ac
         document = documents.get(member.source_document_id)
         if version is None or document is None:
             raise RevisionError(409, "knowledge_revision_revoked", "The knowledge revision is incomplete")
-        denial = _denied(db, user_id, revision, member, version, document)
+        denial = _denied(db, user_id, version, document)
         if denial == "knowledge_access_unverified":
             raise RevisionError(
                 503, denial,
@@ -282,9 +376,11 @@ def assert_revision_allowed(db: Session, user_id: UUID, revision_id: UUID) -> Ac
         receipt = _aware(document.access_valid_until)
         if version.source_id and receipt is not None:
             expiry = min(expiry, receipt) if expiry else receipt
-    pointer = _pointer(
-        db, user_id,
-        knowledge_base_id=revision.knowledge_base_id, workflow_id=revision.workflow_id,
+    pointer = _read_pointer(
+        db,
+        user_id=user_id,
+        knowledge_base_id=revision.knowledge_base_id,
+        workflow_id=revision.workflow_id,
     )
     scope_kind = "knowledge_base" if revision.knowledge_base_id else "workflow"
     scope_id = revision.knowledge_base_id or revision.workflow_id
@@ -297,13 +393,127 @@ def assert_revision_allowed(db: Session, user_id: UUID, revision_id: UUID) -> Ac
     )
 
 
+def assert_revision_allowed(
+    db: Session,
+    user_id: UUID | None = None,
+    revision_id: UUID | None = None,
+    *,
+    knowledge_base_id: UUID | None = None,
+    workflow_id: UUID | None = None,
+) -> AccessStamp:
+    """Support owner-checked local calls and scope-checked remote callers.
+
+    Local callers pass ``user_id`` positionally and receive structured
+    ``RevisionError`` failures plus an ``AccessStamp``. Remote repair callers
+    omit ``user_id`` and receive ``KnowledgeAccessDenied`` on access loss.
+    """
+    if user_id is not None:
+        if revision_id is None:
+            raise TypeError("revision_id is required")
+        return _assert_revision_allowed(db, user_id, revision_id)
+    if revision_id is None:
+        raise TypeError("revision_id is required")
+    revision = db.get(models.KnowledgeRevision, revision_id)
+    if revision is None or revision.sealed_at is None:
+        raise KnowledgeAccessDenied("knowledge_revision_not_found", status_code=404)
+    if knowledge_base_id is not None or workflow_id is not None:
+        scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+        if (
+            revision.knowledge_base_id != scope["knowledge_base_id"]
+            or revision.workflow_id != scope["workflow_id"]
+        ):
+            raise KnowledgeAccessDenied("knowledge_revision_scope_mismatch")
+    try:
+        return _assert_revision_allowed(db, revision.user_id, revision.id)
+    except RevisionError as exc:
+        reason = "knowledge_access_denied" if exc.code == "knowledge_revision_revoked" else exc.code
+        raise KnowledgeAccessDenied(reason, status_code=exc.status_code) from exc
+
+
+def assert_allowed(
+    db: Session, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None,
+) -> models.KnowledgeRevision | None:
+    revision = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    if revision is None:
+        return None
+    assert_revision_allowed(
+        db, revision_id=revision.id, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+    )
+    return revision
+
+
+def revision_chunk_ids(
+    db: Session, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None,
+) -> set[UUID]:
+    """Return visible editable ids before sealing, then active version-owned ids.
+
+    Connector-staged versions are deliberately excluded until activation. All
+    callers already apply the returned set as their canonical visibility filter.
+    """
+    revision = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    if revision is None:
+        rows = db.query(models.KnowledgeDocument.id).filter(
+            models.KnowledgeDocument.document_version_id.is_(None),
+            _scope_filter(
+                models.KnowledgeDocument,
+                knowledge_base_id=knowledge_base_id,
+                workflow_id=workflow_id,
+            ),
+        ).all()
+        return {row[0] for row in rows}
+    assert_allowed(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    version_ids = [
+        row.document_version_id
+        for row in db.query(models.KnowledgeRevisionMember.document_version_id)
+        .filter(models.KnowledgeRevisionMember.revision_id == revision.id)
+        .all()
+    ]
+    if not version_ids:
+        return set()
+    ids = db.query(models.KnowledgeDocument.id).filter(
+        models.KnowledgeDocument.document_version_id.in_(version_ids),
+    ).all()
+    return {row[0] for row in ids}
+
+
+def _bump_access(
+    db: Session,
+    user_id: UUID,
+    *,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+) -> None:
+    owner = _owner_row(
+        db, user_id=user_id, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+    )
+    if owner is None:
+        raise RevisionError(404, "knowledge_scope_not_found", "Knowledge scope was not found")
+    if knowledge_base_id is not None:
+        owner.access_generation = int(owner.access_generation or 0) + 1
+    else:
+        owner.knowledge_access_generation = int(owner.knowledge_access_generation or 0) + 1
+
+
 def deny_document(
-    db: Session, user_id: UUID, source_document_id: UUID, reason: str,
-) -> km.KnowledgeSourceDocument:
-    document = db.query(km.KnowledgeSourceDocument).filter(
-        km.KnowledgeSourceDocument.id == source_document_id,
-        km.KnowledgeSourceDocument.user_id == user_id,
-    ).first()
+    db: Session,
+    user_id: UUID,
+    source_document_id: UUID,
+    reason: str,
+    *,
+    knowledge_base_id: UUID | None = None,
+    workflow_id: UUID | None = None,
+) -> models.KnowledgeSourceDocument:
+    """Deny one logical document and advance its owner's access generation."""
+    scope = None
+    if knowledge_base_id is not None or workflow_id is not None:
+        scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    query = db.query(models.KnowledgeSourceDocument).filter(
+        models.KnowledgeSourceDocument.id == source_document_id,
+        models.KnowledgeSourceDocument.user_id == user_id,
+    )
+    if scope is not None:
+        query = query.filter(_scope_filter(models.KnowledgeSourceDocument, **scope))
+    document = query.first()
     if document is None:
         raise RevisionError(404, "knowledge_document_not_found", "Knowledge document was not found")
     document.availability = "denied"
@@ -311,7 +521,7 @@ def deny_document(
     document.denial_reason = reason
     document.denied_at = utcnow()
     document.access_valid_until = utcnow()
-    db.add(km.KnowledgeAccessDenial(
+    db.add(models.KnowledgeAccessDenial(
         user_id=user_id,
         knowledge_base_id=document.knowledge_base_id,
         workflow_id=document.workflow_id,
@@ -320,19 +530,25 @@ def deny_document(
         through_document_epoch=document.denied_through_epoch,
         reason=reason,
     ))
-    pointer = _pointer(
-        db, user_id,
-        knowledge_base_id=document.knowledge_base_id, workflow_id=document.workflow_id, create=True,
+    _bump_access(
+        db,
+        user_id,
+        knowledge_base_id=document.knowledge_base_id,
+        workflow_id=document.workflow_id,
     )
-    pointer.access_generation += 1
+    db.flush()
     return document
 
 
-def deny_source(
-    db: Session, user_id: UUID, source_id: UUID, reason: str,
-) -> int:
-    source = db.query(km.KnowledgeSource).filter(
-        km.KnowledgeSource.id == source_id, km.KnowledgeSource.user_id == user_id,
+def deny_source(db: Session, user_id: UUID, source_id: UUID, reason: str) -> int:
+    """Deny a source by fanning its tombstone out to each logical document.
+
+    ``source_document_id`` is non-null and identifies the denied revision
+    member. A source with no logical documents needs no denial row: its status
+    blocks future staging, and the owner generation still invalidates caches.
+    """
+    source = db.query(models.KnowledgeSource).filter(
+        models.KnowledgeSource.id == source_id, models.KnowledgeSource.user_id == user_id,
     ).first()
     if source is None:
         raise RevisionError(404, "knowledge_source_not_found", "Knowledge source was not found")
@@ -341,16 +557,9 @@ def deny_source(
     source.last_error_code = reason
     source.last_error_at = now
     source.next_sync_at = None
-    db.add(km.KnowledgeAccessDenial(
-        user_id=user_id,
-        knowledge_base_id=source.knowledge_base_id,
-        source_id=source.id,
-        through_source_epoch=source.access_epoch,
-        reason=reason,
-    ))
-    documents = db.query(km.KnowledgeSourceDocument).filter(
-        km.KnowledgeSourceDocument.source_id == source.id,
-        km.KnowledgeSourceDocument.user_id == user_id,
+    documents = db.query(models.KnowledgeSourceDocument).filter(
+        models.KnowledgeSourceDocument.source_id == source.id,
+        models.KnowledgeSourceDocument.user_id == user_id,
     ).all()
     for document in documents:
         document.availability = "denied"
@@ -358,17 +567,27 @@ def deny_source(
         document.denial_reason = reason
         document.denied_at = now
         document.access_valid_until = now
-    pointer = _pointer(
-        db, user_id, knowledge_base_id=source.knowledge_base_id, workflow_id=None, create=True,
+        db.add(models.KnowledgeAccessDenial(
+            user_id=user_id,
+            knowledge_base_id=source.knowledge_base_id,
+            workflow_id=None,
+            source_id=source.id,
+            source_document_id=document.id,
+            through_source_epoch=source.access_epoch,
+            through_document_epoch=document.denied_through_epoch,
+            reason=reason,
+        ))
+    _bump_access(
+        db, user_id, knowledge_base_id=source.knowledge_base_id, workflow_id=None,
     )
-    pointer.access_generation += 1
+    db.flush()
     return len(documents)
 
 
-def reauthorize_source(db: Session, user_id: UUID, source_id: UUID) -> km.KnowledgeSource:
+def reauthorize_source(db: Session, user_id: UUID, source_id: UUID) -> models.KnowledgeSource:
     """Advance epochs and invalidate receipts; a provider refresh must restage content."""
-    source = db.query(km.KnowledgeSource).filter(
-        km.KnowledgeSource.id == source_id, km.KnowledgeSource.user_id == user_id,
+    source = db.query(models.KnowledgeSource).filter(
+        models.KnowledgeSource.id == source_id, models.KnowledgeSource.user_id == user_id,
     ).first()
     if source is None:
         raise RevisionError(404, "knowledge_source_not_found", "Knowledge source was not found")
@@ -376,18 +595,503 @@ def reauthorize_source(db: Session, user_id: UUID, source_id: UUID) -> km.Knowle
     source.access_epoch += 1
     source.access_status = "allowed"
     # Preserve old tombstones; only a newly staged epoch may become eligible.
-    for denial in db.query(km.KnowledgeAccessDenial).filter(
-        km.KnowledgeAccessDenial.source_id == source.id
+    for denial in db.query(models.KnowledgeAccessDenial).filter(
+        models.KnowledgeAccessDenial.source_id == source.id,
     ).all():
         denial.through_source_epoch = source.access_epoch - 2
-    for document in db.query(km.KnowledgeSourceDocument).filter(
-        km.KnowledgeSourceDocument.source_id == source.id
+    for document in db.query(models.KnowledgeSourceDocument).filter(
+        models.KnowledgeSourceDocument.source_id == source.id,
     ).all():
         document.current_access_epoch += 1
         document.availability = "available"
         document.denial_reason = None
         document.access_valid_until = utcnow() + timedelta(minutes=15)
     return source
+
+
+def _scope_rows(db: Session, *, knowledge_base_id: UUID | None, workflow_id: UUID | None):
+    query = db.query(models.KnowledgeDocument)
+    if knowledge_base_id is not None:
+        query = query.filter(models.KnowledgeDocument.knowledge_base_id == knowledge_base_id)
+    else:
+        query = query.filter(models.KnowledgeDocument.workflow_id == workflow_id)
+    return query.order_by(
+        models.KnowledgeDocument.source_document_id.asc(),
+        models.KnowledgeDocument.chunk_index.asc(),
+        models.KnowledgeDocument.created_at.asc(),
+    ).all()
+
+
+def _working_chunks(
+    db: Session,
+    *,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+    omit_source_ids: set[UUID] | None = None,
+):
+    """Return editable rows and retained active version-owned rows."""
+    omitted = {str(item) for item in (omit_source_ids or set())}
+    rows = [
+        row
+        for row in _scope_rows(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+        if str(row.source_document_id or row.id) not in omitted
+    ]
+    editable = [row for row in rows if row.document_version_id is None]
+    current = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    if current is None:
+        return editable
+    version_ids = {
+        row.document_version_id
+        for row in db.query(models.KnowledgeRevisionMember.document_version_id)
+        .filter(models.KnowledgeRevisionMember.revision_id == current.id)
+        .all()
+    }
+    replaced = {row.source_document_id for row in editable if row.source_document_id is not None}
+    live = [
+        row
+        for row in rows
+        if row.document_version_id in version_ids and row.source_document_id not in replaced
+    ]
+    return editable + live
+
+
+def _owner_id(db: Session, *, knowledge_base_id: UUID | None, workflow_id: UUID | None) -> UUID:
+    if knowledge_base_id is not None:
+        base = db.get(models.KnowledgeBase, knowledge_base_id)
+        if base is None:
+            raise ValueError("knowledge base not found")
+        return base.user_id
+    workflow = db.get(models.Workflow, workflow_id)
+    if workflow is None:
+        raise ValueError("workflow not found")
+    return workflow.user_id
+
+
+def lock_scope(db: Session, *, knowledge_base_id: UUID | None = None, workflow_id: UUID | None = None) -> None:
+    """Lock one library or workflow before this transaction inserts knowledge rows."""
+    if (knowledge_base_id is None) == (workflow_id is None):
+        raise ValueError("lock_scope requires exactly one scope")
+    if knowledge_base_id is not None:
+        row = db.query(models.KnowledgeBase).filter(
+            models.KnowledgeBase.id == knowledge_base_id,
+        ).with_for_update().one()
+    else:
+        row = db.query(models.Workflow).filter(
+            models.Workflow.id == workflow_id,
+        ).with_for_update().one()
+    db.refresh(row)
+
+
+def _copy_version_chunks(
+    db: Session,
+    version: models.KnowledgeDocumentVersion,
+    rows: list[models.KnowledgeDocument],
+    profile_hash: str,
+) -> None:
+    """Canonical writer for immutable, version-owned KnowledgeDocument rows."""
+    owned = [row for row in rows if row.document_version_id == version.id]
+    if owned:
+        for row in owned:
+            is_new = row not in db
+            row.chunk_hash = _sha(row.text)
+            row.embedding_profile_hash = profile_hash
+            if is_new:
+                db.add(row)
+                db.flush()
+                if row.embedding is None:
+                    from app.services.embeddings import apply_embedding
+                    apply_embedding(row, db)
+                else:
+                    from app.services.vector_search import store_embedding_vector
+                    store_embedding_vector(db, row.id, row.embedding)
+        db.flush()
+        return
+    existing = db.query(models.KnowledgeDocument.id).filter(
+        models.KnowledgeDocument.document_version_id == version.id,
+    ).first()
+    if existing is not None:
+        return
+    from app.services.embeddings import apply_embedding
+
+    for row in rows:
+        clone = models.KnowledgeDocument(
+            workflow_id=row.workflow_id,
+            knowledge_base_id=row.knowledge_base_id,
+            tags_json=list(row.tags_json) if row.tags_json else None,
+            source_url=row.source_url,
+            title=row.title,
+            text=row.text,
+            embedding=list(row.embedding) if row.embedding else None,
+            source_document_id=row.source_document_id,
+            source_name=row.source_name,
+            source_mime=row.source_mime,
+            chunk_index=row.chunk_index,
+            chunk_start=row.chunk_start,
+            chunk_end=row.chunk_end,
+            document_version_id=version.id,
+            chunk_hash=_sha(row.text),
+            embedding_profile_hash=profile_hash,
+        )
+        db.add(clone)
+        db.flush()
+        apply_embedding(clone, db)
+
+
+def knowledge_cache_token(db: Session, *, workflow_id: UUID) -> str:
+    """Identity of the corpus a workflow retrieval cache is allowed to serve."""
+    workflow = db.get(models.Workflow, workflow_id)
+    if workflow is None:
+        return ""
+    return ":".join((
+        str(workflow.active_knowledge_revision_id or ""),
+        str(int(workflow.knowledge_access_generation or 0)),
+        str(int(workflow.knowledge_activation_generation or 0)),
+    ))
+
+
+def _logical_keys_for_versions(db: Session, version_ids: set[UUID]) -> dict[UUID, str]:
+    if not version_ids:
+        return {}
+    rows = (
+        db.query(
+            models.KnowledgeRevisionMember.document_version_id,
+            models.KnowledgeSourceDocument.remote_file_id,
+        )
+        .join(
+            models.KnowledgeSourceDocument,
+            models.KnowledgeSourceDocument.id == models.KnowledgeRevisionMember.source_document_id,
+        )
+        .filter(models.KnowledgeRevisionMember.document_version_id.in_(version_ids))
+        .all()
+    )
+    return {version_id: remote for version_id, remote in rows if remote}
+
+
+def assign_stable_source_ids(db: Session, rows: list[models.KnowledgeDocument]) -> None:
+    """Give pasted chunks one source id shared by editable and version rows."""
+    version_ids = {
+        row.document_version_id
+        for row in rows
+        if row.source_document_id is None and row.document_version_id is not None
+    }
+    keys = _logical_keys_for_versions(db, version_ids)
+    for row in rows:
+        if row.source_document_id is not None:
+            continue
+        remote = keys.get(row.document_version_id) if row.document_version_id is not None else None
+        if remote:
+            try:
+                row.source_document_id = UUID(str(remote))
+                continue
+            except ValueError:
+                pass
+        if row.document_version_id is None:
+            row.source_document_id = row.id
+
+
+def source_identity(db: Session, row: models.KnowledgeDocument) -> UUID:
+    """The id delete and omission use for one chunk, including a version copy."""
+    if row.source_document_id is not None:
+        return row.source_document_id
+    if row.document_version_id is not None:
+        remote = _logical_keys_for_versions(db, {row.document_version_id}).get(row.document_version_id)
+        if remote:
+            try:
+                return UUID(str(remote))
+            except ValueError:
+                pass
+    return row.id
+
+
+def _logical_for_chunk_key(
+    db: Session,
+    *,
+    key: str,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+) -> models.KnowledgeSourceDocument | None:
+    scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    logical = db.query(models.KnowledgeSourceDocument).filter(
+        models.KnowledgeSourceDocument.remote_file_id == key,
+        _scope_filter(models.KnowledgeSourceDocument, **scope),
+    ).first()
+    if logical is not None:
+        return logical
+    try:
+        logical_id = UUID(key)
+    except ValueError:
+        return None
+    return db.query(models.KnowledgeSourceDocument).filter(
+        models.KnowledgeSourceDocument.id == logical_id,
+        _scope_filter(models.KnowledgeSourceDocument, **scope),
+    ).first()
+
+
+def _seal_once(
+    db: Session,
+    *,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+    origin: str,
+    profile: dict | None,
+    omit_source_ids: set[UUID] | None,
+) -> models.KnowledgeRevision | None:
+    lock_scope(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    assign_stable_source_ids(db, _scope_rows(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id))
+    chunks = _working_chunks(
+        db,
+        knowledge_base_id=knowledge_base_id,
+        workflow_id=workflow_id,
+        omit_source_ids=omit_source_ids,
+    )
+    if not chunks:
+        return _activate_empty(
+            db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id, origin=origin,
+        )
+    current = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    if (
+        current is not None
+        and not omit_source_ids
+        and all(row.document_version_id is not None for row in chunks)
+    ):
+        # Connector-staged rows are already sealed. Reindexing their vectors must
+        # not mint a second version or lose their connector access epochs.
+        return current
+
+    user_id = _owner_id(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    profile = profile or LOCAL_PROFILE
+    profile_hash = _profile_hash(profile)
+    groups: dict[str, list[models.KnowledgeDocument]] = {}
+    for chunk in chunks:
+        key = str(chunk.source_document_id or chunk.id)
+        groups.setdefault(key, []).append(chunk)
+
+    members: list[tuple[models.KnowledgeSourceDocument, models.KnowledgeDocumentVersion, str]] = []
+    for key, rows in groups.items():
+        body = [
+            {"index": row.chunk_index, "text": row.text, "start": row.chunk_start, "end": row.chunk_end}
+            for row in rows
+        ]
+        content_hash = _sha({"text": body, "profile": profile_hash})
+        logical = _logical_for_chunk_key(
+            db, key=key, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id,
+        )
+        if logical is None:
+            logical = models.KnowledgeSourceDocument(
+                user_id=user_id,
+                knowledge_base_id=knowledge_base_id,
+                workflow_id=workflow_id,
+                origin_kind="legacy_import" if origin == "legacy_import" else origin,
+                remote_file_id=key,
+                availability="available",
+            )
+            db.add(logical)
+            db.flush()
+        template = None
+        template_ids = {row.document_version_id for row in rows if row.document_version_id is not None}
+        if len(template_ids) == 1:
+            template = db.get(models.KnowledgeDocumentVersion, next(iter(template_ids)))
+        version_query = db.query(models.KnowledgeDocumentVersion).filter(
+            models.KnowledgeDocumentVersion.source_document_id == logical.id,
+            models.KnowledgeDocumentVersion.content_hash == content_hash,
+            models.KnowledgeDocumentVersion.embedding_profile_hash == profile_hash,
+        )
+        if template is not None:
+            version_query = version_query.filter(
+                models.KnowledgeDocumentVersion.source_access_epoch == template.source_access_epoch,
+                models.KnowledgeDocumentVersion.document_access_epoch == template.document_access_epoch,
+            )
+        version = version_query.first()
+        if version is None:
+            values: dict[str, Any] = {}
+            if template is not None:
+                values = {
+                    "source_id": template.source_id,
+                    "source_access_epoch": template.source_access_epoch,
+                    "document_access_epoch": template.document_access_epoch,
+                    "metadata_hash": template.metadata_hash,
+                    "processing_profile_hash": template.processing_profile_hash,
+                    "representation_mime": template.representation_mime,
+                    "tags_json": list(template.tags_json or []),
+                    "parser_version": template.parser_version,
+                    "chunker_version": template.chunker_version,
+                    "chunk_settings_json": template.chunk_settings_json,
+                }
+            version = models.KnowledgeDocumentVersion(
+                user_id=user_id,
+                knowledge_base_id=knowledge_base_id,
+                workflow_id=workflow_id,
+                source_document_id=logical.id,
+                content_hash=content_hash,
+                embedding_profile_hash=profile_hash,
+                display_name=rows[0].title or rows[0].source_name,
+                source_url=rows[0].source_url,
+                chunk_count=len(rows),
+                sealed_at=datetime.now(timezone.utc),
+                **values,
+            )
+            db.add(version)
+            db.flush()
+        _copy_version_chunks(db, version, rows, profile_hash)
+        members.append((logical, version, content_hash))
+
+    members.sort(key=lambda item: item[0].remote_file_id or "")
+    content = {
+        "members": [
+            {"document": item[0].remote_file_id, "version": item[2], "profile": profile_hash}
+            for item in members
+        ],
+        "profile": profile,
+    }
+    digest = _sha(content)
+    return _insert_revision(
+        db,
+        user_id=user_id,
+        knowledge_base_id=knowledge_base_id,
+        workflow_id=workflow_id,
+        digest=digest,
+        profile=profile,
+        member_count=len(members),
+        chunk_count=len(chunks),
+        origin=origin,
+        members=members,
+    )
+
+
+def _insert_revision(
+    db: Session,
+    *,
+    user_id: UUID,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+    digest: str,
+    profile: dict,
+    member_count: int,
+    chunk_count: int,
+    origin: str,
+    members: list[tuple[models.KnowledgeSourceDocument, models.KnowledgeDocumentVersion, str]],
+    settings: dict | None = None,
+    origin_job_id: UUID | None = None,
+) -> models.KnowledgeRevision:
+    """Allocate and point one revision through the canonical owner columns."""
+    current = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    if current is not None and current.content_hash == digest:
+        return current
+    sequence = 1 if current is None else int(current.sequence) + 1
+    revision = models.KnowledgeRevision(
+        user_id=user_id,
+        knowledge_base_id=knowledge_base_id,
+        workflow_id=workflow_id,
+        sequence=sequence,
+        parent_revision_id=current.id if current is not None else None,
+        content_hash=digest,
+        settings_json=settings or {},
+        embedding_profile_json=profile,
+        member_count=member_count,
+        chunk_count=chunk_count,
+        origin=origin,
+        origin_job_id=origin_job_id,
+        sealed_at=datetime.now(timezone.utc),
+    )
+    db.add(revision)
+    db.flush()
+    for ordinal, (logical, version, _content) in enumerate(members):
+        db.add(models.KnowledgeRevisionMember(
+            revision_id=revision.id,
+            source_document_id=logical.id,
+            document_version_id=version.id,
+            ordinal=ordinal,
+        ))
+    db.flush()
+    _point(db, revision, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    db.flush()
+    return revision
+
+
+def seal_scope(
+    db: Session,
+    *,
+    knowledge_base_id: UUID | None = None,
+    workflow_id: UUID | None = None,
+    origin: str = "manual",
+    profile: dict | None = None,
+    omit_source_ids: set[UUID] | None = None,
+) -> models.KnowledgeRevision | None:
+    """Build one sealed revision from the chunks currently stored for this scope."""
+    if (knowledge_base_id is None) == (workflow_id is None):
+        raise ValueError("seal_scope requires exactly one scope")
+    lock_scope(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    db.flush()
+    last_conflict: IntegrityError | None = None
+    for _attempt in range(5):
+        nested = db.begin_nested()
+        try:
+            revision = _seal_once(
+                db,
+                knowledge_base_id=knowledge_base_id,
+                workflow_id=workflow_id,
+                origin=origin,
+                profile=profile,
+                omit_source_ids=omit_source_ids,
+            )
+            nested.commit()
+            return revision
+        except IntegrityError as exc:
+            nested.rollback()
+            last_conflict = exc
+    raise last_conflict or RuntimeError("Could not allocate a knowledge revision")
+
+
+def _activate_empty(
+    db: Session,
+    *,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+    origin: str,
+) -> models.KnowledgeRevision | None:
+    current = _active_revision(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    if current is not None and current.member_count == 0:
+        return current
+    if current is None and origin != "delete":
+        return None
+    user_id = _owner_id(db, knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    digest = _sha({"members": [], "profile": LOCAL_PROFILE})
+    return _insert_revision(
+        db,
+        user_id=user_id,
+        knowledge_base_id=knowledge_base_id,
+        workflow_id=workflow_id,
+        digest=digest,
+        profile=LOCAL_PROFILE,
+        member_count=0,
+        chunk_count=0,
+        origin=origin,
+        members=[],
+    )
+
+
+def _point(
+    db: Session,
+    revision: models.KnowledgeRevision,
+    *,
+    knowledge_base_id: UUID | None,
+    workflow_id: UUID | None,
+) -> None:
+    """The sole active-revision/activation-generation writer."""
+    owner = _owner_row(
+        db,
+        user_id=revision.user_id,
+        knowledge_base_id=knowledge_base_id,
+        workflow_id=workflow_id,
+    )
+    if owner is None:
+        raise RevisionError(404, "knowledge_scope_not_found", "Knowledge scope was not found")
+    if knowledge_base_id is not None:
+        owner.active_revision_id = revision.id
+        owner.activation_generation = int(owner.activation_generation or 0) + 1
+    else:
+        owner.active_knowledge_revision_id = revision.id
+        owner.knowledge_activation_generation = int(owner.knowledge_activation_generation or 0) + 1
 
 
 def _settings_for_scope(
@@ -405,7 +1109,7 @@ def _settings_for_scope(
 
 def stage_version(
     db: Session, user_id: UUID, *,
-    document: km.KnowledgeSourceDocument,
+    document: models.KnowledgeSourceDocument,
     name: str,
     text: str,
     mime: str,
@@ -414,7 +1118,8 @@ def stage_version(
     provider_modified_at: datetime | None = None,
     tags: list[str] | None = None,
     settings: dict[str, Any] | None = None,
-) -> km.KnowledgeDocumentVersion:
+) -> models.KnowledgeDocumentVersion:
+    """Stage a connector version without exposing it before activation."""
     if not text.strip():
         raise RevisionError(422, "empty_document", "The remote document contains no extractable text")
     if len(text) > 2 * 1024 * 1024:
@@ -434,16 +1139,19 @@ def stage_version(
     metadata_hash = canonical_hash(metadata)
     source = None
     if document.source_id is not None:
-        source = db.query(km.KnowledgeSource).filter(km.KnowledgeSource.id == document.source_id).first()
+        source = db.query(models.KnowledgeSource).filter(
+            models.KnowledgeSource.id == document.source_id,
+            models.KnowledgeSource.user_id == user_id,
+        ).first()
         if source is None:
             raise RevisionError(422, "provider_source_required", "Provider versions require a source")
-    existing = db.query(km.KnowledgeDocumentVersion).filter(
-        km.KnowledgeDocumentVersion.source_document_id == document.id,
-        km.KnowledgeDocumentVersion.source_access_epoch == (source.access_epoch if source else 0),
-        km.KnowledgeDocumentVersion.document_access_epoch == document.current_access_epoch,
-        km.KnowledgeDocumentVersion.content_hash == content_hash,
-        km.KnowledgeDocumentVersion.metadata_hash == metadata_hash,
-        km.KnowledgeDocumentVersion.processing_profile_hash == profile_hash,
+    existing = db.query(models.KnowledgeDocumentVersion).filter(
+        models.KnowledgeDocumentVersion.source_document_id == document.id,
+        models.KnowledgeDocumentVersion.source_access_epoch == (source.access_epoch if source else 0),
+        models.KnowledgeDocumentVersion.document_access_epoch == document.current_access_epoch,
+        models.KnowledgeDocumentVersion.content_hash == content_hash,
+        models.KnowledgeDocumentVersion.metadata_hash == metadata_hash,
+        models.KnowledgeDocumentVersion.processing_profile_hash == profile_hash,
     ).first()
     if existing:
         document.current_observed_version = provider_version
@@ -451,7 +1159,7 @@ def stage_version(
         document.last_access_checked_at = utcnow()
         document.availability = "available"
         return existing
-    version = km.KnowledgeDocumentVersion(
+    version = models.KnowledgeDocumentVersion(
         user_id=user_id,
         knowledge_base_id=document.knowledge_base_id,
         workflow_id=document.workflow_id,
@@ -484,20 +1192,26 @@ def stage_version(
     if not chunks:
         db.rollback()
         raise RevisionError(422, "empty_document", "The document produced no searchable chunks")
-    for index, chunk in enumerate(chunks):
-        db.add(km.KnowledgeRevisionChunk(
-            user_id=user_id,
+    rows = [
+        models.KnowledgeDocument(
             knowledge_base_id=document.knowledge_base_id,
             workflow_id=document.workflow_id,
-            document_version_id=version.id,
-            chunk_index=index,
+            tags_json=list(tags or []),
+            source_url=source_url,
+            title=name[:255],
             text=chunk["text"],
             embedding=_hashing_vector(chunk["text"]),
+            source_document_id=document.id,
+            source_name=name,
+            source_mime=mime,
+            chunk_index=index,
             chunk_start=chunk["start"],
             chunk_end=chunk["end"],
-            content_hash=hashlib.sha256(chunk["text"].encode("utf-8")).hexdigest(),
-            embedding_profile_hash=version.embedding_profile_hash,
-        ))
+            document_version_id=version.id,
+        )
+        for index, chunk in enumerate(chunks)
+    ]
+    _copy_version_chunks(db, version, rows, version.embedding_profile_hash)
     version.chunk_count = len(chunks)
     document.current_observed_version = provider_version
     document.last_access_checked_at = utcnow()
@@ -508,11 +1222,127 @@ def stage_version(
     return version
 
 
+def activate_candidates(
+    db: Session, user_id: UUID, *,
+    knowledge_base_id: UUID | None = None,
+    workflow_id: UUID | None = None,
+    source_id: UUID | None = None,
+    candidates: Iterable[models.KnowledgeDocumentVersion],
+    origin_job_id: UUID | None = None,
+    settings: dict[str, Any] | None = None,
+    expected_activation_generation: int | None = None,
+    exclude_document_ids: Iterable[UUID] | None = None,
+) -> models.KnowledgeRevision:
+    """Seal staged candidates while retaining unrelated active members."""
+    scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
+    owner = _owner_row(db, user_id=user_id, **scope)
+    if owner is None:
+        raise RevisionError(404, "knowledge_scope_not_found", "Knowledge scope was not found")
+    pointer = _pointer_from_owner(owner, knowledge_base_id=knowledge_base_id)
+    if (
+        expected_activation_generation is not None
+        and pointer.activation_generation != expected_activation_generation
+    ):
+        raise RevisionError(409, "revision_activation_conflict", "Another knowledge activation won; rebase before retrying")
+    excluded = set(exclude_document_ids or [])
+    replacements = list(candidates)
+    candidate_docs = {version.source_document_id for version in replacements}
+    parent = None
+    inherited: list[tuple[UUID, UUID]] = []
+    if pointer.active_revision_id:
+        parent = db.query(models.KnowledgeRevision).filter(
+            models.KnowledgeRevision.id == pointer.active_revision_id,
+            models.KnowledgeRevision.user_id == user_id,
+        ).first()
+        if parent:
+            parent_members = db.query(models.KnowledgeRevisionMember).filter(
+                models.KnowledgeRevisionMember.revision_id == parent.id,
+            ).all()
+            parent_versions: dict[UUID, UUID | None] = {}
+            if source_id is not None and parent_members:
+                parent_versions = {
+                    row.id: row.source_id
+                    for row in db.query(models.KnowledgeDocumentVersion).filter(
+                        models.KnowledgeDocumentVersion.id.in_([m.document_version_id for m in parent_members]),
+                    ).all()
+                }
+            inherited = [
+                (member.source_document_id, member.document_version_id)
+                for member in parent_members
+                if member.source_document_id not in candidate_docs
+                and member.source_document_id not in excluded
+                and (source_id is None or parent_versions.get(member.document_version_id) != source_id)
+            ]
+    entries = inherited + [
+        (version.source_document_id, version.id)
+        for version in replacements
+        if version.source_document_id not in excluded
+    ]
+    by_doc: dict[UUID, UUID] = {}
+    for doc_id, version_id in entries:
+        by_doc[doc_id] = version_id
+    versions = {
+        row.id: row for row in db.query(models.KnowledgeDocumentVersion).filter(
+            models.KnowledgeDocumentVersion.id.in_(set(by_doc.values())),
+            models.KnowledgeDocumentVersion.user_id == user_id,
+        ).all()
+    } if by_doc else {}
+    documents = {
+        row.id: row for row in db.query(models.KnowledgeSourceDocument).filter(
+            models.KnowledgeSourceDocument.id.in_(set(by_doc)),
+            models.KnowledgeSourceDocument.user_id == user_id,
+        ).all()
+    } if by_doc else {}
+    if len(versions) != len(by_doc) or len(documents) != len(by_doc):
+        raise RevisionError(409, "revision_activation_failed", "Revision members failed ownership validation")
+    for doc_id, version_id in by_doc.items():
+        reason = _denied(db, user_id, versions[version_id], documents[doc_id])
+        if reason:
+            raise RevisionError(409, "revision_activation_failed", "Revision members no longer have live authorization")
+    ordered = sorted(by_doc.items(), key=lambda item: str(item[0]))
+    manifest = []
+    chunk_count = 0
+    members = []
+    for doc_id, version_id in ordered:
+        version = versions[version_id]
+        manifest.append({
+            "source_document_id": str(doc_id), "document_version_id": str(version_id),
+            "content_hash": version.content_hash, "metadata_hash": version.metadata_hash,
+            "processing_profile_hash": version.processing_profile_hash,
+            "source_epoch": version.source_access_epoch, "document_epoch": version.document_access_epoch,
+        })
+        chunk_count += version.chunk_count
+        members.append((documents[doc_id], version, version.content_hash))
+    if chunk_count > MAX_LIBRARY_CHUNKS:
+        raise RevisionError(422, "knowledge_chunk_limit", "A revision cannot exceed 5,000 chunks")
+    effective = merge_kb_settings(
+        settings if settings is not None else _settings_for_scope(db, user_id, knowledge_base_id, workflow_id), None,
+    )
+    content_hash = canonical_hash({
+        "members": manifest, "settings": effective,
+        "parser": PARSER_VERSION, "chunker": CHUNKER_VERSION, "embedding": EMBEDDING_PROFILE,
+    })
+    return _insert_revision(
+        db,
+        user_id=user_id,
+        knowledge_base_id=knowledge_base_id,
+        workflow_id=workflow_id,
+        digest=content_hash,
+        profile=EMBEDDING_PROFILE,
+        member_count=len(ordered),
+        chunk_count=chunk_count,
+        origin="connector" if source_id is not None else "manual",
+        origin_job_id=origin_job_id,
+        settings=effective,
+        members=members,
+    )
+
+
 def activate_manual_documents(
     db: Session, user_id: UUID, *, knowledge_base_id: UUID,
     documents: list[dict[str, Any]], settings: dict[str, Any] | None = None,
-) -> km.KnowledgeRevision:
-    """Seal manual uploads without fabricating provider authorization."""
+) -> models.KnowledgeRevision:
+    """Compatibility wrapper for callers that stage logical manual documents."""
     versions = []
     for item in documents:
         document = item["document"]
@@ -529,135 +1359,28 @@ def activate_manual_documents(
     )
 
 
-def activate_candidates(
-    db: Session, user_id: UUID, *,
-    knowledge_base_id: UUID | None = None,
-    workflow_id: UUID | None = None,
-    source_id: UUID | None = None,
-    candidates: Iterable[km.KnowledgeDocumentVersion],
-    origin_job_id: UUID | None = None,
-    settings: dict[str, Any] | None = None,
-    expected_activation_generation: int | None = None,
-    exclude_document_ids: Iterable[UUID] | None = None,
-) -> km.KnowledgeRevision:
-    """Seal candidates while optionally removing explicitly deleted documents."""
-    excluded = set(exclude_document_ids or [])
-    """Seal a whole-scope revision in one transaction, preserving other members."""
-    scope = _scope_values(knowledge_base_id=knowledge_base_id, workflow_id=workflow_id)
-    replacements = list(candidates)
-    candidate_docs = {version.source_document_id for version in replacements}
-    # The caller supplies every retained document for source_id. Missing or
-    # denied rows are omitted while unrelated active members are inherited.
-    pointer = _pointer(db, user_id, **scope, create=True)
-    if expected_activation_generation is not None and pointer.activation_generation != expected_activation_generation:
-        raise RevisionError(409, "revision_activation_conflict", "Another knowledge activation won; rebase before retrying")
-    parent = None
-    inherited: list[tuple[UUID, UUID]] = []
-    if pointer.active_revision_id:
-        parent = db.query(km.KnowledgeRevision).filter(
-            km.KnowledgeRevision.id == pointer.active_revision_id,
-            km.KnowledgeRevision.user_id == user_id,
-        ).first()
-        if parent:
-            inherited = [
-                (member.source_document_id, member.document_version_id)
-                for member in db.query(km.KnowledgeRevisionMember).filter(
-                    km.KnowledgeRevisionMember.revision_id == parent.id
-                ).all()
-                if member.source_document_id not in candidate_docs and member.source_document_id not in excluded
-                and not (
-                    source_id is not None
-                    and db.query(km.KnowledgeDocumentVersion).filter(
-                        km.KnowledgeDocumentVersion.id == member.document_version_id,
-                        km.KnowledgeDocumentVersion.source_id == source_id,
-                    ).first()
-                )
-            ]
-    entries = inherited + [(version.source_document_id, version.id) for version in replacements if version.source_document_id not in excluded]
-    by_doc: dict[UUID, UUID] = {}
-    for doc_id, version_id in entries:
-        by_doc[doc_id] = version_id
-    versions = {
-        row.id: row for row in db.query(km.KnowledgeDocumentVersion).filter(
-            km.KnowledgeDocumentVersion.id.in_(set(by_doc.values())),
-            km.KnowledgeDocumentVersion.user_id == user_id,
-        ).all()
-    } if by_doc else {}
-    if len(versions) != len(by_doc):
-        raise RevisionError(409, "revision_activation_failed", "Revision members failed ownership validation")
-    for doc_id, version_id in by_doc.items():
-        document = db.query(km.KnowledgeSourceDocument).filter(
-            km.KnowledgeSourceDocument.id == doc_id
-        ).first()
-        version = versions[version_id]
-        if document is None:
-            raise RevisionError(409, "revision_activation_failed", "Revision logical document is missing")
-        reason = _denied(db, user_id, parent or km.KnowledgeRevision(
-            user_id=user_id, **scope, sequence=0, content_hash="", member_count=0,
-            chunk_count=0, sealed_at=utcnow(),
-        ), km.KnowledgeRevisionMember(
-            revision_id=parent.id if parent else version.id,
-            source_document_id=doc_id, document_version_id=version.id, ordinal=0,
-        ), version, document)
-        if reason:
-            raise RevisionError(409, "revision_activation_failed", "Revision members no longer have live authorization")
-    ordered = sorted(by_doc.items(), key=lambda item: str(item[0]))
-    manifest = []
-    chunk_count = 0
-    for ordinal, (doc_id, version_id) in enumerate(ordered):
-        version = versions[version_id]
-        document = db.query(km.KnowledgeSourceDocument).filter(km.KnowledgeSourceDocument.id == doc_id).first()
-        manifest.append({
-            "source_document_id": str(doc_id), "document_version_id": str(version_id),
-            "content_hash": version.content_hash, "metadata_hash": version.metadata_hash,
-            "processing_profile_hash": version.processing_profile_hash,
-            "source_epoch": version.source_access_epoch, "document_epoch": version.document_access_epoch,
-        })
-        chunk_count += version.chunk_count
-    if chunk_count > MAX_LIBRARY_CHUNKS:
-        raise RevisionError(422, "knowledge_chunk_limit", "A revision cannot exceed 5,000 chunks")
-    effective = merge_kb_settings(
-        settings if settings is not None else _settings_for_scope(db, user_id, knowledge_base_id, workflow_id), None
-    )
-    content_hash = canonical_hash({
-        "members": manifest, "settings": effective,
-        "parser": PARSER_VERSION, "chunker": CHUNKER_VERSION, "embedding": EMBEDDING_PROFILE,
-    })
-    if parent and parent.content_hash == content_hash:
-        pointer.active_revision_id = parent.id
+def activate_manual_inline(
+    db: Session, user_id: UUID, workflow_id: UUID, *,
+    documents: list[dict[str, Any]], settings: dict[str, Any] | None = None,
+) -> models.KnowledgeRevision:
+    """Compatibility wrapper for the local workflow-inline upload caller."""
+    candidates = []
+    for doc in documents:
+        logical = models.KnowledgeSourceDocument(
+            user_id=user_id,
+            workflow_id=workflow_id,
+            origin_kind="manual",
+            remote_file_id=str(doc.get("remote_file_id") or doc["name"]),
+            availability="available",
+        )
+        db.add(logical)
         db.flush()
-        return parent
-    sequence = db.query(func.max(km.KnowledgeRevision.sequence)).filter(
-        km.KnowledgeRevision.user_id == user_id
-    )
-    sequence = _scope_filter(sequence, km.KnowledgeRevision, **scope).scalar() or 0
-    revision = km.KnowledgeRevision(
-        user_id=user_id,
-        **scope,
-        sequence=sequence + 1,
-        parent_revision_id=parent.id if parent else None,
-        content_hash=content_hash,
-        settings_json=effective,
-        embedding_profile_json=EMBEDDING_PROFILE,
-        member_count=len(ordered),
-        chunk_count=chunk_count,
-        sealed_at=utcnow(),
-        origin_job_id=origin_job_id,
-    )
-    db.add(revision)
-    db.flush()
-    for ordinal, (doc_id, version_id) in enumerate(ordered):
-        db.add(km.KnowledgeRevisionMember(
-            revision_id=revision.id,
-            source_document_id=doc_id,
-            document_version_id=version_id,
-            ordinal=ordinal,
+        candidates.append(stage_version(
+            db, user_id, document=logical, name=doc["name"], text=doc.get("text") or "",
+            mime=doc.get("mime") or "text/plain", source_url=doc.get("source_url"),
+            tags=doc.get("tags"), settings=settings,
         ))
-    pointer.active_revision_id = revision.id
-    pointer.activation_generation += 1
-    db.flush()
-    return revision
-
+    return activate_candidates(db, user_id, workflow_id=workflow_id, candidates=candidates, settings=settings)
 
 
 def query_revision(
@@ -668,7 +1391,9 @@ def query_revision(
     method: str | None = None,
 ) -> dict[str, Any]:
     stamp = assert_revision_allowed(db, user_id, revision_id)
-    revision = db.query(km.KnowledgeRevision).filter(km.KnowledgeRevision.id == revision_id).one()
+    revision = db.query(models.KnowledgeRevision).filter(
+        models.KnowledgeRevision.id == revision_id, models.KnowledgeRevision.user_id == user_id,
+    ).one()
     active = merge_kb_settings(revision.settings_json, settings_override)
     if method and method != "library":
         if method not in RETRIEVAL_METHODS:
@@ -677,36 +1402,51 @@ def query_revision(
     if top_k is not None:
         active["top_k"] = max(1, min(20, int(top_k)))
     wanted_tags = normalize_tags(tags)
-    members = db.query(km.KnowledgeRevisionMember).filter(
-        km.KnowledgeRevisionMember.revision_id == revision.id
+    members = db.query(models.KnowledgeRevisionMember).filter(
+        models.KnowledgeRevisionMember.revision_id == revision.id,
     ).all()
     version_ids = [member.document_version_id for member in members]
-    chunks = db.query(km.KnowledgeRevisionChunk).filter(
-        km.KnowledgeRevisionChunk.document_version_id.in_(version_ids),
-        km.KnowledgeRevisionChunk.user_id == user_id,
-    ).all() if version_ids else []
+    chunks = db.query(models.KnowledgeDocument).filter(
+        models.KnowledgeDocument.document_version_id.in_(version_ids),
+    ).order_by(models.KnowledgeDocument.chunk_index.asc(), models.KnowledgeDocument.id.asc()).all() if version_ids else []
     versions = {
-        row.id: row for row in db.query(km.KnowledgeDocumentVersion).filter(
-            km.KnowledgeDocumentVersion.id.in_(version_ids)
+        row.id: row for row in db.query(models.KnowledgeDocumentVersion).filter(
+            models.KnowledgeDocumentVersion.id.in_(version_ids),
+            models.KnowledgeDocumentVersion.user_id == user_id,
         ).all()
     } if version_ids else {}
+    logical_documents = {
+        row.id: row for row in db.query(models.KnowledgeSourceDocument).filter(
+            models.KnowledgeSourceDocument.id.in_([member.source_document_id for member in members]),
+            models.KnowledgeSourceDocument.user_id == user_id,
+        ).all()
+    } if members else {}
     docs: list[dict[str, Any]] = []
+    chunk_versions: dict[str, models.KnowledgeDocumentVersion] = {}
     for row in chunks:
         version = versions.get(row.document_version_id)
         if version is None:
             continue
-        row_tags = list(version.tags_json or [])
+        row_tags = list(row.tags_json or version.tags_json or [])
         if wanted_tags and any(tag not in row_tags for tag in wanted_tags):
             continue
+        source_mime = row.source_mime or version.representation_mime
+        chunk_versions[str(row.id)] = version
         docs.append({
-            "id": str(row.id), "title": version.display_name, "text": row.text,
-            "embedding": row.embedding, "source_name": version.display_name,
-            "source_mime": version.representation_mime,
+            "id": str(row.id),
+            "title": version.display_name or row.title,
+            "text": row.text,
+            "embedding": row.embedding,
+            "source_name": row.source_name or version.display_name,
+            "source_mime": source_mime,
             "source_document_id": str(version.source_document_id),
-            "source_url": version.source_url, "chunk_index": row.chunk_index,
-            "char_start": row.chunk_start, "char_end": row.chunk_end,
-            "media_kind": _source_processing_from_mime(version.representation_mime).get("media_kind"),
-            "processing": _source_processing_from_mime(version.representation_mime).get("processing"),
+            "source_url": row.source_url or version.source_url,
+            "chunk_index": row.chunk_index,
+            "char_start": row.chunk_start,
+            "char_end": row.chunk_end,
+            "tags": row_tags,
+            "media_kind": _source_processing_from_mime(source_mime).get("media_kind"),
+            "processing": _source_processing_from_mime(source_mime).get("processing"),
         })
     if len(docs) > MAX_LIBRARY_CHUNKS:
         raise RevisionError(400, "knowledge_chunk_limit", "The revision exceeds the retrieval chunk limit")
@@ -725,8 +1465,7 @@ def query_revision(
     rerank_note = {"requested": active["reranker"], "applied": False}
     if active["reranker"] == "llm" and hits:
         head, tail = hits[:active["rerank_candidates"]], hits[active["rerank_candidates"]:]
-        from app.services import knowledge_library
-        reranked = knowledge_library._rerank(asked, head, str(user_id))
+        reranked = _rerank(asked, head, str(user_id))
         if reranked is None:
             raise RevisionError(503, "rerank_unavailable", "The requested LLM reranker is unavailable", retryable=True)
         hits = reranked + tail
@@ -735,13 +1474,14 @@ def query_revision(
     citations = []
     for rank, hit in enumerate(hits, start=1):
         citation = _citation(rank, hit)
-        version = next((v for v in versions.values() if str(v.source_document_id) == hit.get("source_document_id")), None)
+        version = chunk_versions.get(str(hit.get("id")))
+        logical = logical_documents.get(version.source_document_id) if version else None
         citation.update({
             "revision_id": str(revision.id),
             "knowledge_base_id": str(revision.knowledge_base_id) if revision.knowledge_base_id else None,
             "document_version_id": str(version.id) if version else None,
             "chunk_id": hit.get("id"),
-            "provider_file_id": None,
+            "provider_file_id": logical.remote_file_id if logical else None,
             "imported_at": version.created_at if version else None,
         })
         citations.append(citation)
@@ -754,9 +1494,12 @@ def query_revision(
     }
 
 
-def revision_summary(db: Session, user_id: UUID, revision: km.KnowledgeRevision) -> dict[str, Any]:
-    pointer = _pointer(
-        db, user_id, knowledge_base_id=revision.knowledge_base_id, workflow_id=revision.workflow_id
+def revision_summary(db: Session, user_id: UUID, revision: models.KnowledgeRevision) -> dict[str, Any]:
+    pointer = _read_pointer(
+        db,
+        user_id=user_id,
+        knowledge_base_id=revision.knowledge_base_id,
+        workflow_id=revision.workflow_id,
     )
     try:
         assert_revision_allowed(db, user_id, revision.id)
@@ -773,19 +1516,24 @@ def revision_summary(db: Session, user_id: UUID, revision: km.KnowledgeRevision)
     }
 
 
-def activate_manual_inline(db: Session, user_id: UUID, workflow_id: UUID, *, documents: list[dict[str, Any]], settings: dict[str, Any] | None = None) -> km.KnowledgeRevision:
-    """Stage and seal workflow-local documents in one immutable revision."""
-    candidates = []
-    for doc in documents:
-        logical = km.KnowledgeSourceDocument(user_id=user_id, workflow_id=workflow_id, origin_kind="manual", remote_file_id=str(doc.get("remote_file_id") or doc["name"]), availability="available")
-        db.add(logical)
-        db.flush()
-        candidates.append(stage_version(db, user_id, document=logical, name=doc["name"], text=doc.get("text") or "", mime=doc.get("mime") or "text/plain", source_url=doc.get("source_url"), tags=doc.get("tags"), settings=settings))
-    pointer = _pointer(db, user_id, knowledge_base_id=None, workflow_id=workflow_id)
-    if pointer and pointer.active_revision_id:
-        for member in db.query(km.KnowledgeRevisionMember).filter(km.KnowledgeRevisionMember.revision_id == pointer.active_revision_id).all():
-            if member.source_document_id not in {row.source_document_id for row in candidates}:
-                old = db.get(km.KnowledgeDocumentVersion, member.document_version_id)
-                if old:
-                    candidates.append(old)
-    return activate_candidates(db, user_id, workflow_id=workflow_id, candidates=candidates, settings=settings)
+def backfill_all(db: Session) -> int:
+    """Seal existing manual chunks once. Safe to repeat."""
+    sealed = 0
+    for base in db.query(models.KnowledgeBase).all():
+        if base.active_revision_id is None:
+            revision = seal_scope(
+                db, knowledge_base_id=base.id, origin="legacy_import", profile=LEGACY_PROFILE,
+            )
+            if revision is not None:
+                sealed += 1
+    for workflow in db.query(models.Workflow).all():
+        has_chunks = db.query(models.KnowledgeDocument.id).filter(
+            models.KnowledgeDocument.workflow_id == workflow.id,
+        ).first()
+        if has_chunks is not None and workflow.active_knowledge_revision_id is None:
+            revision = seal_scope(
+                db, workflow_id=workflow.id, origin="legacy_import", profile=LEGACY_PROFILE,
+            )
+            if revision is not None:
+                sealed += 1
+    return sealed

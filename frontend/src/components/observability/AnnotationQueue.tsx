@@ -116,18 +116,34 @@ function LabelForm({
 
   return (
     <div className="space-y-2 border-t border-border px-4 py-3">
+      {datasetsQuery.isError && (
+        <InlineQueryError
+          message="Target datasets could not be loaded."
+          detail={datasetsQuery.error.message}
+          onRetry={() => void datasetsQuery.refetch()}
+        />
+      )}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <Select
           value={draft.datasetId}
+          disabled={submitting}
           onValueChange={(value) => setDraft((d) => ({ ...d, datasetId: value }))}
         >
-          <SelectTrigger size="sm" aria-label="Target dataset">
+          <SelectTrigger
+            size="sm"
+            className="max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+            aria-label="Target dataset"
+          >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="max-w-[calc(100vw-20px)]">
             <SelectItem value="default">Review queue dataset (default)</SelectItem>
             {(datasetsQuery.data ?? []).map((dataset) => (
-              <SelectItem key={dataset.id} value={dataset.id}>
+              <SelectItem
+                key={dataset.id}
+                value={dataset.id}
+                className="[overflow-wrap:anywhere]"
+              >
                 {dataset.name} ({dataset.item_count})
               </SelectItem>
             ))}
@@ -135,6 +151,7 @@ function LabelForm({
         </Select>
         <Select
           value={draft.rating || "none"}
+          disabled={submitting}
           onValueChange={(value) =>
             setDraft((d) => ({ ...d, rating: value === "none" ? "" : value }))
           }
@@ -153,6 +170,7 @@ function LabelForm({
         </Select>
         <Input
           value={draft.category}
+          readOnly={submitting}
           onChange={(event) =>
             setDraft((d) => ({ ...d, category: event.target.value }))
           }
@@ -163,6 +181,7 @@ function LabelForm({
       </div>
       <Textarea
         value={draft.expectedOutput}
+        readOnly={submitting}
         onChange={(event) =>
           setDraft((d) => ({ ...d, expectedOutput: event.target.value }))
         }
@@ -172,6 +191,7 @@ function LabelForm({
       />
       <Textarea
         value={draft.notes}
+        readOnly={submitting}
         onChange={(event) => setDraft((d) => ({ ...d, notes: event.target.value }))}
         placeholder="Notes (optional)"
         aria-label="Review notes"
@@ -324,11 +344,11 @@ export function AnnotationQueue() {
     queryFn: ({ pageParam }) =>
       api.listAnnotationQueue({ ...filters, offset: pageParam }),
     initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) =>
-      lastPage.items.length < PAGE_SIZE
-        ? undefined
-        : allPages.reduce((sum, page) => sum + page.items.length, 0),
-    placeholderData: (prev) => prev,
+    getNextPageParam: (lastPage, allPages) => {
+      if (lastPage.items.length === 0) return undefined;
+      const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0);
+      return loaded < lastPage.total ? loaded : undefined;
+    },
   });
   const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
@@ -358,7 +378,9 @@ export function AnnotationQueue() {
   });
 
   const tasks = queueQuery.data?.pages.flatMap((page) => page.items) ?? [];
-  const total = queueQuery.data?.pages[0]?.total ?? 0;
+  const total = queueQuery.data?.pages[0]?.total;
+  const isInitialLoad = queueQuery.isPending && !queueQuery.isFetched;
+  const queueLoadFailed = queueQuery.isError || (queueQuery.isPending && queueQuery.isFetched);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -373,7 +395,11 @@ export function AnnotationQueue() {
           ))}
         </div>
         <Select value={workflowFilter} onValueChange={setWorkflowFilter}>
-          <SelectTrigger size="sm" className="w-56" aria-label="Workflow filter">
+          <SelectTrigger
+            size="sm"
+            className="w-56 max-w-full [&>span[data-slot=select-value]]:block [&>span[data-slot=select-value]]:truncate"
+            aria-label="Workflow filter"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -385,13 +411,21 @@ export function AnnotationQueue() {
             ))}
           </SelectContent>
         </Select>
+        {workflowsQuery.isError && (
+          <InlineQueryError
+            message="Workflows could not be loaded."
+            detail={workflowsQuery.error.message}
+            onRetry={() => void workflowsQuery.refetch()}
+          />
+        )}
       </div>
 
       <SectionCard
         title="Review queue"
         flush
+        headerClassName="max-sm:flex-col max-sm:items-stretch"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-sm:flex-wrap">
             {/* O10: bulk-stage recent failed / low-eval runs for review */}
             {(["failed", "low_eval"] as const).map((filter) => (
               <Button
@@ -416,18 +450,20 @@ export function AnnotationQueue() {
               </Button>
             ))}
             <span className="font-mono text-2xs text-muted tabular-nums">
-              {queueQuery.isPending
+              {isInitialLoad
                 ? "…"
-                : `${total} items${tasks.length < total ? ` · showing ${tasks.length}` : ""}`}
+                : total === undefined
+                  ? "—"
+                  : `${total} items${tasks.length < total ? ` · showing ${tasks.length}` : ""}`}
             </span>
           </div>
         }
       >
-        {queueQuery.isPending ? (
+        {isInitialLoad ? (
           <div className="px-4 py-6">
             <LoadingState variant="inline" label="Loading review queue…" />
           </div>
-        ) : queueQuery.isError ? (
+        ) : queueLoadFailed ? (
           <div className="p-3">
             <InlineQueryError
               message="The review queue could not be loaded."

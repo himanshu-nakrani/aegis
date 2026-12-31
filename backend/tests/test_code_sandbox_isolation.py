@@ -275,6 +275,17 @@ def test_code_sandbox_output_limit_releases_worker(monkeypatch):
     assert json.loads(recovered) == {"recovered": True}
 
 
+def test_code_sandbox_timeout_releases_worker(monkeypatch):
+    # Scope the short deadline to fault injection; recovery checks worker release,
+    # not an incidental fresh-WASI startup latency SLO.
+    with monkeypatch.context() as patch:
+        patch.setattr(code_sandbox, "CODE_TIMEOUT_SECONDS", 0.5)
+        with pytest.raises(ValueError, match="timed out"):
+            code_sandbox.run_sandboxed_code("while True:\n    pass", {}, "")
+    recovered = code_sandbox.run_sandboxed_code("result = {'recovered': True}", {}, "")
+    assert json.loads(recovered) == {"recovered": True}
+
+
 def test_code_sandbox_missing_runtime_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(code_runtime, "RUNTIME_ROOT", tmp_path / "missing-runtime")
     with pytest.raises(ValueError, match=r"python -m app\.services\.code_runtime --fetch"):

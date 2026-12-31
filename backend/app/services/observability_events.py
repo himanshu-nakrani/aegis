@@ -53,6 +53,7 @@ async def broadcast_observability_event(user_id: str, event: dict[str, Any]) -> 
 async def stream_observability_events(user_id: str):
     queue = subscribe_observability(user_id)
     try:
+        yield None
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=30)

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { WorkflowListItem } from "@/types/workflow";
+import type { WorkflowListItem, WorkflowTemplate } from "@/types/workflow";
 import {
   ArrowLeft,
   Download,
@@ -28,7 +28,8 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
-import { isEditableTarget } from "@/lib/shortcuts";
+import { InlineQueryError } from "@/components/ui/inline-error";
+import { isEditableTarget, isInOverlay } from "@/lib/shortcuts";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { createWorkflowFromTemplate } from "@/lib/create-from-template";
@@ -45,6 +46,7 @@ const MAX_RECENTS = 5;
 const OPEN_EVENT = "aegis:open-command-palette";
 const MAX_WORKFLOW_RESULTS = 30;
 const NO_WORKFLOWS: WorkflowListItem[] = [];
+const NO_TEMPLATES: WorkflowTemplate[] = [];
 const MAX_CANVAS_NODES = 30;
 
 /* ---------------------------------------------------------------------------
@@ -166,19 +168,25 @@ export function CommandPalette() {
   const onCanvas = isCanvasRoute(pathname);
   const onRun = pathname.startsWith("/runs/");
 
-  const { data: workflows = NO_WORKFLOWS } = useQuery({
+  const workflowsQuery = useQuery({
     queryKey: queryKeys.workflows,
     queryFn: api.listWorkflows,
     enabled: open,
     staleTime: 30_000,
   });
+  const workflows = workflowsQuery.data ?? NO_WORKFLOWS;
+  const workflowsLoadFailed =
+    workflowsQuery.isError || (workflowsQuery.isPending && workflowsQuery.isFetched);
 
-  const { data: templates = [] } = useQuery({
+  const templatesQuery = useQuery({
     queryKey: queryKeys.templates,
     queryFn: api.listTemplates,
     enabled: open && mode === "root" && hasQuery,
     staleTime: 30_000,
   });
+  const templates = templatesQuery.data ?? NO_TEMPLATES;
+  const templatesLoadFailed =
+    templatesQuery.isError || (templatesQuery.isPending && templatesQuery.isFetched);
 
   useEffect(() => {
     try {
@@ -223,7 +231,7 @@ export function CommandPalette() {
       if (e.key.toLowerCase() !== "n") return;
       if (e.repeat) return;
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (isEditableTarget(e.target)) return;
+      if (isEditableTarget(e.target) || isInOverlay(e.target)) return;
       e.preventDefault();
       setOpen(false);
       router.push("/workflows/new");
@@ -458,6 +466,14 @@ export function CommandPalette() {
       ? { kicker: "Add node", sub: "Pick a node type to drop onto the canvas." }
       : { kicker: "Command", sub: "Jump across the workbench or start a new workflow." };
 
+  const showEmpty =
+    mode !== "root" ||
+    !hasQuery ||
+    (!workflowsLoadFailed &&
+      !templatesLoadFailed &&
+      !workflowsQuery.isPending &&
+      !templatesQuery.isPending);
+
   return (
     <CommandDialog open={open} onOpenChange={setOpen} title="Aegis command center">
       <Command>
@@ -494,7 +510,7 @@ export function CommandPalette() {
           }}
         />
         <CommandList className="max-h-[420px]">
-          <CommandEmpty>No matches. Try a different search.</CommandEmpty>
+          {showEmpty && <CommandEmpty>No matches. Try a different search.</CommandEmpty>}
 
           {mode === "add-node" ? (
             nodeGroups.map((group) => (
@@ -605,6 +621,16 @@ export function CommandPalette() {
                 </CommandGroup>
               ))}
 
+              {hasQuery && workflowsLoadFailed && (
+                <div className="py-1.5">
+                  <InlineQueryError
+                    message="Workflows could not be loaded."
+                    detail={workflowsQuery.error?.message}
+                    onRetry={() => void workflowsQuery.refetch({ cancelRefetch: false })}
+                  />
+                </div>
+              )}
+
               {hasQuery && visibleWorkflows.length > 0 && (
                 <CommandGroup heading="Workflows">
                   {visibleWorkflows.map((w) => {
@@ -626,6 +652,16 @@ export function CommandPalette() {
                     );
                   })}
                 </CommandGroup>
+              )}
+
+              {hasQuery && templatesLoadFailed && (
+                <div className="py-1.5">
+                  <InlineQueryError
+                    message="Templates could not be loaded."
+                    detail={templatesQuery.error?.message}
+                    onRetry={() => void templatesQuery.refetch({ cancelRefetch: false })}
+                  />
+                </div>
               )}
 
               {hasQuery && templates.length > 0 && (

@@ -2,18 +2,20 @@
 
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
-import { BookOpen, Brain, ChevronRight, FileText, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { BookOpen, Brain, ChevronRight, FileText, Plus, RefreshCw, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineQueryError } from "@/components/ui/inline-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LoadingState } from "@/components/ui/loading-state";
+import { RowDeleteButton } from "@/components/ui/row-delete-button";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { InspectorSection, PanelStat, PanelStatGrid } from "@/components/canvas/inspector/InspectorSection";
 import { api, ApiRequestError } from "@/lib/api";
@@ -31,9 +33,12 @@ type MediaUploadResponse = KnowledgeUploadResponse & {
 
 interface WorkflowDataPanelProps {
   workflowId: string;
+  active: boolean;
 }
 
-export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
+type ConfirmAction = { type: "delete-doc"; id: string } | { type: "clear-memory"; namespace?: string };
+
+export function WorkflowDataPanel({ workflowId, active }: WorkflowDataPanelProps) {
   const queryClient = useQueryClient();
   const baseId = useId();
   const [title, setTitle] = useState("");
@@ -45,22 +50,33 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   const [uploading, setUploading] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [uploadStatus, setUploadStatus] = useState<{ error: boolean; message: string } | null>(null);
-  const [confirmAction, setConfirmAction] = useState<
-    | { type: "delete-doc"; id: string; title: string }
-    | { type: "clear-memory"; namespace?: string }
-    | null
-  >(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const confirmOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const refreshButtonRef = useRef<HTMLButtonElement>(null);
+  const summaryRef = useRef<HTMLElement>(null);
 
-  const { data: docs = [], isLoading: docsLoading } = useQuery({
+  const openConfirm = (opener: HTMLButtonElement, action: ConfirmAction) => {
+    confirmOpenerRef.current = opener;
+    setConfirmAction(action);
+  };
+
+  const docsQuery = useQuery({
     queryKey: queryKeys.workflowKnowledge(workflowId),
     queryFn: () => api.listKnowledge(workflowId),
+    enabled: active,
   });
+  const { data: docs = [], isLoading: docsLoading } = docsQuery;
   const mediaDocs = docs as MediaDocument[];
-  const { data: memoryData, isLoading: memoryLoading } = useQuery({
+  const docsLoadFailed = docsQuery.isError || (docsQuery.isPending && docsQuery.isFetched);
+  const memoryQuery = useQuery({
     queryKey: queryKeys.workflowMemory(workflowId),
     queryFn: () => api.getWorkflowMemory(workflowId),
+    enabled: active,
   });
-  const memory = memoryData?.namespaces || {};
+  const memoryLoading = memoryQuery.isPending && !memoryQuery.isFetched;
+  const memoryLoadFailed = memoryQuery.isError || (memoryQuery.isPending && memoryQuery.isFetched);
+  const memoryCountUnknown = memoryLoading || memoryLoadFailed;
+  const memory = memoryQuery.data?.namespaces || {};
   const loading = docsLoading || memoryLoading;
 
   const refresh = async () => {
@@ -180,20 +196,24 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
   const handleDeleteDoc = async (id: string) => {
     try {
       await api.deleteKnowledge(workflowId, id);
+      confirmOpenerRef.current = null;
       await queryClient.invalidateQueries({ queryKey: queryKeys.workflowKnowledge(workflowId) });
       toast.success("Document removed");
-    } catch {
+    } catch (error) {
       toast.error("Failed to delete document");
+      throw error;
     }
   };
 
   const handleClearMemory = async (namespace?: string) => {
     try {
       await api.clearWorkflowMemory(workflowId, namespace);
+      confirmOpenerRef.current = null;
       await refresh();
       toast.success(namespace ? `Cleared namespace "${namespace}"` : "Cleared all memory");
-    } catch {
+    } catch (error) {
       toast.error("Failed to clear memory");
+      throw error;
     }
   };
 
@@ -206,26 +226,29 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
 
   return (
     <div className="space-y-6">
-      <InspectorSection
-        title="Workflow data"
-        action={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={refresh}
-            disabled={loading}
-            aria-label="Refresh workflow data"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </Button>
-        }
-      >
-        <PanelStatGrid>
-          <PanelStat label="Docs" value={docs.length} />
-          <PanelStat label="Embedded" value={embeddedDocs} />
-          <PanelStat label="Memory" value={memoryKeyCount} />
-        </PanelStatGrid>
-      </InspectorSection>
+      <section ref={summaryRef} tabIndex={-1} aria-label="Workflow data summary">
+        <InspectorSection
+          title="Workflow data"
+          action={
+            <Button
+              ref={refreshButtonRef}
+              variant="ghost"
+              size="icon-sm"
+              onClick={refresh}
+              disabled={loading}
+              aria-label="Refresh workflow data"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </Button>
+          }
+        >
+          <PanelStatGrid>
+            <PanelStat label="Docs" value={docsLoadFailed ? "—" : docs.length} />
+            <PanelStat label="Embedded" value={docsLoadFailed ? "—" : embeddedDocs} />
+            <PanelStat label="Memory" value={memoryCountUnknown ? "—" : memoryKeyCount} />
+          </PanelStatGrid>
+        </InspectorSection>
+      </section>
 
       <Card className="overflow-hidden p-0">
         <CardHeader className="bg-surface-input/80 shadow-sheen">
@@ -236,9 +259,11 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <CardTitle>Knowledge base</CardTitle>
-                <Badge variant="outline" className="ml-auto px-2 py-0.5 text-2xs">
-                  {docs.length} docs
-                </Badge>
+                {!docsLoadFailed && (
+                  <Badge variant="outline" className="ml-auto px-2 py-0.5 text-2xs">
+                    {docs.length} docs
+                  </Badge>
+                )}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
                 Indexed for this workflow. Shared libraries, chunking, and hybrid retrieval live on the{" "}
@@ -251,8 +276,15 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          {docsLoading && docs.length === 0 ? (
+          {docsLoading && !docsLoadFailed ? (
             <LoadingState variant="list" label="Loading documents…" />
+          ) : (
+            <>
+          {docsLoadFailed ? (
+            <InlineQueryError
+              message="Couldn't load knowledge documents"
+              onRetry={() => void docsQuery.refetch({ cancelRefetch: false })}
+            />
           ) : (
             <>
         <Button
@@ -270,6 +302,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
         {docs.length > 0 ? (
           <VirtualList
             items={mediaDocs}
+            getItemKey={(doc) => doc.id}
             itemHeight={72}
             maxHeight={240}
             className="space-y-2"
@@ -298,20 +331,11 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                     </p>
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted">{doc.text}</p>
                   </div>
-                  <button
-                    type="button"
+                  <RowDeleteButton
                     aria-label={`Delete ${doc.title || "document"}`}
-                    onClick={() =>
-                      setConfirmAction({
-                        type: "delete-doc",
-                        id: doc.id,
-                        title: doc.title || "Untitled",
-                      })
-                    }
-                    className="shrink-0 opacity-0 transition group-hover:opacity-100"
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-muted hover:text-destructive" />
-                  </button>
+                    onClick={(event) => openConfirm(event.currentTarget, { type: "delete-doc", id: doc.id })}
+                    className="shrink-0 p-0 [@media(hover:none)]:p-1.5 [&>svg]:size-3.5"
+                  />
                 </div>
               </div>
             )}
@@ -325,6 +349,8 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
             className="border-dashed bg-background py-6"
           />
         )}
+            </>
+          )}
 
         <details className="group rounded-lg border border-dashed border-border bg-background/60">
           <summary className="focus-ring flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
@@ -434,7 +460,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
               <div className="flex items-center gap-2">
                 <CardTitle>Persistent memory</CardTitle>
                 <Badge variant="outline" className="ml-auto px-2 py-0.5 text-2xs">
-                  {memoryNamespaces.length} namespaces
+                  {memoryCountUnknown ? "—" : memoryNamespaces.length} namespaces
                 </Badge>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -445,8 +471,13 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          {memoryLoading && !memoryData ? (
+          {memoryLoading ? (
             <LoadingState variant="list" label="Loading memory…" />
+          ) : memoryLoadFailed ? (
+            <InlineQueryError
+              message="Couldn't load persisted memory"
+              onRetry={() => void memoryQuery.refetch({ cancelRefetch: false })}
+            />
           ) : (
             <>
         {memoryNamespaces.length === 0 ? (
@@ -468,7 +499,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
                   </Badge>
                   <button
                     type="button"
-                    onClick={() => setConfirmAction({ type: "clear-memory", namespace: ns })}
+                    onClick={(event) => openConfirm(event.currentTarget, { type: "clear-memory", namespace: ns })}
                     className="text-2xs text-muted hover:text-destructive"
                   >
                     Clear
@@ -492,7 +523,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
             variant="outline"
             size="sm"
             className="w-full"
-            onClick={() => setConfirmAction({ type: "clear-memory" })}
+            onClick={(event) => openConfirm(event.currentTarget, { type: "clear-memory" })}
           >
             Clear all memory
           </Button>
@@ -506,6 +537,19 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
         open={confirmAction !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmAction(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = confirmOpenerRef.current;
+          confirmOpenerRef.current = null;
+          const refreshButton = refreshButtonRef.current;
+          const target = opener?.isConnected
+            ? opener
+            : refreshButton && !refreshButton.disabled
+              ? refreshButton
+              : summaryRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
         title={
           confirmAction?.type === "delete-doc"
@@ -528,6 +572,7 @@ export function WorkflowDataPanel({ workflowId }: WorkflowDataPanelProps) {
           confirmAction?.type === "delete-doc" ? "Deleting document…" : "Clearing…"
         }
         variant="destructive"
+        preserveConfirmFocus
         onConfirm={async () => {
           if (!confirmAction) return;
           if (confirmAction.type === "delete-doc") {

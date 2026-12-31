@@ -95,7 +95,6 @@ class NodeNotFoundError(Exception):
 # ---------------------------------------------------------------------------
 
 
-from app.services.workflow_versions import draft_version
 def get_user_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.Workflow:
     workflow = (
         db.query(models.Workflow)
@@ -108,8 +107,11 @@ def get_user_workflow(db: Session, workflow_id: UUID, user_id: UUID) -> models.W
 
 
 def latest_graph(db: Session, workflow_id: UUID) -> dict:
-    """Return the graph addressed by the workflow's explicit draft pointer."""
-    version = draft_version(db, workflow_id)
+    """The graph the canvas edits: the draft, not an unadopted repair candidate."""
+    from app.services.draft_graph import authoring_version
+
+    workflow = db.get(models.Workflow, workflow_id)
+    version = authoring_version(db, workflow) if workflow is not None else None
     if not version:
         raise HTTPException(status_code=404, detail="Workflow has no versions")
     return version.graph_json or {"nodes": [], "edges": []}

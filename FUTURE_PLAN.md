@@ -2,7 +2,7 @@
 
 > **Vision:** The self-hosted, model-neutral workbench that runs the full loop — **Build → Guard → Grade → Operate** — on one canvas.
 >
-> **Re-baselined:** 2026-09-27, from [`docs/competitive-analysis-2026-09-27.md`](docs/competitive-analysis-2026-09-27.md) checked against the current tree. This file is the sequencing source of truth. `docs/ROADMAP.md` is the older parity list and still describes several gaps that have since shipped (LLM-judge evals, regression experiments, OTel export, online sampling).
+> **Re-baselined:** 2026-09-27, from [`docs/competitive-analysis-2026-09-27.md`](docs/competitive-analysis-2026-09-27.md). The baseline and implementation notes below record behavior at the time they were written. For current behavior, see the [README](README.md) and [architecture](docs/architecture.md). [ROADMAP.md](docs/ROADMAP.md) is the older parity list.
 
 ---
 
@@ -192,7 +192,11 @@ Hybrid retrieval and reranking remain the follow-on, after chunking is real. Who
 
 ### Next — release safety, fresh knowledge, and measured repair
 
-**Detailed designs proposed 2026-11-06; not implemented by these specifications:**
+**Detailed designs proposed 2026-11-06 (designs are not current API contracts):**
+
+Current status: eval-backed repair and release checks for repair-derived versions are
+implemented. This is not a general release-policy gate. Drive connection setup is
+scaffolded, but does not exchange authorization codes or sync documents from the UI.
 
 1. **[Quality-gated publishing](docs/superpowers/specs/2026-11-06-quality-gated-publishing-design.md)** — immutable candidate/evaluation evidence, server-enforced release policies, stale-check rejection, transactional publication, and shared safe evaluation infrastructure.
 2. **[Continuous knowledge-source sync](docs/superpowers/specs/2026-11-06-knowledge-source-sync-design.md)** — Google Drive as the first connector, incremental synchronization, immutable library/workflow knowledge revisions, freshness, and permission/deletion propagation.

@@ -611,6 +611,7 @@ async def _run_workflow(
     resume_plan: dict[str, Any] | None = None,
     session_history: list[dict[str, Any]] | None = None,
     resolved_manifest=None,
+    execution_read_only: bool = False,
 ) -> None:
     guardrail_results: dict[str, GuardrailResult] = {}
 
@@ -695,6 +696,8 @@ async def _run_workflow(
         graph_json = apply_model_override(graph_json, model_override)
 
     context_ref = workflow_context.to_dict()
+    if execution_read_only:
+        context_ref["_execution_read_only"] = True
     evidence_memory = (authoring_overrides or {}).get("_evidence_memory")
     if authoring_overrides and authoring_overrides.get("_release_pins"):
         context_ref.update(authoring_overrides["_release_pins"])
@@ -2297,6 +2300,7 @@ async def execute_run(run_id: uuid.UUID) -> None:
                     resume_plan=resume_plan,
                     session_history=session_history,
                     resolved_manifest=resolved_manifest,
+                    execution_read_only=evidence_mode,
                 )
             except BaseException as failure:
                 # Hard failures raise out of the span; the outer handlers persist

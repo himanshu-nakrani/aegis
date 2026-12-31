@@ -215,8 +215,8 @@ def test_revision_staging_is_not_visible_until_sealed(db, library):
         db, USER, document=document, name="Page", text="staged alpha", mime="text/plain",
         source_url=None, settings={},
     )
-    # Chunks exist, but no member/revision exposes them.
-    assert db.query(km.KnowledgeRevisionChunk).filter_by(document_version_id=version.id).count() > 0
+    # Version-owned chunks exist, but no member/revision exposes them before sealing.
+    assert db.query(models.KnowledgeDocument).filter_by(document_version_id=version.id).count() > 0
     assert db.query(km.KnowledgeRevision).filter_by(knowledge_base_id=base.id).count() == 0
     db.rollback()
     _, revision = _activate(db, base, source, document)

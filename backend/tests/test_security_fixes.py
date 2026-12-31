@@ -15,7 +15,7 @@ from app.services.observability_events import (
     unsubscribe_observability,
     _subscribers,
 )
-from app.services.regex_safety import validate_safe_regex
+from app.services.regex_safety import UnsafeRegexError, safe_search, validate_safe_regex
 from app.services.integrations import (
     _parameterize_query,
     _validate_postgres_connection_url,
@@ -128,6 +128,75 @@ def test_guardrail_rejects_unsafe_blocked_pattern():
     result = validate_content("hello", {"blocked_patterns": ["(a+)+"]})
     assert result.passed is False
     assert "pattern" in result.message.lower()
+
+
+def test_validate_safe_regex_rejects_adjacent_overlapping_quantifiers():
+    for pattern in ("a*a*a*a*a*b", r"\d+\w*x", ".*.*x", "[a-z]+[a-c]*!", r"(?s).+\n+$", r"\x61+a+b", r"(?i:[A-Z]+[a-z]+)", r"(?:[ÉÈÊ]+\w+)!", r"(?i)[é]+[É]+!"):
+        with pytest.raises(ValueError, match="catastrophic backtracking"):
+            validate_safe_regex(pattern)
+
+
+def test_validate_safe_regex_allows_disjoint_adjacent_quantifiers():
+    for pattern in (
+        r"[a-z]+\d+",
+        r"\w+\s*\w+",
+        r"\d+\.\d+",
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        r"sk-[A-Za-z0-9]{20,}",
+        r"\b\d{3}-\d{2}-\d{4}\b",
+        r"https?://\S+",
+        r"^.+\n+$",
+        r"(?a)\w+[é]+",
+        r"^\x20+\d+$",
+        r"\u00e9+\d+",
+        r"(?m)^(?:[A-Z]+[a-z]+)$",
+    ):
+        validate_safe_regex(pattern)
+
+
+def test_guardrail_catastrophic_pattern_returns_within_budget():
+    import time
+
+    start = time.monotonic()
+    result = validate_content("a" * 100_000, {"blocked_patterns": ["a*a*a*a*a*b"]})
+    assert result.passed is False
+    assert "invalid blocked pattern" in result.message.lower()
+    assert time.monotonic() - start < 1.0
+
+
+def test_safe_search_timeout_aborts_match_without_blocking_other_threads(monkeypatch):
+    import threading
+    import time
+
+    import app.services.regex_safety as rs
+
+    monkeypatch.setattr(rs, "REGEX_MATCH_TIMEOUT_SECONDS", 0.5)
+    ticks = [0]
+    stop = threading.Event()
+
+    def _ticker():
+        while not stop.is_set():
+            ticks[0] += 1
+            time.sleep(0.01)
+
+    ticker = threading.Thread(target=_ticker)
+    ticker.start()
+    start = time.monotonic()
+    try:
+        # Bypasses the static check on purpose: the runtime bound must hold alone.
+        with pytest.raises(UnsafeRegexError, match="time budget"):
+            safe_search("a*a*a*a*a*b|x+x+x+x+x+y", "x" * 20_000)
+    finally:
+        stop.set()
+        ticker.join()
+    assert time.monotonic() - start < 2.0
+    assert ticks[0] > 10
+
+
+def test_safe_search_keeps_normal_results():
+    assert safe_search(r"\d{3}-\d{4}", "call 555-1234 now").group(0) == "555-1234"
+    assert safe_search(r"(cat|dog)+", "hotdog") is not None
+    assert safe_search(r"^abc$", "xabc") is None
 
 
 def test_validate_embedding_rejects_non_finite_values():

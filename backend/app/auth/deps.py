@@ -28,7 +28,7 @@ def _resolve_api_token(
 
 def _api_key_user_map() -> dict[str, tuple[uuid.UUID, str]]:
     """Map api key -> (user_id, role). Values may be a bare uuid string or
-    {"user_id": "...", "role": "viewer"|"editor"}."""
+    {"user_id": "...", "role": "viewer"|"editor"|"admin"}."""
     raw = getattr(settings, "aegis_api_key_user_map", "") or ""
     if not raw:
         return {}
@@ -66,6 +66,16 @@ def role_from_api_key(token: str | None) -> str:
         return "editor"
     mapped = _api_key_user_map().get(token)
     return mapped[1] if mapped else "editor"
+
+
+def is_admin_api_key(token: str | None) -> bool:
+    """Instance operators: the root AEGIS_API_KEY (unless remapped) or a mapped "admin" key."""
+    if not token:
+        return False
+    mapped = _api_key_user_map().get(token)
+    if mapped is not None:
+        return mapped[1] == "admin"
+    return bool(settings.aegis_api_key) and token == settings.aegis_api_key
 
 
 def get_current_user_id(
@@ -108,6 +118,20 @@ def get_owner_user_id(
         request.headers.get("authorization"),
         request.headers.get("x-aegis-api-key"),
     )
-    if settings.auth_enabled and role_from_api_key(token) != "editor":
+    if settings.auth_enabled and role_from_api_key(token) not in {"editor", "admin"}:
         raise HTTPException(status_code=403, detail="Only workflow owners with an editor key can manage deployment credentials")
+    return user_id
+
+
+def get_admin_user_id(
+    request: Request,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+) -> uuid.UUID:
+    """Require an instance operator for settings that affect every user."""
+    token = _resolve_api_token(
+        request.headers.get("authorization"),
+        request.headers.get("x-aegis-api-key"),
+    )
+    if settings.auth_enabled and not is_admin_api_key(token):
+        raise HTTPException(status_code=403, detail="Only an admin key can change instance-wide settings")
     return user_id

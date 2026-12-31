@@ -90,19 +90,19 @@ Baseline combined coverage for modules targeted by this plan:
 
 ## 5. Implemented test files and observed defects
 
-Case counts include parametrization. Types are assigned by the dominant public seam; P0/P1 follows the risk definitions above. The 17 pre-existing cases in `test_agent_tools_runtime.py` are excluded from the new-case totals.
+Post-merge inventory; section 1 and the coverage table retain the historical pre-merge baseline. Case counts include parametrization. Types are assigned by the dominant public seam; P0/P1 follows the risk definitions above. The 17 pre-existing cases in `test_agent_tools_runtime.py` are excluded from the new-case totals.
 
 | File | New cases | Passed | Xfailed | Type counts (unit / integration / contract / e2e) | P0 / P1 |
 |---|---:|---:|---:|---|---|
 | `test_workflow_reliability_contract.py` | 32 | 10 | 22 | 22 / 8 / 0 / 2 | 9 / 23 |
 | `test_guardrail_eval_contract.py` | 18 | 15 | 3 | 11 / 7 / 0 / 0 | 7 / 11 |
-| `test_mcp_contract.py` | 25 | 9 | 16 | 3 / 2 / 20 / 0 | 7 / 18 |
+| `test_mcp_contract.py` | 25 | 12 | 13 | 3 / 2 / 20 / 0 | 7 / 18 |
 | `test_security_contract.py` | 21 | 4 | 17 | 1 / 13 / 7 / 0 | 15 / 6 |
-| `test_api_contract.py` | 259 | 254 | 5 | 0 / 9 / 250 / 0 | 244 / 15 |
+| `test_api_contract.py` | 277 | 272 | 5 | 0 / 9 / 268 / 0 | 262 / 15 |
 | `test_agent_tools_runtime.py` (4 additions) | 4 | 2 | 2 | 0 / 4 / 0 / 0 | 4 / 0 |
-| **Total** | **359** | **294** | **65** | **37 / 43 / 277 / 2** | **286 / 73** |
+| **Total** | **377** | **315** | **62** | **37 / 43 / 295 / 2** | **304 / 73** |
 
-The API total includes 119 registered mutating route/method pairs exercised twice (no key and viewer), for 238 auth contract cases. All passed. The complete modified ADK module independently reports 19 passed and 2 xfailed, including its 17 pre-existing passing cases.
+The API total includes 128 registered mutating route/method pairs exercised twice (no key and viewer), for 256 auth contract cases. All passed. The complete modified ADK module independently reports 19 passed and 2 xfailed, including its 17 pre-existing passing cases.
 
 ### Reproduced defect register
 
@@ -124,7 +124,6 @@ Every marker below was observed failing before the marker was added. Strict mark
 | `...::test_sdk_tool_cache_cannot_validate_deployment_b_with_deployment_a_schema` | 1 | Deployment B's call was validated using deployment A's cached same-named schema and reached invoke. |
 | `...::test_short_secret_cannot_leak_inside_a_cached_descriptor_schema` | 1 | The actual configured four-character secret `tiny`, embedded in `prefix-tiny-suffix`, was cached without an error. |
 | `...::test_undecryptable_mcp_secret_fails_during_credential_resolution` | 1 | Decryption failure became a blank secret and resolution returned successfully. |
-| `...::test_reserved_workflow_arguments_are_rejected_or_preserved` | 3 | Hosted `input`, `session_id`, and `tags` workflow values were silently omitted. |
 | `...::test_unsuccessful_terminal_invoke_is_an_mcp_error` | 2 | Failed and cancelled runs returned `isError=false`. |
 | `...::test_running_invoke_text_does_not_claim_completion` | 1 | Running text said `finished with status 'running'`. |
 | `...::test_stdio_bridge_sanitizes_invoke_errors[http_rejection]` | 1 | Raw non-200 response text returned the invoke-key canary. The transport-error control passes. |
@@ -150,8 +149,11 @@ Every marker below was observed failing before the marker was added. Strict mark
 - Deferred `block` now pins the documented post-run failure: threshold metrics fail the run after graph consumption; no pre-downstream cancellation contract is invented.
 - Fractional `tokens_per_run=1.5` acceptance is pinned. Owned empty policy has a separate clean-input success test; only missing/cross-tenant references remain xfailed.
 - No test rejects account-key-signed chat sessions; `test_chat_session_api_key_fallback_still_works` remains the pinned contract.
+- Remote changes fixed hosted reserved workflow arguments. All three cases passed unmarked, so their strict xfail and defect-register row were removed; the stdio bridge cases remain xfailed separately.
+- Child tests now seed an owner-scoped workflow/version. The tool-context control passes; the normal-child policy defect still reproduces with valid data and retains its original marker.
+- Sandbox fault injection scopes the 0.5s timeout only to the infinite call. Recovery still executes for real with both original assertions under the normal finite timeout; no test was skipped or deleted.
 
-### Slow new tests observed so far
+### Historical slow new tests observed during initial development
 
 Durations vary substantially with host load; the largest observed setup/call values are listed rather than hidden. Existing slow tests are separate.
 
@@ -191,7 +193,7 @@ export PYTHONPATH=/tmp/aegis-test-tools
 export PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export GOOGLE_API_KEY=test-key MAX_CONCURRENT_RUNS=10 AEGIS_LIVE_LLM_TESTS=0
 
-# Combined new tests (359) plus the 17 pre-existing ADK cases = 376 cases.
+# Combined new tests (377) plus the 17 pre-existing ADK cases = 394 cases.
 # Run twice with a different fresh DATABASE_URL each time.
 DATABASE_URL=sqlite:////tmp/aegis-new-run.db python -m pytest -q --durations=0 \
   tests/test_api_contract.py \
@@ -217,14 +219,22 @@ The single deselection is the pre-existing real-DNS test. No new test performs r
 
 | Check | Result |
 |---|---|
-| Combined final run 1 | **311 passed, 65 xfailed** in 69.07 s |
-| Combined final run 2 | **311 passed, 65 xfailed** in 63.58 s |
-| Full suite without coverage (diagnostic) | **2017 passed, 2 skipped, 1 deselected, 66 xfailed** in 258.94 s |
-| Full suite with branch coverage | **2017 passed, 2 skipped, 1 deselected, 66 xfailed** in 359.38 s |
+| Combined final run 1 | **332 passed, 62 xfailed** in 21.60 s |
+| Combined final run 2 | **332 passed, 62 xfailed** in 19.46 s |
+| Post-fix full backend suite | **2170 passed, 7 skipped, 1 deselected, 63 xfailed** in 254.58 s |
+| Fresh SQLite migration | Single head `044_dataset_case_ordinals`; passed in 13.02 s |
+| Disposable PostgreSQL migration + PostgreSQL-only tests | Migration passed; **5 passed** in 19.86 s total |
+| Frontend `typecheck` + `lint` | Passed in 41.10 s |
+| Frontend production `build` | Passed in 90.74 s |
+| Documentation site `site/render.py --check` | Passed |
 
-The combined total is 376 cases: 359 new cases plus 17 pre-existing ADK cases. The full total is 2,086 collected tests. The 66 full-suite xfails are 65 new reproduced defects plus the one pre-existing strict xfail. An earlier 25-minute coverage attempt timed out at 48% and is discarded, not counted as a result. The baseline publication-fixture failure did not recur; its cause remains undetermined.
+The combined total is 394 cases: 377 new cases plus 17 pre-existing ADK cases. The full total is 2,241 collected tests. The 63 full-suite xfails are 62 new reproduced defects plus the one pre-existing strict xfail. The first integrated run had 12 failures; event fixtures, rerank dispatch, child fixtures, FastAPI extras, strict XPASS markers, and the sandbox fault-injection fixture were corrected before this green run. No strict XPASS remains. The baseline publication-fixture failure did not recur.
 
-### Coverage delta
+Databases already stamped with the unpushed local `038_roadmap_completion` or `039_dataset_case_ordinals` IDs require an explicit backed-up upgrade/stamp procedure or rebuild; blind stamping is unsafe. Fresh SQLite and PostgreSQL chains do not have that legacy-state problem. Downgrade does not restore retired pointer/chunk tables or revisions minted by `backfill_all`.
+
+### Historical pre-merge coverage delta (d692818)
+
+These measurements compare only the original test-suite commit with baseline `52ebd0e`; the subsequent 517-commit merge is outside this coverage measurement.
 
 | Metric | Baseline | Final | Delta |
 |---|---:|---:|---:|
@@ -238,25 +248,24 @@ The combined total is 376 cases: 359 new cases plus 17 pre-existing ADK cases. T
 
 ### Slow tests and flakiness evidence
 
-- Final combined run 1 had three new calls over 1 s: no-LLM persistence (1.97 s), missing-identity tool approval (1.08 s), and repair pagination (1.06 s). Run 2 had no new call over 1 s.
-- The pre-existing ADK parallel-tool test took 5.14 s and 10.35 s in those runs and 4.20 s in the full coverage run.
-- **Every new test call was below 1 s in the final full-coverage run.** Earlier triage maxima remain recorded in section 5 rather than being hidden; host load caused substantial variance.
-- Identical pass/xfail counts in both final combined runs found no flaky outcome. No new test contains `sleep()`.
+- **Every new test call was below 1 s in both post-merge combined runs.** The only call over 1 s was the pre-existing ADK parallel-tool test: 1.35 s and 1.37 s.
+- Identical **332 passed / 62 xfailed** outcomes in both post-merge combined runs found no flaky outcome. No new test contains `sleep()`.
+- Historical pre-merge maxima remain recorded in section 5 rather than being hidden; host load caused substantial variance.
 
 ### Top 5 uncovered risks
 
-1. **Real Postgres and multi-process behavior:** CI proves migrations only. Worker capacity across processes, LISTEN/NOTIFY, approval delivery, JSONB tag parity, pgvector, and populated upgrades remain unverified.
-2. **Low-coverage execution and eval paths:** `eval_runner.py` remains 33.33%, `eval_preview.py` 30.77%, `api/run_repairs.py` 43.75% despite improvement, `job_queue.py` 53.59%, `release_engine.py` 53.94%, and `run_worker.py` 56.16%. Out-of-band model-call accounting also remains incomplete.
-3. **Reproduced defects remain open:** 65 new strict xfails cover tool-result guardrails, child plugin propagation, deferred-eval resume, credential fallback/encryption, MCP cache/body/origin behavior, redirect secrets, and pagination. These are documented defects, not passing behavior.
-4. **Schema and migration parity:** most tests use `create_all` plus an Alembic stamp. Nested credential-secret migration/downgrade, populated upgrades, and migrated-schema versus model-metadata parity remain open.
+1. **Real multi-process behavior:** fresh SQLite/PostgreSQL migrations and five PostgreSQL-only tests pass, but worker capacity across processes, LISTEN/NOTIFY, approval delivery, JSONB tag parity, and populated upgrades remain unverified.
+2. **Historical low-coverage execution and eval paths:** the pre-merge measurement recorded `eval_runner.py` 33.33%, `eval_preview.py` 30.77%, `api/run_repairs.py` 43.75%, `job_queue.py` 53.59%, `release_engine.py` 53.94%, and `run_worker.py` 56.16%. Out-of-band model-call accounting also remains incomplete.
+3. **Reproduced defects remain open:** 62 new strict xfails cover tool-result guardrails, child plugin propagation, deferred-eval resume, credential fallback/encryption, MCP cache/body/origin behavior, redirect secrets, and pagination. These are documented defects, not passing behavior.
+4. **Schema and migration depth:** fresh SQLite/PostgreSQL upgrades and metadata comparison pass. Old local revision IDs, nested credential-secret migration/downgrade, and populated upgrades still need explicit procedures and coverage.
 5. **Alternate surfaces and contracts:** frontend/CLI behavior lacks equivalent tests; off-HTTP MCP discovery, SDK-version-sensitive tool caches, allowlisted DNS rebinding, generic invoke visitor-session isolation, Slack replay policy, and per-process rate-limit semantics need explicit product decisions.
 
 ## 8. Explicit exclusions and P2 follow-ups
 
 1. **Real external systems:** live LLMs/judges, third-party MCP servers, public DNS, real Slack/SMTP/webhooks, and load/soak tests. Existing opt-in live tests remain opt-in.
-2. **Postgres runtime:** real multi-worker capacity, LISTEN/NOTIFY, approval delivery, JSONB tag parity, pgvector, and populated upgrades. CI currently proves migrations only. Add a dedicated Postgres behavioral job before these are P0/P1 executable tests.
-3. **Schema migration depth:** nested credential-secret migration/downgrade, populated duplicate-version repair, dataset backfills, and migrated-schema versus `create_all` parity.
-4. **Frontend/CLI:** component and browser e2e, CLI subprocess matrix, and frontend coverage. Existing frontend static gates are unchanged.
+2. **Postgres multi-process runtime:** real multi-worker capacity, LISTEN/NOTIFY, approval delivery, JSONB tag parity, and populated upgrades. Fresh migration and five PostgreSQL-only tests pass locally; add multi-process behavioral coverage before treating those paths as verified.
+3. **Schema migration depth:** databases stamped with old local `038_roadmap_completion`/`039_dataset_case_ordinals` need an explicit backed-up procedure or rebuild. Nested credential-secret migration/downgrade, populated duplicate-version repair, and dataset backfills remain follow-ups.
+4. **Frontend/CLI:** component and browser e2e, CLI subprocess matrix, and frontend coverage remain follow-ups. Merged frontend typecheck, lint, and production build pass.
 5. **Contract decisions requiring product input:** off-HTTP unscoped MCP discovery; generic invoke visitor-session isolation; Slack teamless events and replay deduplication; per-process rate-limit semantics; production boot requirements for auth/encryption; account-key chat fallback (already pinned by an existing test and will not be contradicted).
 6. **Performance and large data:** deep offsets, tied-timestamp/insert-during-pagination behavior, unbounded list endpoints, large schema/tool-count boundaries, and redirect/integration response-size soak tests.
 7. **Lower-priority hardening:** Presidio outage matrix, guardrail preview parity, compile-cache isolation, every out-of-band model-call token account, approval post-commit notification race, HMAC query-string integrity, and long-tool-name descriptor alignment.

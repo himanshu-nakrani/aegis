@@ -37,6 +37,7 @@ from app.services.knowledge_revisions import (
     activate_candidates,
     deny_document,
     deny_source,
+    get_pointer,
     stage_version,
     utcnow,
 )
@@ -909,10 +910,9 @@ def dispatch_source_sync(job_id: UUID, *, lease_token: UUID | None = None) -> di
         if source.config_generation != state.expected_config_generation or state.cancel_requested_at:
             db.rollback()
             raise ProviderError("sync_superseded", "The sync configuration changed or cancellation was requested", status=409)
-        active_pointer = db.query(km.KnowledgeRevisionPointer).filter(
-            km.KnowledgeRevisionPointer.user_id == source.user_id,
-            km.KnowledgeRevisionPointer.knowledge_base_id == source.knowledge_base_id,
-        ).first()
+        active_pointer = get_pointer(
+            db, source.user_id, knowledge_base_id=source.knowledge_base_id,
+        )
         previous_active_id = active_pointer.active_revision_id if active_pointer else None
         revision = activate_candidates(
             db, source.user_id, knowledge_base_id=source.knowledge_base_id,

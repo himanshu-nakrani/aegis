@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.services.deployments import DuplicateEventDelivery
 from app.services.executor import schedule_run
 from app.services.invoke_runner import create_event_run as _create_event_run
 from app.services.run_concurrency import schedule_committed_run
@@ -124,6 +125,10 @@ async def receive_event_webhook(
     )
     try:
         run_id, version_number = await asyncio.shield(create)
+    except DuplicateEventDelivery:
+        # Replayed or retried delivery: ack quietly (Slack keeps retrying
+        # non-2xx) and start no run.
+        return JSONResponse({"status": "duplicate"}, status_code=200)
     except asyncio.CancelledError:
         # to_thread is not cancellable — the commit still lands. Preserve the
         # pre-thread contract (a committed run always gets scheduled).

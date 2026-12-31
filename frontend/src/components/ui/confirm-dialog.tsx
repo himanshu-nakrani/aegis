@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Button } from "./button";
 import {
@@ -16,12 +16,14 @@ interface ConfirmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
-  description: string;
+  description: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   loadingLabel?: string;
   variant?: "default" | "destructive";
+  preserveConfirmFocus?: boolean;
   onConfirm: () => void | Promise<void>;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
 }
 
 export function ConfirmDialog({
@@ -33,11 +35,14 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   loadingLabel = "Working…",
   variant = "default",
+  preserveConfirmFocus = false,
   onConfirm,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
   const [loading, setLoading] = useState(false);
 
   const handleConfirm = async () => {
+    if (loading) return;
     setLoading(true);
     try {
       await onConfirm();
@@ -52,8 +57,15 @@ export function ConfirmDialog({
   const Icon = variant === "destructive" ? AlertTriangle : CheckCircle2;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // Escape, the close button and overlay clicks must not abandon a pending confirm.
+        if (!next && loading) return;
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pr-8">
           <span
             className={
@@ -65,7 +77,7 @@ export function ConfirmDialog({
           >
             <Icon className="size-5" />
           </span>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className="[overflow-wrap:anywhere]">{title}</DialogTitle>
           <DialogDescription className="col-start-2">{description}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -75,7 +87,9 @@ export function ConfirmDialog({
           <Button
             variant={variant === "destructive" ? "destructive" : "default"}
             onClick={handleConfirm}
-            disabled={loading}
+            disabled={loading && !preserveConfirmFocus}
+            aria-disabled={loading && preserveConfirmFocus ? true : undefined}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           >
             {loading ? loadingLabel : confirmLabel}
           </Button>

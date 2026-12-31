@@ -3,6 +3,7 @@ export const queryKeys = {
   workflow: (id: string) => ["workflow", id] as const,
   workflowVersions: (id: string) => ["workflow-versions", id] as const,
   workflowQuality: (id: string) => ["workflow-quality", id] as const,
+  workflowEvalHistory: (id: string) => ["workflow-eval-history", id] as const,
   workflowKnowledge: (id: string) => ["workflow-knowledge", id] as const,
   workflowMemory: (id: string) => ["workflow-memory", id] as const,
   datasets: (workflowId: string) => ["datasets", workflowId] as const,
@@ -28,7 +29,11 @@ export const queryKeys = {
   // MVP 2 read endpoints
   runTimeline: (runId: string) => ["run-timeline", runId] as const,
   run: (runId: string) => ["run", runId] as const,
+  runRepair: (repairId: string) => ["run-repair", repairId] as const,
+  repairContext: (repairId: string, selections: string[]) => ["repair-context", repairId, selections] as const,
+  repairValidationContext: (repairId: string) => ["repair-validation-context", repairId] as const,
   runLlmCalls: (runId: string) => ["run-llm-calls", runId] as const,
+  runRating: (runId: string) => ["run-rating", runId] as const,
   tracingConfig: ["tracing-config"] as const,
   deployDescriptor: (workflowId: string) => ["deploy-descriptor", workflowId] as const,
   observabilityDashboards: (filtersHash: string) =>
@@ -37,13 +42,16 @@ export const queryKeys = {
   runTrace: (runId: string) => ["run-trace", runId] as const,
   runSessions: ["run-sessions"] as const,
   sessionRuns: (sessionId: string) => ["session-runs", sessionId] as const,
-  traceSearch: (queryHash: string) => ["trace-search", queryHash] as const,
+  traceSearch: (queryHash: string, offset: number) =>
+    ["trace-search", queryHash, offset] as const,
   guardrailPolicies: ["guardrail-policies"] as const,
   guardrailPolicyTemplates: ["guardrail-policy-templates"] as const,
   guardrailViolations: (filtersHash: string) =>
     ["guardrail-violations", filtersHash] as const,
   trustDashboard: (filtersHash: string) => ["trust-dashboard", filtersHash] as const,
   annotationQueue: (filtersHash: string) => ["annotation-queue", filtersHash] as const,
+  /** The current user's review task for one run; under the queue prefix so queue invalidations refresh it. */
+  runReviewTask: (runId: string) => ["annotation-queue", "run", runId] as const,
   knowledgeBases: ["knowledge-bases"] as const,
   knowledgeDocuments: (id: string) => ["knowledge-documents", id] as const,
   playgroundRuns: ["playground-runs"] as const,

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Rocket } from "lucide-react";
+import { RefreshCw, Rocket } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,22 +16,24 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api, DeploymentCredential, DeploymentCredentialKind } from "@/lib/api";
+import { api, ApiRequestError, DeploymentCredential, DeploymentCredentialKind } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 /**
- * Detects the "no published version yet" case. The backend surfaces this as a
- * 409 whose detail message we can't read the status code of (request() throws a
- * plain Error with the detail string), so we match on the message shape.
+ * Detects the "no published version yet" case (HTTP 409 from the deploy
+ * descriptor endpoint).
  */
 function isNoPublishedVersion(error: unknown): boolean {
+  if (error instanceof ApiRequestError) {
+    return error.status === 409;
+  }
   if (!(error instanceof Error)) return false;
   const msg = error.message.toLowerCase();
   return (
     msg.includes("no published") ||
     msg.includes("not published") ||
-    msg.includes("publish") && msg.includes("first") ||
+    (msg.includes("publish") && msg.includes("first")) ||
     msg.includes("409")
   );
 }
@@ -73,19 +75,86 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
   return <p className="text-micro mb-1.5 text-subtle">{children}</p>;
 }
 
+function DeployTabList({ tab }: { tab: DeployTab }) {
+  const viewportRef = React.useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = React.useState({ left: false, right: false });
+
+  const updateClippedEdges = React.useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const left = viewport.scrollLeft > 1;
+    const right = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft > 1;
+    setClipped((previous) =>
+      previous.left === left && previous.right === right ? previous : { left, right }
+    );
+  }, []);
+
+  React.useEffect(() => {
+    const viewport = viewportRef.current;
+    const list = viewport?.firstElementChild;
+    if (!viewport || !list) return;
+
+    const observer = new ResizeObserver(updateClippedEdges);
+    observer.observe(viewport);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [updateClippedEdges]);
+
+  React.useEffect(() => {
+    const viewport = viewportRef.current;
+    const activeTab = viewport?.querySelector('[role="tab"][aria-selected="true"]');
+    if (!viewport || !activeTab) return;
+
+    const { left, right } = viewport.getBoundingClientRect();
+    const active = activeTab.getBoundingClientRect();
+    if (active.left < left) {
+      viewport.scrollBy({ left: active.left - left });
+    } else if (active.right > right) {
+      viewport.scrollBy({ left: active.right - right });
+    }
+  }, [tab]);
+
+  const maskImage = clipped.left || clipped.right
+    ? `linear-gradient(to right, ${clipped.left ? "transparent" : "black"}, black 16px, black calc(100% - 16px), ${clipped.right ? "transparent" : "black"})`
+    : undefined;
+
+  return (
+    <div className="px-5 pt-3">
+      <div
+        ref={viewportRef}
+        onScroll={updateClippedEdges}
+        className="scroll-thin overflow-x-auto"
+        style={{ maskImage, WebkitMaskImage: maskImage }}
+      >
+        <TabsList variant="line" className="w-full min-w-min justify-start [&>[role=tab]]:shrink-0">
+          <TabsTrigger value="curl">cURL</TabsTrigger>
+          <TabsTrigger value="endpoint">Endpoint</TabsTrigger>
+          <TabsTrigger value="webhook">Webhook</TabsTrigger>
+          <TabsTrigger value="mcp">MCP tool</TabsTrigger>
+          <TabsTrigger value="widget">Widget</TabsTrigger>
+        </TabsList>
+      </div>
+    </div>
+  );
+}
+
 function DeploySheetBody({ workflowId }: { workflowId: string }) {
   const publishedQuery = useQuery({
-    queryKey: [...queryKeys.deployDescriptor(workflowId), "published"],
+    queryKey: queryKeys.published(workflowId),
     queryFn: () => api.getPublished(workflowId),
-    staleTime: 0,
   });
+
+  const publishedVersionId = publishedQuery.isSuccess
+    ? publishedQuery.data.published_version_id
+    : null;
 
   const descriptorQuery = useQuery({
     queryKey: queryKeys.deployDescriptor(workflowId),
     queryFn: () => api.getDeployDescriptor(workflowId),
     // Only fetch the descriptor once we know something is published; otherwise
     // the descriptor endpoint 409s too.
-    enabled: !!publishedQuery.data?.published_version_id,
+    enabled: !!publishedVersionId,
     retry: false,
     staleTime: 0,
   });
@@ -122,7 +191,8 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
   // descriptor loads for a published workflow.
   const loading =
     publishedQuery.isLoading ||
-    (!!publishedQuery.data?.published_version_id && descriptorQuery.isLoading);
+    (publishedQuery.isSuccess && !publishedVersionId && publishedQuery.isFetching) ||
+    (!!publishedVersionId && descriptorQuery.isLoading);
 
   if (loading) {
     return (
@@ -136,10 +206,13 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     );
   }
 
-  // No published version — either getPublished says so, or the descriptor 409'd.
+  // No published version — only when getPublished succeeded with no version,
+  // or when the descriptor 409'd after a successful published lookup.
   const notPublished =
-    (!publishedQuery.isLoading && !publishedQuery.data?.published_version_id) ||
-    (descriptorQuery.isError && isNoPublishedVersion(descriptorQuery.error));
+    (publishedQuery.isSuccess && !publishedVersionId) ||
+    (!publishedQuery.isError &&
+      descriptorQuery.isError &&
+      isNoPublishedVersion(descriptorQuery.error));
 
   if (notPublished) {
     return (
@@ -154,15 +227,31 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     );
   }
 
-  // Descriptor failed for some other reason.
+  // Published lookup or descriptor failed.
   if (publishedQuery.isError || descriptorQuery.isError) {
-    const err = publishedQuery.error ?? descriptorQuery.error;
+    const failedQuery = publishedQuery.isError ? publishedQuery : descriptorQuery;
+    const err = failedQuery.error;
     return (
       <div className="flex-1 overflow-y-auto px-5 py-6">
         <EmptyState
           variant="error"
           title="Couldn’t load deploy details"
           description={err instanceof Error ? err.message : "Please try again."}
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={failedQuery.isFetching}
+              onClick={() => void failedQuery.refetch()}
+            >
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", failedQuery.isFetching && "animate-spin")}
+                aria-hidden="true"
+              />
+              {failedQuery.isFetching ? "Retrying…" : "Retry"}
+            </Button>
+          }
         />
       </div>
     );
@@ -194,7 +283,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
     <div className="flex flex-1 flex-col overflow-hidden">
       {/* Live status — the ONLY color in the sheet. */}
       <div className="flex items-center gap-2 border-b border-border px-5 py-3">
-        <Badge variant={descriptor.invoke_key_active || descriptor.webhook_secret_active || descriptor.chat_token_active ? "success" : "outline"} className="gap-1.5">
+        <Badge variant={descriptor.invoke_key_active || descriptor.webhook_secret_active || descriptor.chat_token_active ? "success" : "outline"} className="shrink-0 gap-1.5 whitespace-nowrap">
           <span
             className={cn("h-1.5 w-1.5 rounded-full", descriptor.invoke_key_active || descriptor.webhook_secret_active || descriptor.chat_token_active ? "bg-success" : "bg-muted")}
             aria-hidden="true"
@@ -203,7 +292,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
             ? versionNumber != null ? `Live v${versionNumber}` : "Live"
             : "Credentials required"}
         </Badge>
-        <span className="truncate font-mono text-xs text-muted tabular-nums">
+        <span className="min-w-0 truncate font-mono text-xs text-muted tabular-nums">
           {descriptor.method} {descriptor.invoke_path}
         </span>
       </div>
@@ -222,8 +311,8 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
                 ? descriptor.webhook_secret_active
                 : descriptor.chat_token_active;
           return (
-            <div key={kind} className="flex flex-wrap items-center gap-2">
-              <span className="mr-auto text-xs text-foreground">
+            <div key={kind} className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-xs text-foreground">
                 {kind === "invoke_key"
                   ? "Scoped invoke key"
                   : kind === "webhook_secret"
@@ -260,15 +349,7 @@ function DeploySheetBody({ workflowId }: { workflowId: string }) {
         onValueChange={(v) => setTab(v as DeployTab)}
         className="flex flex-1 flex-col gap-0 overflow-hidden"
       >
-        <div className="px-5 pt-3">
-          <TabsList variant="line" className="w-full justify-start">
-            <TabsTrigger value="curl">cURL</TabsTrigger>
-            <TabsTrigger value="endpoint">Endpoint</TabsTrigger>
-            <TabsTrigger value="webhook">Webhook</TabsTrigger>
-            <TabsTrigger value="mcp">MCP tool</TabsTrigger>
-            <TabsTrigger value="widget">Widget</TabsTrigger>
-          </TabsList>
-        </div>
+        <DeployTabList tab={tab} />
 
         <div className="flex-1 overflow-y-auto px-5 pb-6 pt-4">
           <TabsContent value="curl" className="space-y-1.5">
@@ -365,7 +446,7 @@ export function DeploySheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full gap-0 p-0 sm:max-w-md"
+        className="w-full gap-0 p-0 max-sm:data-[side=right]:w-full sm:max-w-md"
         aria-describedby={undefined}
       >
         <SheetHeader className="px-5">

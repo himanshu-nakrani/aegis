@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw, Server, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -211,7 +211,7 @@ function MCPServerForm() {
   );
 }
 
-function MCPServerRow({ credential, onDelete }: { credential: Credential; onDelete: () => void }) {
+function MCPServerRow({ credential, onDelete }: { credential: Credential; onDelete: (opener: HTMLButtonElement) => void }) {
   const queryClient = useQueryClient();
   const tools = useQuery({ queryKey: queryKeys.mcpCredentialTools(credential.id), queryFn: () => api.getMCPCredentialTools(credential.id), retry: false });
   const discover = useMutation({
@@ -247,7 +247,7 @@ function MCPServerRow({ credential, onDelete }: { credential: Credential; onDele
             <RefreshCw className={`h-3.5 w-3.5 ${discover.isPending ? "animate-spin" : ""}`} aria-hidden />
             {discover.isPending ? "Discovering…" : "Refresh tools"}
           </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={discover.isPending} onClick={onDelete} aria-label={`Delete MCP server ${credential.name}`}>
+          <Button type="button" size="sm" variant="ghost" disabled={discover.isPending} onClick={(event) => onDelete(event.currentTarget)} aria-label={`Delete MCP server ${credential.name}`}>
             <Trash2 className="h-4 w-4" aria-hidden />
           </Button>
         </div>
@@ -290,6 +290,9 @@ export function MCPServersPanel({ id }: { id?: string }) {
   const queryClient = useQueryClient();
   const [deleteTarget, setDeleteTarget] = useState<Credential | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addServerSummaryRef = useRef<HTMLElement>(null);
+  const deletePendingRef = useRef(false);
   const credentials = useQuery({ queryKey: queryKeys.credentials, queryFn: api.listCredentials });
   const servers = credentials.data?.filter((credential) => credential.type === "mcp") || [];
   return (
@@ -306,12 +309,22 @@ export function MCPServersPanel({ id }: { id?: string }) {
           <EmptyState compact icon={Server} title="No MCP servers" description="Add a server to connect its tools." />
         ) : (
           <ul className="divide-y divide-border">
-            {servers.map((credential) => <MCPServerRow key={credential.id} credential={credential} onDelete={() => { setDeleteError(null); setDeleteTarget(credential); }} />)}
+            {servers.map((credential) => (
+              <MCPServerRow
+                key={credential.id}
+                credential={credential}
+                onDelete={(opener) => {
+                  deleteButtonRef.current = opener;
+                  setDeleteError(null);
+                  setDeleteTarget(credential);
+                }}
+              />
+            ))}
           </ul>
         )}
         {deleteError && <p role="alert" className="text-xs text-destructive">{deleteError}</p>}
         <details className="border-t border-border pt-3">
-          <summary className="focus-ring flex cursor-pointer list-none items-center gap-2 rounded-md px-2 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover [&::-webkit-details-marker]:hidden">
+          <summary ref={addServerSummaryRef} className="focus-ring flex cursor-pointer list-none items-center gap-2 rounded-md px-2 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover [&::-webkit-details-marker]:hidden">
             <Plus className="h-3.5 w-3.5 text-muted" aria-hidden />
             Add MCP server
           </summary>
@@ -320,13 +333,26 @@ export function MCPServersPanel({ id }: { id?: string }) {
           </div>
         </details>
       </div>
-      <ConfirmDialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+      <ConfirmDialog open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletePendingRef.current) setDeleteTarget(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = deleteButtonRef.current;
+          deleteButtonRef.current = null;
+          const target = opener?.isConnected ? opener : addServerSummaryRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
+        }}
         title="Delete MCP server?" description="Agents using this server credential will no longer be able to call its tools. This cannot be undone."
         confirmLabel="Delete MCP server" loadingLabel="Deleting server…" variant="destructive"
         onConfirm={async () => {
           if (!deleteTarget) return;
+          deletePendingRef.current = true;
           try {
             await api.deleteCredential(deleteTarget.id);
+            deleteButtonRef.current = null;
             queryClient.removeQueries({ queryKey: queryKeys.mcpCredentialTools(deleteTarget.id) });
             await queryClient.invalidateQueries({ queryKey: queryKeys.credentials });
             setDeleteError(null);
@@ -335,6 +361,8 @@ export function MCPServersPanel({ id }: { id?: string }) {
             const message = mcpErrorMessage(failure, "Could not delete this MCP server. Check your permissions and try again.");
             setDeleteError(message);
             toast.error(message);
+          } finally {
+            deletePendingRef.current = false;
           }
         }} />
     </SectionCard>

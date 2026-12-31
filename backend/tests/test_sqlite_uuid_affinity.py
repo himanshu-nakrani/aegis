@@ -21,8 +21,8 @@ ALEMBIC_CFG = BACKEND_DIR / "alembic.ini"
 DEFAULT_DEV_USER = "00000000-0000-0000-0000-000000000001"
 
 
-def _upgrade(tmp_path: Path) -> Path:
-    """Run `alembic upgrade head` against a scratch file. env.py resolves the
+def _upgrade(tmp_path: Path, target: str = "head") -> Path:
+    """Run `alembic upgrade` against a scratch file. env.py resolves the
     URL from the settings singleton, not from this Config — override it and
     restore afterward."""
     db_path = tmp_path / "migrated.db"
@@ -33,7 +33,7 @@ def _upgrade(tmp_path: Path) -> Path:
     original = settings.database_url
     settings.database_url = f"sqlite:///{db_path}"
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, target)
     finally:
         settings.database_url = original
     return db_path
@@ -95,6 +95,31 @@ def test_fresh_alembic_build_declares_uuid_columns_as_char32(tmp_path):
         assert {r[1]: r[2].upper() for r in wr}["id"] == "CHAR(32)"
     finally:
         conn.close()
+
+
+def test_session_origin_migration_stamps_only_existing_session_rows(tmp_path):
+    db_path = _upgrade(tmp_path, "040_repair_mutation_receipts")
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO workflow_runs (id, workflow_version_id, status, input_text, session_id) "
+            "VALUES (?, ?, 'completed', '', ?)",
+            [("prior-session", "version", "raw-key"), ("no-session", "version", None)],
+        )
+
+    _upgrade(tmp_path, "041_run_session_origin")
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO workflow_runs (id, workflow_version_id, status, input_text, session_id) "
+            "VALUES ('later-session', 'version', 'completed', '', 'raw-key')"
+        )
+        assert conn.execute(
+            "SELECT id, session_origin FROM workflow_runs ORDER BY id"
+        ).fetchall() == [
+            ("later-session", None),
+            ("no-session", None),
+            ("prior-session", "legacy"),
+        ]
 
 
 def test_revision_021_repairs_int_stored_uuid(tmp_path):

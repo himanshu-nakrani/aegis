@@ -381,14 +381,6 @@ def test_undecryptable_mcp_secret_fails_during_credential_resolution(monkeypatch
     ],
 )
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT: hosted MCP reserves input/session_id/tags as control fields even "
-        "when the advertised workflow schema declares them as input fields. All "
-        "three reproduced calls silently omitted the reserved workflow value."
-    ),
-)
 async def test_reserved_workflow_arguments_are_rejected_or_preserved(
     monkeypatch, reserved, value
 ):

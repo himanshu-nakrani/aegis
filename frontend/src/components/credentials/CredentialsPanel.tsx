@@ -1,8 +1,8 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Row } from "@/components/ui/row";
@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingState } from "@/components/ui/loading-state";
+import { RowDeleteButton } from "@/components/ui/row-delete-button";
 import { SectionCard } from "@/components/ui/section-card";
 import {
   Select,
@@ -88,10 +89,11 @@ export function CredentialsPanel() {
   const [credConfig, setCredConfig] = useState<Record<string, string>>({});
   const [savingCred, setSavingCred] = useState(false);
   const [credentialFormOpen, setCredentialFormOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteTargetName, setDeleteTargetName] = useState<string | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addCredentialButtonRef = useRef<HTMLButtonElement>(null);
+  const deletePendingRef = useRef(false);
   const [credFieldErrors, setCredFieldErrors] = useState<Record<string, string>>({});
   const baseId = useId();
   const fieldId = (name: string) => `${baseId}-${name}`;
@@ -160,12 +162,17 @@ export function CredentialsPanel() {
   };
 
   const handleDeleteCredential = async (id: string) => {
+    deletePendingRef.current = true;
     try {
       await api.deleteCredential(id);
+      deleteButtonRef.current = null;
       await queryClient.invalidateQueries({ queryKey: queryKeys.credentials });
       toast.success("Credential deleted");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to delete credential");
+      throw err;
+    } finally {
+      deletePendingRef.current = false;
     }
   };
 
@@ -184,26 +191,31 @@ export function CredentialsPanel() {
   return (
     <div className="space-y-6">
       <SectionCard
-        title="Saved credentials"
+        title={
+          <>
+            Saved credentials
+            {!isLoading && (
+              <span className="font-normal text-muted tabular-nums">
+                {` · ${providerAndIntegrationCredentials.length}`}
+              </span>
+            )}
+          </>
+        }
         description="Credentials for integration and provider steps."
         flush
         actions={
-          <>
-            <span className="font-mono text-2xs text-muted tabular-nums">
-              {providerAndIntegrationCredentials.length}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              aria-expanded={credentialFormOpen}
-              aria-controls={fieldId("create-credential")}
-              onClick={() => setCredentialFormOpen((open) => !open)}
-              className="gap-1.5"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-              {credentialFormOpen ? "Cancel" : "Add credential"}
-            </Button>
-          </>
+          <Button
+            ref={addCredentialButtonRef}
+            type="button"
+            size="sm"
+            aria-expanded={credentialFormOpen}
+            aria-controls={fieldId("create-credential")}
+            onClick={() => setCredentialFormOpen((open) => !open)}
+            className="gap-1.5"
+          >
+            {!credentialFormOpen && <Plus className="h-3.5 w-3.5" aria-hidden />}
+            {credentialFormOpen ? "Cancel" : "Add credential"}
+          </Button>
         }
       >
         {isLoading ? (
@@ -237,14 +249,15 @@ export function CredentialsPanel() {
                     </span>
                   )}
                 </Row>
-                <button
-                  type="button"
+                <RowDeleteButton
                   aria-label={`Delete credential ${cred.name}`}
-                  onClick={() => setDeleteTarget({ id: cred.id, name: cred.name })}
-                  className="focus-ring absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                  onClick={(event) => {
+                    deleteButtonRef.current = event.currentTarget;
+                    setDeleteTargetId(cred.id);
+                    setDeleteTargetName(cred.name);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2"
+                />
               </li>
             ))}
           </ul>
@@ -256,13 +269,21 @@ export function CredentialsPanel() {
           title="New credential"
           description="Secrets are encrypted at rest when APP_ENCRYPTION_KEY is set on the backend."
         >
-          <div className="space-y-3">
+          <form
+            className="space-y-3"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreateCredential();
+            }}
+          >
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor={fieldId("cred-name")}>Name</Label>
                 <Input
                   id={fieldId("cred-name")}
                   value={credName}
+                  readOnly={savingCred}
                   onChange={(e) => setCredName(e.target.value)}
                   placeholder="slack_default"
                   autoComplete="off"
@@ -272,6 +293,7 @@ export function CredentialsPanel() {
                 <Label htmlFor={fieldId("cred-type")}>Type</Label>
                 <Select
                   value={credType}
+                  disabled={savingCred}
                   onValueChange={(value) => {
                     setCredType(value as ProviderOrIntegrationCredentialType);
                     setCredConfig({});
@@ -311,6 +333,7 @@ export function CredentialsPanel() {
                       id={fid}
                       type={field.secret ? "password" : "text"}
                       value={credConfig[field.key] || ""}
+                      readOnly={savingCred}
                       onChange={(e) =>
                         setCredConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
                       }
@@ -325,34 +348,42 @@ export function CredentialsPanel() {
               })}
             </div>
             <Button
-              type="button"
+              type="submit"
               size="sm"
-              onClick={handleCreateCredential}
               disabled={savingCred}
               className="w-full gap-1.5 sm:w-auto"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden />
               {savingCred ? "Saving…" : "Save credential"}
             </Button>
-          </div>
+          </form>
         </SectionCard>
       </div>
 
       <MCPServersPanel />
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={deleteTargetId !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open && !deletePendingRef.current) setDeleteTargetId(null);
         }}
-        title="Delete credential?"
+        onCloseAutoFocus={(event) => {
+          const opener = deleteButtonRef.current;
+          deleteButtonRef.current = null;
+          const target = opener?.isConnected ? opener : addCredentialButtonRef.current;
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
+        }}
+        title={deleteTargetName !== null ? `Delete credential “${deleteTargetName}”?` : "Delete credential?"}
         description="This will break any workflow that uses this credential. The change cannot be undone."
-        confirmLabel={deleteTarget ? `Delete credential '${deleteTarget.name}'` : "Delete"}
+        confirmLabel="Delete credential"
         loadingLabel="Deleting credential…"
         variant="destructive"
+        preserveConfirmFocus
         onConfirm={async () => {
-          if (!deleteTarget) return;
-          await handleDeleteCredential(deleteTarget.id);
+          if (!deleteTargetId) return;
+          await handleDeleteCredential(deleteTargetId);
         }}
       />
     </div>

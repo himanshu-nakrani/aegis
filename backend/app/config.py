@@ -176,6 +176,13 @@ class Settings(BaseSettings):
     multimodal_max_bytes: int = Field(default=25 * 1024 * 1024, ge=1024)
     plugin_marketplace_enabled: bool = True
 
+    # Google Drive knowledge connector. Stays off until an operator sets a
+    # dedicated OAuth client. Missing encryption or auth still refuses setup.
+    knowledge_drive_enabled: bool = False
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
+    google_oauth_redirect_uri: str = ""
+
 
 settings = Settings()
 

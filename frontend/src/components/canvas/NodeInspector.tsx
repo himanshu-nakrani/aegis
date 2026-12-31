@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import { useReducedMotionStrict } from "@/components/motion";
 import {
@@ -47,7 +48,8 @@ import {
 } from "@/components/ui/select";
 import { TagInput } from "@/components/ui/tag-input";
 import { Textarea } from "@/components/ui/textarea";
-import { api, type CompareVariantResult, type PromptDetail, type PromptSummary } from "@/lib/api";
+import { api, type CompareVariantResult, type PromptDetail } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 import { WorkflowGuardrailField } from "@/components/canvas/WorkflowGuardrailField";
 import {
   NodeDataSection,
@@ -67,7 +69,6 @@ import { isEditableTarget } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import type {
   ConditionOperator,
-  EvalPreset,
   EvalType,
   GuardrailFailBehavior,
   GuardrailMode,
@@ -135,10 +136,7 @@ function FieldError({ message }: { message?: string }) {
 }
 
 /**
- * The inspector's reference lists (credentials, eval rubrics, sub-workflows)
- * are plain fetches rather than queries. A failed load used to be swallowed,
- * leaving the picker silently empty — which a user reads as "I have none
- * saved". Say so, and offer a retry rather than forcing a page reload.
+ * Distinguish a failed reference load from an empty picker and offer a retry.
  */
 function ReferenceLoadHint({ label, onRetry }: { label: string; onRetry: () => void }) {
   return (
@@ -1392,82 +1390,72 @@ export function NodeInspector({
   onUpdatePinnedOutput,
 }: NodeInspectorProps) {
   const reduce = useReducedMotionStrict();
-  const [evalPresets, setEvalPresets] = useState<EvalPreset[]>([]);
-  const [prompts, setPrompts] = useState<PromptSummary[]>([]);
-  const [knowledgeBases, setKnowledgeBases] = useState<Array<{ id: string; name: string }>>([]);
+  const nodeType = nodeId ? data?.nodeType : undefined;
+  const showModelFields =
+    nodeType === "supervisor" ||
+    nodeType === "agent" ||
+    nodeType === "router" ||
+    nodeType === "classifier" ||
+    nodeType === "summarizer" ||
+    nodeType === "translator" ||
+    nodeType === "extractor" ||
+    nodeType === "evaluation";
+  const showGuardrailModelFields =
+    nodeType === "guardrail" &&
+    ["llm", "prompt_injection", "moderation"].includes(data?.rules?.guardrail_type || "rules");
+  const showEvalRubric = nodeType === "evaluation" && (data?.evalType || "llm") === "llm";
+  const evalPresetsQuery = useQuery({
+    queryKey: queryKeys.evalPresets,
+    queryFn: api.listEvalPresets,
+    enabled: showEvalRubric,
+  });
+  const credentialsQuery = useQuery({
+    queryKey: queryKeys.credentials,
+    queryFn: api.listCredentials,
+    enabled:
+      nodeType === "agent" ||
+      nodeType === "integration" ||
+      nodeType === "human_approval" ||
+      (showModelFields && getProvider(data?.provider).needsCredential) ||
+      (showGuardrailModelFields && getProvider(data?.rules?.guardrail_provider).needsCredential),
+  });
+  const workflowsQuery = useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: api.listWorkflows,
+    enabled: nodeType === "sub_workflow" || nodeType === "iteration",
+  });
+  const { data: prompts = [] } = useQuery({
+    queryKey: queryKeys.prompts,
+    queryFn: api.listPrompts,
+    enabled: nodeType === "agent" || nodeType === "supervisor",
+  });
+  const knowledgeBasesQuery = useQuery({
+    queryKey: queryKeys.knowledgeBases,
+    queryFn: api.listKnowledgeBases,
+    enabled: nodeType === "kb_retrieve" && data?.kbSource === "library",
+  });
+  const { data: evalPresets = [] } = evalPresetsQuery;
+  const { data: credentials = [] } = credentialsQuery;
+  const { data: workflows = [] } = workflowsQuery;
+  const { data: knowledgeBases = [] } = knowledgeBasesQuery;
+  const knowledgeBasesStatus = knowledgeBasesQuery.isPending
+    ? "loading"
+    : knowledgeBasesQuery.isError
+      ? "error"
+      : "loaded";
+
   const [schemaText, setSchemaText] = useState("");
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [promptDetails, setPromptDetails] = useState<Record<string, PromptDetail>>({});
-  const [credentials, setCredentials] = useState<Array<{ id: string; name: string; type: string }>>([]);
-  const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
+  const [promptDetailError, setPromptDetailError] = useState<Record<string, boolean>>({});
+  const [promptDetailReloadKey, setPromptDetailReloadKey] = useState(0);
+  const retryPromptDetail = () => setPromptDetailReloadKey((key) => key + 1);
   const [compareOpen, setCompareOpen] = useState(false);
-  const [referenceLoadError, setReferenceLoadError] = useState<{
-    evalPresets: boolean;
-    credentials: boolean;
-    workflows: boolean;
-  }>({ evalPresets: false, credentials: false, workflows: false });
-  const [referenceReloadKey, setReferenceReloadKey] = useState(0);
-  const retryReferenceLoad = () => setReferenceReloadKey((key) => key + 1);
 
   // Compare mode is per-node; close it whenever the selection changes.
   useEffect(() => {
     setCompareOpen(false);
   }, [nodeId]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const mark = (key: "evalPresets" | "credentials" | "workflows", failed: boolean) => {
-      if (cancelled) return;
-      setReferenceLoadError((prev) => (prev[key] === failed ? prev : { ...prev, [key]: failed }));
-    };
-
-    api
-      .listEvalPresets()
-      .then((rows) => {
-        if (cancelled) return;
-        setEvalPresets(rows);
-        mark("evalPresets", false);
-      })
-      .catch(() => mark("evalPresets", true));
-    api
-      .listCredentials()
-      .then((rows) => {
-        if (cancelled) return;
-        setCredentials(rows);
-        mark("credentials", false);
-      })
-      .catch(() => mark("credentials", true));
-    api
-      .listWorkflows()
-      .then((rows) => {
-        if (cancelled) return;
-        setWorkflows(rows.map((w) => ({ id: w.id, name: w.name })));
-        mark("workflows", false);
-      })
-      .catch(() => mark("workflows", true));
-    api
-      .listPrompts()
-      .then((rows) => {
-        if (cancelled) return;
-        setPrompts(rows);
-      })
-      .catch(() => {
-        /* prompt registry picker degrades to inline-only */
-      });
-    api
-      .listKnowledgeBases()
-      .then((rows) => {
-        if (cancelled) return;
-        setKnowledgeBases(rows.map((row) => ({ id: row.id, name: row.name })));
-      })
-      .catch(() => {
-        /* library picker degrades to inline and workflow sources */
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [referenceReloadKey]);
 
   useEffect(() => {
     const schema = data?.outputSchema;
@@ -1482,9 +1470,13 @@ export function NodeInspector({
 
   // Lazy-load a prompt's versions the first time a node binds to it.
   const promptRefId = data?.promptRef?.prompt_id;
+  const hasPromptDetail = Boolean(promptRefId && promptDetails[promptRefId]);
   useEffect(() => {
-    if (!promptRefId || promptDetails[promptRefId]) return;
+    if (!promptRefId || hasPromptDetail) return;
     let cancelled = false;
+    setPromptDetailError((prev) =>
+      prev[promptRefId] ? { ...prev, [promptRefId]: false } : prev
+    );
     api
       .getPrompt(promptRefId)
       .then((detail) => {
@@ -1492,12 +1484,15 @@ export function NodeInspector({
         setPromptDetails((prev) => ({ ...prev, [promptRefId]: detail }));
       })
       .catch(() => {
-        /* leave the picker on the summary row */
+        if (cancelled) return;
+        setPromptDetailError((prev) =>
+          prev[promptRefId] ? prev : { ...prev, [promptRefId]: true }
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [promptRefId, promptDetails]);
+  }, [promptRefId, hasPromptDetail, promptDetailReloadKey]);
 
   const ICON_BY_CAT = {
     trigger: Zap,
@@ -2015,8 +2010,8 @@ export function NodeInspector({
                     ))}
                 </SelectContent>
               </Select>
-              {referenceLoadError.workflows && (
-                <ReferenceLoadHint label="workflows" onRetry={retryReferenceLoad} />
+              {workflowsQuery.isError && (
+                <ReferenceLoadHint label="workflows" onRetry={() => workflowsQuery.refetch()} />
               )}
               {data.subWorkflowId && (
                 <Button asChild variant="ghost" size="xs" className="-ml-1 self-start">
@@ -2241,29 +2236,66 @@ export function NodeInspector({
               </p>
             )}
           </div>
-          {data.kbSource === "library" && (
-            <div className="space-y-2">
-              <Label htmlFor={fieldId("kb-library")}>Library</Label>
-              <Select
-                value={data.knowledgeBaseId || undefined}
-                onValueChange={(value) => update({ knowledgeBaseId: value })}
-              >
-                <SelectTrigger id={fieldId("kb-library")} className="w-full">
-                  <SelectValue placeholder="Select a library…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {knowledgeBases.map((base) => (
-                    <SelectItem key={base.id} value={base.id}>
-                      {base.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {knowledgeBases.length === 0 && (
-                <p className="form-hint">No libraries yet. Create one on the Knowledge page.</p>
-              )}
-            </div>
-          )}
+          {data.kbSource === "library" && (() => {
+            const boundId = data.knowledgeBaseId;
+            const boundLibraryMissingFromList =
+              Boolean(boundId) && !knowledgeBases.some((base) => base.id === boundId);
+            const shortBoundId =
+              boundId && boundId.length > 8 ? `${boundId.slice(0, 8)}…` : boundId;
+            const fallbackLabel =
+              knowledgeBasesStatus === "loading"
+                ? "Loading library…"
+                : shortBoundId
+                  ? `Selected library (${shortBoundId})`
+                  : "";
+            const placeholder =
+              knowledgeBasesStatus === "loading"
+                ? "Loading libraries…"
+                : knowledgeBasesStatus === "error"
+                  ? "Couldn't load libraries"
+                  : "Select a library…";
+            return (
+              <div className="space-y-2">
+                <Label htmlFor={fieldId("kb-library")}>Library</Label>
+                <Select
+                  value={boundId || undefined}
+                  onValueChange={(value) => update({ knowledgeBaseId: value })}
+                  disabled={knowledgeBasesStatus !== "loaded" && knowledgeBases.length === 0}
+                >
+                  <SelectTrigger
+                    id={fieldId("kb-library")}
+                    className="w-full [&>span[data-slot=select-value]]:truncate"
+                  >
+                    <SelectValue placeholder={placeholder} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {boundId && boundLibraryMissingFromList && (
+                      <SelectItem value={boundId} disabled>
+                        {fallbackLabel}
+                      </SelectItem>
+                    )}
+                    {knowledgeBases.map((base) => (
+                      <SelectItem key={base.id} value={base.id}>
+                        {base.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {knowledgeBasesStatus === "loading" && knowledgeBases.length === 0 && (
+                  <p className="form-hint">Loading libraries…</p>
+                )}
+                {knowledgeBasesStatus === "error" && (
+                  <ReferenceLoadHint
+                    label="knowledge libraries"
+                    onRetry={() => knowledgeBasesQuery.refetch()}
+                  />
+                )}
+                {knowledgeBasesStatus === "loaded" && knowledgeBases.length === 0 && (
+                  <p className="form-hint">No libraries yet. Create one on the Knowledge page.</p>
+                )}
+              </div>
+            );
+          })()}
           <div className="group space-y-2">
             <FieldHeader
               htmlFor={fieldId("kb-query")}
@@ -2397,8 +2429,8 @@ export function NodeInspector({
                   ))}
               </SelectContent>
             </Select>
-            {referenceLoadError.workflows && (
-              <ReferenceLoadHint label="workflows" onRetry={retryReferenceLoad} />
+            {workflowsQuery.isError && (
+              <ReferenceLoadHint label="workflows" onRetry={() => workflowsQuery.refetch()} />
             )}
             {data.subWorkflowId && (
               <Button asChild variant="ghost" size="xs" className="-ml-1 self-start">
@@ -2483,8 +2515,8 @@ export function NodeInspector({
               </Link>
               .
             </p>
-            {referenceLoadError.credentials && (
-              <ReferenceLoadHint label="credentials" onRetry={retryReferenceLoad} />
+            {credentialsQuery.isError && (
+              <ReferenceLoadHint label="credentials" onRetry={() => credentialsQuery.refetch()} />
             )}
           </div>
           </InspectorSection>
@@ -2610,7 +2642,7 @@ export function NodeInspector({
             </div>
           ))}
           <p className="form-hint">The workflow webhook is notified automatically. Optional channels use bound <Link href="/credentials" className="underline underline-offset-2">credentials</Link>; email requires SMTP configuration. Waits are in-process, not restart-safe.</p>
-          {referenceLoadError.credentials && <ReferenceLoadHint label="credentials" onRetry={retryReferenceLoad} />}
+          {credentialsQuery.isError && <ReferenceLoadHint label="credentials" onRetry={() => credentialsQuery.refetch()} />}
         </div>
       )}
 
@@ -2659,16 +2691,7 @@ export function NodeInspector({
         </div>
       )}
 
-      {[
-        "supervisor",
-        "agent",
-        "router",
-        "classifier",
-        "summarizer",
-        "translator",
-        "extractor",
-        "evaluation",
-      ].includes(data.nodeType) && (
+      {showModelFields && (
         <ModelProviderFields
           provider={data.provider}
           model={data.model}
@@ -2676,13 +2699,14 @@ export function NodeInspector({
           credentials={credentials}
           fieldId={fieldId}
           keyPrefix="node"
-          credentialsLoadFailed={referenceLoadError.credentials}
-          onRetryCredentials={retryReferenceLoad}
+          credentialsLoadFailed={credentialsQuery.isError}
+          onRetryCredentials={() => credentialsQuery.refetch()}
           onChange={(patch) => update(patch)}
         />
       )}
 
-      {["agent", "supervisor"].includes(data.nodeType) && prompts.length > 0 && (
+      {["agent", "supervisor"].includes(data.nodeType) &&
+        (prompts.length > 0 || Boolean(data.promptRef?.prompt_id)) && (
         <div className="space-y-2">
           <Label htmlFor={fieldId("prompt-ref")}>Registry prompt</Label>
           <Select
@@ -2700,6 +2724,13 @@ export function NodeInspector({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="inline">Inline instruction</SelectItem>
+              {data.promptRef?.prompt_id &&
+                !prompts.some((p) => p.id === data.promptRef?.prompt_id) && (
+                  <SelectItem value={data.promptRef.prompt_id}>
+                    {promptDetails[data.promptRef.prompt_id]?.name ??
+                      `Bound prompt (${data.promptRef.prompt_id.slice(0, 8)})`}
+                  </SelectItem>
+                )}
               {prompts.map((prompt) => (
                 <SelectItem key={prompt.id} value={prompt.id}>
                   {prompt.name} (v{prompt.current_version})
@@ -2732,16 +2763,30 @@ export function NodeInspector({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="current">Current (follows registry)</SelectItem>
-                  {(
-                    promptDetails[data.promptRef.prompt_id]?.versions ?? []
-                  ).map((v) => (
-                    <SelectItem key={v.version} value={String(v.version)}>
-                      v{v.version}
-                    </SelectItem>
-                  ))}
+                  {(() => {
+                    const versions = promptDetails[data.promptRef.prompt_id]?.versions ?? [];
+                    const pinned = data.promptRef.version;
+                    const missingPinned =
+                      pinned !== undefined && !versions.some((v) => v.version === pinned);
+                    return (
+                      <>
+                        {missingPinned && (
+                          <SelectItem value={String(pinned)}>v{pinned}</SelectItem>
+                        )}
+                        {versions.map((v) => (
+                          <SelectItem key={v.version} value={String(v.version)}>
+                            v{v.version}
+                          </SelectItem>
+                        ))}
+                      </>
+                    );
+                  })()}
                 </SelectContent>
               </Select>
             </div>
+          )}
+          {data.promptRef?.prompt_id && promptDetailError[data.promptRef.prompt_id] && (
+            <ReferenceLoadHint label="prompt versions" onRetry={retryPromptDetail} />
           )}
           {data.promptRef?.prompt_id && (
             <p className="form-hint">
@@ -2911,7 +2956,7 @@ export function NodeInspector({
               </Select>
             </div>
 
-            {(data.evalType || "llm") === "llm" && (
+            {showEvalRubric && (
               <div className="space-y-2">
                 <Label htmlFor={fieldId("eval-preset")}>Eval rubric</Label>
                 <Select
@@ -2933,8 +2978,8 @@ export function NodeInspector({
                     ))}
                   </SelectContent>
                 </Select>
-                {referenceLoadError.evalPresets && (
-                  <ReferenceLoadHint label="eval rubrics" onRetry={retryReferenceLoad} />
+                {evalPresetsQuery.isError && (
+                  <ReferenceLoadHint label="eval rubrics" onRetry={() => evalPresetsQuery.refetch()} />
                 )}
               </div>
             )}
@@ -3448,9 +3493,7 @@ export function NodeInspector({
             </div>
           </div>
 
-          {["llm", "prompt_injection", "moderation"].includes(
-            data.rules?.guardrail_type || "rules"
-          ) && (
+          {showGuardrailModelFields && (
             <ModelProviderFields
               provider={data.rules?.guardrail_provider}
               model={data.rules?.guardrail_model}
@@ -3458,8 +3501,8 @@ export function NodeInspector({
               credentials={credentials}
               fieldId={fieldId}
               keyPrefix="guardrail"
-              credentialsLoadFailed={referenceLoadError.credentials}
-              onRetryCredentials={retryReferenceLoad}
+              credentialsLoadFailed={credentialsQuery.isError}
+              onRetryCredentials={() => credentialsQuery.refetch()}
               onChange={(patch) => {
                 const rules = { ...data.rules };
                 if ("provider" in patch) rules.guardrail_provider = patch.provider;

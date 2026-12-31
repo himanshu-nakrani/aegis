@@ -1,7 +1,7 @@
 """Stable dataset insertion ordinals for reproducible evidence execution.
 
-Revision ID: 039_dataset_case_ordinals
-Revises: 038_roadmap_completion
+Revision ID: 044_dataset_case_ordinals
+Revises: 043_roadmap_completion_addenda
 """
 
 from typing import Sequence, Union
@@ -9,8 +9,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "039_dataset_case_ordinals"
-down_revision: Union[str, Sequence[str], None] = "038_roadmap_completion"
+revision: str = "044_dataset_case_ordinals"
+down_revision: Union[str, Sequence[str], None] = "043_roadmap_completion_addenda"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

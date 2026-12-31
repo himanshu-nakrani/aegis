@@ -33,6 +33,7 @@ from app.services.deployments import (
 from app.services.executor import schedule_run, stream_run_events
 from app.services.async_tasks import schedule_task
 from app.services.run_concurrency import schedule_committed_run
+from app.services.run_repair import require_release_check
 from app.services.schedule_sync import sync_workflow_schedule
 from app.services.invoke_runner import (
     create_invoked_run as _create_invoked_run,
@@ -52,11 +53,11 @@ router = APIRouter(tags=["platform"])
 
 class PublishPayload(BaseModel):
     version_id: UUID
-    release_check_id: UUID
-    execution_manifest_id: UUID
-    evaluation_snapshot_id: UUID
+    release_check_id: UUID | None = None
+    execution_manifest_id: UUID | None = None
+    evaluation_snapshot_id: UUID | None = None
     expected_publication_generation: int = Field(default=0, ge=0)
-    expected_policy_revision: int
+    expected_policy_revision: int | None = None
 
 
 @router.post("/api/workflows/{workflow_id}/publish")
@@ -66,29 +67,109 @@ def publish_version(
     db: Session = Depends(get_db),
     user_id: UUID = Depends(get_current_user_id),
 ):
-    from app.services.release_engine import publish_evaluated_release
-
-    def apply_publication(session: Session, workflow: models.Workflow, version: models.WorkflowVersion, release) -> None:
-        previous = workflow.published_version_id
-        sync_deployment(session, workflow)
-        sync_workflow_schedule(
-            session, workflow_id=workflow_id, version_id=version.id, graph_json=version.graph_json or {},
+    evidence_fields = {
+        "execution_manifest_id",
+        "evaluation_snapshot_id",
+        "expected_publication_generation",
+        "expected_policy_revision",
+    }
+    if evidence_fields.intersection(payload.model_fields_set):
+        required_evidence = (
+            "release_check_id",
+            "execution_manifest_id",
+            "evaluation_snapshot_id",
+            "expected_policy_revision",
         )
-        record_audit(
-            session, user_id, "publish", "workflow", workflow_id,
-            {"version": version.version_number, "previous_version_id": str(previous) if previous else None, "release_check_id": str(payload.release_check_id)},
+        missing = [name for name in required_evidence if getattr(payload, name) is None]
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "INCOMPLETE_RELEASE_EVIDENCE",
+                    "message": "Partial release evidence is not accepted",
+                    "missing_fields": missing,
+                },
+            )
+
+        from app.services.release_engine import publish_evaluated_release
+
+        def apply_publication(session: Session, workflow: models.Workflow, version: models.WorkflowVersion, release) -> None:
+            previous = workflow.published_version_id
+            sync_deployment(session, workflow)
+            sync_workflow_schedule(
+                session, workflow_id=workflow_id, version_id=version.id, graph_json=version.graph_json or {},
+            )
+            record_audit(
+                session, user_id, "publish", "workflow", workflow_id,
+                {"version": version.version_number, "previous_version_id": str(previous) if previous else None, "release_check_id": str(payload.release_check_id)},
+            )
+
+        check = db.query(ReleaseCheck).filter(
+            ReleaseCheck.id == payload.release_check_id,
+            ReleaseCheck.workflow_id == workflow_id,
+        ).first()
+        if (
+            check is None
+            or check.candidate_version_id != payload.version_id
+            or check.candidate_manifest_id != payload.execution_manifest_id
+            or check.evaluation_snapshot_id != payload.evaluation_snapshot_id
+            or check.policy_revision != payload.expected_policy_revision
+        ):
+            raise HTTPException(status_code=409, detail={"code": "CHECK_STALE", "message": "Release evidence does not match the request"})
+        return publish_evaluated_release(
+            db, user_id, workflow_id, version_id=payload.version_id,
+            release_check_id=payload.release_check_id,
+            expected_publication_generation=payload.expected_publication_generation,
+            apply_publication=apply_publication,
         )
 
-    from app.db.release_models import ReleaseCheck
-    check = db.query(ReleaseCheck).filter(ReleaseCheck.id == payload.release_check_id, ReleaseCheck.workflow_id == workflow_id).first()
-    if check is None or check.candidate_version_id != payload.version_id or check.candidate_manifest_id != payload.execution_manifest_id or check.evaluation_snapshot_id != payload.evaluation_snapshot_id or check.policy_revision != payload.expected_policy_revision:
-        raise HTTPException(status_code=409, detail={"code": "CHECK_STALE", "message": "Release evidence does not match the request"})
-    return publish_evaluated_release(
-        db, user_id, workflow_id, version_id=payload.version_id,
-        release_check_id=payload.release_check_id,
-        expected_publication_generation=payload.expected_publication_generation,
-        apply_publication=apply_publication,
+    workflow = (
+        db.query(models.Workflow)
+        .filter(models.Workflow.id == workflow_id, models.Workflow.user_id == user_id)
+        .with_for_update().first()
     )
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    version = (
+        db.query(models.WorkflowVersion)
+        .filter(
+            models.WorkflowVersion.id == payload.version_id,
+            models.WorkflowVersion.workflow_id == workflow_id,
+        )
+        .first()
+    )
+    if not version:
+        raise HTTPException(status_code=404, detail="Version not found")
+    require_release_check(db, workflow, version, payload.release_check_id)
+    previous = workflow.published_version_id
+    workflow.published_version_id = version.id
+    sync_deployment(db, workflow)
+    # Schedules follow the published graph: re-pin rows to the published
+    # version so cron fires what /v1/invoke serves (draft saves never touch
+    # schedules once published — see save_version/import_into_workflow).
+    sync_workflow_schedule(
+        db,
+        workflow_id=workflow_id,
+        version_id=version.id,
+        graph_json=version.graph_json or {},
+    )
+    record_audit(
+        db,
+        user_id,
+        "publish",
+        "workflow",
+        workflow_id,
+        {
+            "version": version.version_number, "previous_version_id": str(previous) if previous else None,
+            **({"release_check_id": str(payload.release_check_id)} if payload.release_check_id else {}),
+        },
+    )
+    db.commit()
+    return {
+        "workflow_id": str(workflow_id),
+        "published_version_id": str(version.id),
+        "published_version_number": version.version_number,
+    }
 
 
 @router.get("/api/workflows/{workflow_id}/published")

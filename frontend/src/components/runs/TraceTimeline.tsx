@@ -16,6 +16,7 @@ interface TraceTimelineProps {
   timeline?: RunTimeline | null;
   /** Nested trace tree from api.getRunTrace; drives the agent-step drill-down. */
   trace?: RunTrace | null;
+  onRetrySteps?: () => void;
   /** True while the run is still live (pending/running/awaiting_approval). */
   runLive: boolean;
   /** True when no results yet but the run is still producing them. */
@@ -31,6 +32,7 @@ export function TraceTimeline({
   llmCalls,
   timeline,
   trace,
+  onRetrySteps,
   runLive,
   awaitingResults,
   onJumpToNode,
@@ -94,14 +96,16 @@ export function TraceTimeline({
     : "node execution order";
 
   return (
-    /* --tl-left = rail (1.75rem) + label col (11rem) + gaps (2×0.75rem);
+    /* Below lg the span track stacks beneath identity+meta from the rail
+       (--tl-left: 2.5rem) to the right edge (--tl-meta: 0px). At lg+,
+       --tl-left = rail (1.75rem) + label col (11rem) + gaps (2×0.75rem) and
        --tl-meta = trailing gap (0.75rem) + right meta col (7.5rem). Axis and
        gridlines mirror both so every lane's track shares one left/right rule. */
     <SectionCard
       title="Node timeline"
       description={description}
       actions={<Badge variant="outline">{nodes.length} results</Badge>}
-      className="[--tl-left:14.25rem] [--tl-meta:8.25rem]"
+      className="[--tl-left:2.5rem] [--tl-meta:0px] lg:[--tl-left:14.25rem] lg:[--tl-meta:8.25rem]"
     >
       {awaitingResults && (
         <div className="mb-3 flex items-center gap-3 rounded-lg border border-border bg-surface-input px-3 py-2.5 text-sm text-muted">
@@ -167,6 +171,7 @@ export function TraceTimeline({
                   llmCalls={llmCalls}
                   geometry={geometryByNode.get(node.node_id) ?? fallbackGeometry(index)}
                   childSpans={childSpansByNode.get(node.node_id)}
+                  onRetrySteps={onRetrySteps}
                   isLast={index === nodes.length - 1}
                   runLive={runLive}
                   onJumpToNode={onJumpToNode}

@@ -10,7 +10,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, load_only
 
 from app.config import settings
@@ -58,7 +58,19 @@ def list_bases(db: Session, user_id: UUID) -> list[dict[str, Any]]:
         .all()
     )
     counts = _chunk_counts(db, [row.id for row in rows])
-    return [_base_out(row, counts.get(row.id, 0)) for row in rows]
+    pointers = [row.active_revision_id for row in rows if row.active_revision_id]
+    sequences: dict = {}
+    if pointers:
+        for revision in (
+            db.query(models.KnowledgeRevision)
+            .filter(models.KnowledgeRevision.id.in_(pointers))
+            .all()
+        ):
+            sequences[revision.id] = revision.sequence
+    return [
+        _base_out(row, counts.get(row.id, 0), revision_sequence=sequences.get(row.active_revision_id))
+        for row in rows
+    ]
 
 
 def create_base(
@@ -144,12 +156,20 @@ def delete_base(db: Session, user_id: UUID, base_id: UUID) -> None:
 
 def list_sources(db: Session, user_id: UUID, base_id: UUID) -> list[dict[str, Any]]:
     base = get_owned(db, user_id, base_id)
+    from app.services.knowledge_revisions import KnowledgeAccessDenied, revision_chunk_ids
+
+    try:
+        allowed = revision_chunk_ids(db, knowledge_base_id=base.id)
+    except KnowledgeAccessDenied as exc:
+        raise HTTPException(status_code=409, detail=exc.reason) from exc
     rows = (
         db.query(models.KnowledgeDocument)
         .filter(models.KnowledgeDocument.knowledge_base_id == base.id)
         .order_by(models.KnowledgeDocument.created_at.asc(), models.KnowledgeDocument.chunk_index.asc())
         .all()
     )
+    if allowed is not None:
+        rows = [row for row in rows if row.id in allowed]
     grouped: dict[str, dict[str, Any]] = {}
     for row in rows:
         key = str(row.source_document_id or row.id)
@@ -312,48 +332,45 @@ def delete_source(db: Session, user_id: UUID, base_id: UUID, source_id: UUID) ->
         raise HTTPException(status_code=404, detail="Document not found")
     from app.services.vector_search import delete_embedding_vector
 
+    removed = 0
     for row in rows:
+        if row.document_version_id is not None:
+            continue
         delete_embedding_vector(db, row.id)
         db.delete(row)
-    from app.db import knowledge_models as km
-    from app.services.knowledge_revisions import activate_candidates, deny_document
+        removed += 1
+    from app.services.knowledge_revisions import deny_document, seal_scope
 
-    logical = db.query(km.KnowledgeSourceDocument).filter(
-        km.KnowledgeSourceDocument.id == source_id,
-        km.KnowledgeSourceDocument.user_id == user_id,
-        km.KnowledgeSourceDocument.knowledge_base_id == base.id,
+    logical = db.query(models.KnowledgeSourceDocument).filter(
+        models.KnowledgeSourceDocument.user_id == user_id,
+        models.KnowledgeSourceDocument.knowledge_base_id == base.id,
+        or_(
+            models.KnowledgeSourceDocument.id == source_id,
+            models.KnowledgeSourceDocument.remote_file_id == str(source_id),
+        ),
     ).first()
     if logical is not None:
         deny_document(db, user_id, logical.id, "owner_deleted")
-        pointer = db.query(km.KnowledgeRevisionPointer).filter(
-            km.KnowledgeRevisionPointer.user_id == user_id,
-            km.KnowledgeRevisionPointer.knowledge_base_id == base.id,
-        ).first()
-        if pointer and pointer.active_revision_id:
-            members = db.query(km.KnowledgeRevisionMember).filter(
-                km.KnowledgeRevisionMember.revision_id == pointer.active_revision_id,
-                km.KnowledgeRevisionMember.source_document_id != logical.id,
-            ).all()
-            retained = db.query(km.KnowledgeDocumentVersion).filter(
-                km.KnowledgeDocumentVersion.id.in_([member.document_version_id for member in members])
-            ).all() if members else []
-            activate_candidates(
-                db, user_id, knowledge_base_id=base.id, candidates=retained,
-                exclude_document_ids=[logical.id], settings=base.settings_json,
-            )
+    seal_scope(db, knowledge_base_id=base.id, origin="delete", omit_source_ids={source_id})
     db.commit()
-    return len(rows)
+    return removed or len(rows)
 
 
 def reindex_base(db: Session, user_id: UUID, base_id: UUID) -> int:
     base = get_owned(db, user_id, base_id)
     rows = (
         db.query(models.KnowledgeDocument)
-        .filter(models.KnowledgeDocument.knowledge_base_id == base.id)
+        .filter(
+            models.KnowledgeDocument.knowledge_base_id == base.id,
+            models.KnowledgeDocument.document_version_id.is_(None),
+        )
         .all()
     )
     for row in rows:
         apply_embedding(row, db)
+    from app.services.knowledge_revisions import seal_scope
+
+    seal_scope(db, knowledge_base_id=base.id, origin="reindex")
     db.commit()
     return len(rows)
 
@@ -370,19 +387,6 @@ def query_base(
     method: str | None = None,
 ) -> dict[str, Any]:
     base = get_owned(db, user_id, base_id)
-    from app.services.knowledge_revisions import query_revision, resolve_active_revision
-
-    try:
-        resolved = resolve_active_revision(db, user_id, knowledge_base_id=base.id)
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
-        if detail.get("code") != "knowledge_revision_not_found":
-            raise
-    else:
-        return query_revision(
-            db, user_id, UUID(resolved["revision_id"]), query=query,
-            settings_override=settings_override, tags=tags, top_k=top_k, method=method,
-        )
     try:
         active = merge_kb_settings(base.settings_json, settings_override)
         wanted_tags = normalize_tags(tags)
@@ -394,7 +398,12 @@ def query_base(
         active["retrieval_method"] = method
     if top_k is not None:
         active["top_k"] = max(1, min(20, int(top_k)))
-    docs = _load_chunks(db, base.id, wanted_tags)
+    from app.services.knowledge_revisions import KnowledgeAccessDenied
+
+    try:
+        docs = _load_chunks(db, base.id, wanted_tags)
+    except KnowledgeAccessDenied as exc:
+        raise HTTPException(status_code=409, detail=exc.reason) from exc
     if len(docs) > MAX_LIBRARY_CHUNKS:
         raise HTTPException(
             status_code=400,
@@ -437,6 +446,7 @@ def query_base(
         "rerank": rerank_note,
         "results": hits,
         "citations": citations,
+        "revision_id": str(base.active_revision_id) if base.active_revision_id else None,
     }
 
 
@@ -504,6 +514,9 @@ def _store_chunks(
                 f"and this document would add {len(chunks)}."
             ),
         )
+    from app.services.knowledge_revisions import lock_scope
+
+    lock_scope(db, knowledge_base_id=base.id)
     source_id = uuid.uuid4()
     base_title = ((title or "").strip() or source_name or "Document")[:_TITLE_MAX]
     multi = len(chunks) > 1
@@ -528,22 +541,9 @@ def _store_chunks(
         db.add(row)
         db.flush()
         apply_embedding(row, db)
-    from app.db import knowledge_models as km
-    from app.services.knowledge_revisions import activate_manual_documents
+    from app.services.knowledge_revisions import seal_scope
 
-    logical = km.KnowledgeSourceDocument(
-        id=source_id, user_id=base.user_id, knowledge_base_id=base.id,
-        origin_kind="manual", remote_file_id=str(source_id),
-    )
-    revision = activate_manual_documents(
-        db, base.user_id, knowledge_base_id=base.id,
-        documents=[{
-            "document": logical, "name": source_name or base_title,
-            "text": text_body or "\n".join(chunk["text"] for chunk in chunks),
-            "mime": source_mime or "text/plain", "source_url": source_url, "tags": tags,
-        }], settings=base.settings_json,
-    )
-    db.flush()
+    seal_scope(db, knowledge_base_id=base.id)
     db.commit()
     # MIME/source identity/generated-text spans preserve later citations;
     # processing model and truncation are explicit on the upload response.
@@ -580,6 +580,11 @@ def _load_chunks(db: Session, base_id: UUID, tags: list[str]) -> list[dict[str, 
         .filter(models.KnowledgeDocument.knowledge_base_id == base_id)
         .all()
     )
+    from app.services.knowledge_revisions import revision_chunk_ids
+
+    allowed = revision_chunk_ids(db, knowledge_base_id=base_id)
+    if allowed is not None:
+        rows = [row for row in rows if row.id in allowed]
     docs = []
     for row in rows:
         row_tags = list(row.tags_json or [])
@@ -702,14 +707,19 @@ def _chunk_counts(db: Session, base_ids: list[UUID]) -> dict[UUID, int]:
         return {}
     rows = (
         db.query(models.KnowledgeDocument.knowledge_base_id, func.count())
-        .filter(models.KnowledgeDocument.knowledge_base_id.in_(base_ids))
+        .filter(
+            models.KnowledgeDocument.knowledge_base_id.in_(base_ids),
+            models.KnowledgeDocument.document_version_id.is_(None),
+        )
         .group_by(models.KnowledgeDocument.knowledge_base_id)
         .all()
     )
     return {base_id: count for base_id, count in rows}
 
 
-def _base_out(row: models.KnowledgeBase, chunk_count: int) -> dict[str, Any]:
+def _base_out(
+    row: models.KnowledgeBase, chunk_count: int, *, revision_sequence: int | None = None
+) -> dict[str, Any]:
     try:
         stored = normalize_kb_settings(row.settings_json)
     except ValueError:
@@ -720,6 +730,8 @@ def _base_out(row: models.KnowledgeBase, chunk_count: int) -> dict[str, Any]:
         "description": row.description,
         "settings": stored,
         "chunk_count": chunk_count,
+        "active_revision_id": row.active_revision_id,
+        "revision_sequence": revision_sequence,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
