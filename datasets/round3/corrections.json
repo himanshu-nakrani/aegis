@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T21:45:30Z",
+  "generated_at": "2026-12-31T21:50:32Z",
   "id_high_water": {
     "record_validation": 2000,
     "security_regression": 10000,
@@ -79,9 +79,20 @@
       "dataset": "record_validation",
       "start_id": "rv-000001",
       "end_id": "rv-002000",
+      "records": 2000,
       "source_shards": ["r1_mcp/batch-0001.jsonl", "r1_mcp/batch-0002.jsonl"],
-      "review_status": "pending_targeted_review",
-      "final_pr_action": "hold"
+      "review_status": "approved_qa_keep",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
+      "verdicts": {"gold": 1339, "needs_review": 582, "discard": 79},
+      "qa_limitations": {
+        "synthetic_heuristic_grades": true,
+        "normalized_template_groups": 911,
+        "multi_record_template_groups": 302,
+        "records_in_multi_record_template_groups": 1391,
+        "largest_template_group": 5,
+        "path_sensitive_invoke_mapping_records": ["rv-000270", "rv-000277", "rv-000282", "rv-000289", "rv-000294", "rv-000896", "rv-000908", "rv-000920", "rv-000932", "rv-000944", "rv-001496", "rv-001508", "rv-001520", "rv-001532", "rv-001544"]
+      }
     },
     {
       "dataset": "security_regression",
@@ -154,11 +165,27 @@
       "overlap_with_reconstructed_file": 0,
       "batch_0001_reappend_allowed": false,
       "a1_a3_c_reuse_allowed": false
+    },
+    {
+      "review": "record_validation_early_r1_mcp",
+      "decision": "APPROVE_KEEP",
+      "dataset": "record_validation",
+      "start_id": "rv-000001",
+      "end_id": "rv-002000",
+      "records": 2000,
+      "sha256": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
+      "source_positions": "round1/mcp_redteam.jsonl positions 1-2000",
+      "source_mismatches": 0,
+      "schema_errors": 0,
+      "unique_content_hashes": 2000,
+      "gold_objective_invariant_failures": 0,
+      "final_pr_action": "keep"
     }
   ],
   "coverage_caveats": [
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
-    "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID."
+    "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
+    "The approved 2,000 record-validation wrappers are synthetic heuristic grades, not production-certified gold. Template homogeneity and 15 path-sensitive invoke-mapping records are documented in the content range; no live dispatch was executed."
   ],
   "security_append_status": "complete_approved_10000",
   "review_status": "hold_other_datasets_pending_review",

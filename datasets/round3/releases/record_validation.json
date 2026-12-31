@@ -1,4 +1,15 @@
 {
   "allowed_shards": [],
-  "reason": "Default deny pending shard-specific semantic QA clearance."
+  "allowed_files": {},
+  "reason": "No new appends are released. The committed early range is approved; every additional shard remains default-denied pending exact-file semantic QA clearance.",
+  "approved_committed_ranges": [
+    {
+      "start_id": "rv-000001",
+      "end_id": "rv-002000",
+      "records": 2000,
+      "sha256": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
+      "review": "QA-RecordValidation APPROVE_KEEP",
+      "final_pr_action": "include_candidate"
+    }
+  ]
 }

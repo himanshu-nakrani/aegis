@@ -12,11 +12,13 @@
     "workflow_traces/trace_a/batch-0002.jsonl",
     "security_regression/a2_a5_a",
     "security_regression/cred_scope_b",
+    "security_regression/cred_scope_bfix1",
     "record_validation/r2_approval_v2",
     "record_validation/r2_approval_v3",
     "security_regression/a1_a3_d",
     "record_validation/r1_mcp/batch-0002.jsonl",
     "record_validation/r2_planning",
+    "record_validation/r2_planning_fix",
     "security_regression/a1_a3_c"
   ],
   "quarantined_generation": "/tmp/aegis-round3/consumed/security_regression/cred_scope_a",
