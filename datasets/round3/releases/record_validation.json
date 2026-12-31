@@ -1,10 +1,8 @@
 {
-  "allowed_shards": ["r1_workflow_fix"],
-  "allowed_files": {
-    "r1_workflow_fix/batch-0001.jsonl": "6d85b131dd020fc5b5219681dcaa0bade30d2e000a3fdd2e5b4f7bae1800615a"
-  },
-  "review_status": "approved_workflow_record_fix_priority",
-  "reason": "Only the exact-approved workflow-record fix batch is released before paused C3 work resumes. Routing and guardrail subsets are sealed and every other record-validation file remains default-denied.",
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_7000_complete_default_deny",
+  "reason": "Record-priority appends are complete through batch 7 and sealed. No further record-validation append is allowed without a new exact-file QA manifest.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -66,16 +64,17 @@
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
   "current_committed": {
-    "records": 6000,
-    "id_high_water": 6000,
-    "batch_high_water": 6,
-    "next_id": "rv-006001",
-    "next_batch": 7,
+    "records": 7000,
+    "id_high_water": 7000,
+    "batch_high_water": 7,
+    "next_id": "rv-007001",
+    "next_batch": 8,
     "append_commits": [
       "c0513cd8459716a72e07753695c8162a443eb022",
       "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
       "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6",
-      "a62728c078969c24d63cc5d997a4b52e5170bf7c"
+      "a62728c078969c24d63cc5d997a4b52e5170bf7c",
+      "6d57de84df9062c69139e33c2ed9d20948be62b8"
     ]
   }
 }

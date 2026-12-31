@@ -1,32 +1,32 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T22:14:05Z",
+  "generated_at": "2026-12-31T22:24:36Z",
   "id_high_water": {
-    "record_validation": 6000,
+    "record_validation": 7000,
     "security_regression": 10000,
     "workflow_traces": 5000,
     "mcp_fuzzing": 2000
   },
   "batch_high_water": {
-    "record_validation": 6,
+    "record_validation": 7,
     "security_regression": 10,
     "workflow_traces": 5,
     "mcp_fuzzing": 2
   },
   "next_ids": {
-    "record_validation": "rv-006001",
+    "record_validation": "rv-007001",
     "security_regression": "sr-010001",
     "workflow_traces": "wt-005001",
     "mcp_fuzzing": "mf-002001"
   },
   "next_batch_numbers": {
-    "record_validation": 7,
+    "record_validation": 8,
     "security_regression": 11,
     "workflow_traces": 6,
     "mcp_fuzzing": 3
   },
   "file_hashes": {
-    "record_validation.jsonl": "ae264cf2cbbe610d5ddcf4abd5524774442086ddfac7f6a6581dacc7c2451b09",
+    "record_validation.jsonl": "11a4cfb7fab0a1970670e01bae66d7438962ab36100094cc91202b80006a2103",
     "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
     "mcp_fuzzing.jsonl": "f89d60de3a0d502c632d224f088e5314481d06d5abea92e077b2d187195e058b",
     "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -222,6 +222,27 @@
       "batch": 6,
       "verdicts": {"gold": 822, "needs_review": 178, "discard": 0},
       "limitations": "Other 3,000 records withheld; 100 excluded sources had membership checks only; paraphrase and heuristic free-text limitations remain."
+    },
+    {
+      "dataset": "record_validation",
+      "start_id": "rv-006001",
+      "end_id": "rv-007000",
+      "records": 1000,
+      "source_dataset": "round1/workflow_eval",
+      "source_start_id": "wf-000001",
+      "source_end_id": "wf-001000",
+      "source_shards": ["r1_workflow_fix/batch-0001.jsonl"],
+      "source_sha256": "6d85b131dd020fc5b5219681dcaa0bade30d2e000a3fdd2e5b4f7bae1800615a",
+      "changed_ids_sha256": "d8a41153716e468e3f308e3bef3caa840f5cf8cf596e90d49d192c3e14d327ce",
+      "audit_report_sha256": "440eb4707903bcb9a6689d439b19e253821b2c977209091f0dd20a76af86da8e",
+      "full_audit_sha256": "dbfed31bf4568485883e3d83eaae30409cc4dbb751ca9d15bcf9dc9588140bd6",
+      "review_status": "approved_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "6a5941416e8ab62def8762327c6474f0dbaee5e9424c803b931bf7ca5e8268c8",
+      "append_commit": "6d57de84df9062c69139e33c2ed9d20948be62b8",
+      "batch": 7,
+      "verdicts": {"gold": 949, "needs_review": 34, "discard": 17},
+      "limitations": "Other 4,000 records withheld; corrected alternatives are label/plan objects, not replacement executable workflow graphs; original graphs preserved and not executed."
     },
     {
       "dataset": "mcp_fuzzing",
@@ -441,14 +462,14 @@
   "coverage_caveats": [
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
-    "Approved record-validation ranges currently total 6,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
+    "Approved record-validation ranges currently total 7,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
     "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. No workflow range is currently approved; replacement requires full literal review and fresh IDs/batches at or after wt-005001 and batch 6.",
     "The restricted C3 fuzz release has 4,567/5,000 normalized template matches (91.34%) against rejected C/C2 derivatives, while exact canonical and schema/payload-pair overlap is zero. C/C2 and all other fuzz shards remain rejected; materialized boundaries are required and no accepted exact-1 MiB claim is made.",
-    "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and remaining record-priority appends are being completed before C3 batches 3–5 resume; every range and hash is recorded individually."
+    "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; every range and hash is recorded individually."
   ],
   "security_append_status": "complete_approved_10000",
-  "record_validation_append_status": "approved_6000_priority_append_pending",
-  "mcp_fuzzing_append_status": "approved_2000_paused_pending_record_priority",
+  "record_validation_append_status": "approved_7000_complete_c3_resume",
+  "mcp_fuzzing_append_status": "approved_2000_resume_batches_3_5",
   "workflow_append_status": "removed_literal_contract_qa_reject",
   "review_status": "hold_workflow_replacement_and_other_reviews",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
