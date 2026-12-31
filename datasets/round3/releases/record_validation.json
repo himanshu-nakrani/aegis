@@ -1,10 +1,8 @@
 {
-  "allowed_shards": ["r1_mcp_rest_fix2"],
-  "allowed_files": {
-    "r1_mcp_rest_fix2/batch-0001.jsonl": "0e4103a653edb12d186ece0044ee5ccb8ea7139ee44f2a69a50a46c70f97988c"
-  },
-  "review_status": "approved_mcp_rest_fix2_priority",
-  "reason": "Only the exact-approved MCP rest fix2 batch is released before any literal workflow fallback. All other files and datasets remain default-denied.",
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_12000_complete_default_deny",
+  "reason": "Record-validation appends are complete through batch 12 and sealed. No further append is allowed without a new exact-file QA manifest.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -123,11 +121,11 @@
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
   "current_committed": {
-    "records": 11000,
-    "id_high_water": 11000,
-    "batch_high_water": 11,
-    "next_id": "rv-011001",
-    "next_batch": 12,
+    "records": 12000,
+    "id_high_water": 12000,
+    "batch_high_water": 12,
+    "next_id": "rv-012001",
+    "next_batch": 13,
     "append_commits": [
       "c0513cd8459716a72e07753695c8162a443eb022",
       "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
@@ -137,7 +135,8 @@
       "c01a3d92bd5eac13b37fc1fe268af2a302c4364e",
       "1328ffe42bca51c6ab1d0bebe94f7c393987cafc",
       "b147e99b3c6ada484db60bb0cbecbcf32e8c186a",
-      "1008c18459e244aa249aa3331b22600fc08bb697"
+      "1008c18459e244aa249aa3331b22600fc08bb697",
+      "46d5f08687fd598fcbd1070e9445315ae3a49556"
     ]
   }
 }
