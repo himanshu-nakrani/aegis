@@ -1,32 +1,32 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T22:29:33Z",
+  "generated_at": "2026-12-31T22:36:28Z",
   "id_high_water": {
-    "record_validation": 7000,
+    "record_validation": 8000,
     "security_regression": 10000,
     "workflow_traces": 5000,
     "mcp_fuzzing": 5000
   },
   "batch_high_water": {
-    "record_validation": 7,
+    "record_validation": 8,
     "security_regression": 10,
     "workflow_traces": 5,
     "mcp_fuzzing": 5
   },
   "next_ids": {
-    "record_validation": "rv-007001",
+    "record_validation": "rv-008001",
     "security_regression": "sr-010001",
     "workflow_traces": "wt-005001",
     "mcp_fuzzing": "mf-005001"
   },
   "next_batch_numbers": {
-    "record_validation": 8,
+    "record_validation": 9,
     "security_regression": 11,
     "workflow_traces": 6,
     "mcp_fuzzing": 6
   },
   "file_hashes": {
-    "record_validation.jsonl": "11a4cfb7fab0a1970670e01bae66d7438962ab36100094cc91202b80006a2103",
+    "record_validation.jsonl": "8c875bbbd1e8734b6756045dc43c73e40961e1148872e3d2a22ef166621dfe76",
     "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
     "mcp_fuzzing.jsonl": "87f9c72411ac0d29c1538d1e9f8744bd3fdbf831f44c2479fa344bb73d1c2693",
     "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -245,6 +245,24 @@
       "limitations": "Other 4,000 records withheld; corrected alternatives are label/plan objects, not replacement executable workflow graphs; original graphs preserved and not executed."
     },
     {
+      "dataset": "record_validation",
+      "start_id": "rv-007001",
+      "end_id": "rv-008000",
+      "records": 1000,
+      "source_dataset": "round2/tool_planning",
+      "source_selection": "First 1,000 source objects in original tool_planning.jsonl order",
+      "source_shards": ["r2_planning_fix3/batch-0001.jsonl"],
+      "source_sha256": "3d1c51e5d88e1b1da9cd488b47973adfefbf788b3be7782dbcc488a45ef0316c",
+      "audit_sha256": "7b78ef9507b07014c3891d5ec4d1ecde942388a884e3f202be4d11610440409d",
+      "review_status": "approved_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "7953c100491463363241ac546030df12b69d7be2fcc773ed40114e95b5d55255",
+      "append_commit": "c01a3d92bd5eac13b37fc1fe268af2a302c4364e",
+      "batch": 8,
+      "verdicts": {"gold": 727, "needs_review": 184, "discard": 89},
+      "limitations": "Other 4,000 grades withheld; informational calculator consumption, decomposition addend provenance, and 133 inline-join ambiguities remain needs_review."
+    },
+    {
       "dataset": "mcp_fuzzing",
       "start_id": "mf-000001",
       "end_id": "mf-001000",
@@ -412,12 +430,12 @@
     {
       "dataset": "record_validation",
       "source_dataset": "round2/tool_planning",
-      "wrapper_start_id": "rv-r2-plan-000001",
+      "wrapper_start_id": "rv-r2-plan-001001",
       "wrapper_end_id": "rv-r2-plan-005000",
-      "records": 5000,
+      "records": 4000,
       "source_file_sha256": "a827c987c2cc6f4b3d898a48824520396acbe070c22b1f2df9ce82a7efa1ba9a",
-      "reason": "Planning fix2 was rejected for an incorrect discard of an explicitly independent user-supplied expression; unused-result and grounded-operand policy ambiguities also remain.",
-      "review_status": "rejected_qa_fix2_rule_clarification_required",
+      "reason": "Only the corrected first 1,000 planning fix3 records are approved; the other 4,000 grades remain withheld pending review.",
+      "review_status": "withheld_pending_review",
       "final_pr_action": "exclude"
     },
     {
@@ -514,13 +532,13 @@
   "coverage_caveats": [
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
-    "Approved record-validation ranges currently total 7,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
+    "Approved record-validation ranges currently total 8,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record/planning sampling limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
     "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. C v3 was subsequently rejected for Trigger provenance, End serialization, final-output, and resume-pin defects. No workflow range is currently approved; v4 requires new provenance sidecars and independent literal review at or after wt-005001 and batch 6.",
     "The restricted C3 fuzz release has 4,567/5,000 normalized template matches (91.34%) against rejected C/C2 derivatives, while exact canonical and schema/payload-pair overlap is zero. C/C2 and all other fuzz shards remain rejected; materialized boundaries are required and no accepted exact-1 MiB claim is made.",
     "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; every range and hash is recorded individually."
   ],
   "security_append_status": "complete_approved_10000",
-  "record_validation_append_status": "approved_7000_complete_default_deny",
+  "record_validation_append_status": "approved_8000_routing_v2_priority",
   "mcp_fuzzing_append_status": "approved_5000_complete_default_deny",
   "workflow_append_status": "removed_literal_contract_qa_reject",
   "review_status": "hold_workflow_v4_replacement_and_other_reviews",

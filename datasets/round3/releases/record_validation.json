@@ -1,10 +1,12 @@
 {
-  "allowed_shards": ["r2_planning_fix3"],
+  "allowed_shards": ["r1_routing_fix_v2"],
   "allowed_files": {
-    "r2_planning_fix3/batch-0001.jsonl": "3d1c51e5d88e1b1da9cd488b47973adfefbf788b3be7782dbcc488a45ef0316c"
+    "r1_routing_fix_v2/batch-0010.jsonl": "7356fe143076db0e42967d508e456aca961388e685d0c83ecf676c683700d745",
+    "r1_routing_fix_v2/batch-0011.jsonl": "5133b7801707ae347fa055004cf7ba1ba9f868834070763f371521a150a4ccc3",
+    "r1_routing_fix_v2/batch-0012.jsonl": "fdd579f2d5b9c49e89f9b1fefe2933a2330b109ecc876fd138ff0ae3563052eb"
   },
-  "review_status": "approved_planning_fix3_priority",
-  "reason": "Only the exact-approved planning fix3 batch is released. All other record-validation files and every other dataset remain default-denied.",
+  "review_status": "approved_routing_v2_current_append",
+  "reason": "Only routing v2 batches 0010–0012 are released for the current append. Planning and earlier subsets are sealed; all other files and datasets remain default-denied.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -71,21 +73,58 @@
       "records": 1000,
       "verdicts": {"gold": 727, "needs_review": 184, "discard": 89},
       "limitations": "Other 4,000 grades withheld; informational calculator consumption, decomposition addend provenance, and 133 inline-join ambiguities remain needs_review."
+    },
+    {
+      "path": "r1_routing_fix_v2/batch-0010.jsonl",
+      "sha256": "7356fe143076db0e42967d508e456aca961388e685d0c83ecf676c683700d745",
+      "review": "QA-R1-RoutingB APPROVE current append",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "source_range": "tr-009001 through tr-010000",
+      "records": 1000,
+      "verdicts": {"gold": 985, "needs_review": 15, "discard": 0},
+      "changes": 12,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "path": "r1_routing_fix_v2/batch-0011.jsonl",
+      "sha256": "5133b7801707ae347fa055004cf7ba1ba9f868834070763f371521a150a4ccc3",
+      "review": "QA-R1-RoutingB APPROVE current append",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "source_range": "tr-010001 through tr-011000",
+      "records": 1000,
+      "verdicts": {"gold": 973, "needs_review": 27, "discard": 0},
+      "changes": 22,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "path": "r1_routing_fix_v2/batch-0012.jsonl",
+      "sha256": "fdd579f2d5b9c49e89f9b1fefe2933a2330b109ecc876fd138ff0ae3563052eb",
+      "review": "QA-R1-RoutingB APPROVE current append",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "source_range": "tr-011001 through tr-012000",
+      "records": 1000,
+      "verdicts": {"gold": 971, "needs_review": 29, "discard": 0},
+      "changes": 28,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
     }
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
   "current_committed": {
-    "records": 7000,
-    "id_high_water": 7000,
-    "batch_high_water": 7,
-    "next_id": "rv-007001",
-    "next_batch": 8,
+    "records": 8000,
+    "id_high_water": 8000,
+    "batch_high_water": 8,
+    "next_id": "rv-008001",
+    "next_batch": 9,
     "append_commits": [
       "c0513cd8459716a72e07753695c8162a443eb022",
       "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
       "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6",
       "a62728c078969c24d63cc5d997a4b52e5170bf7c",
-      "6d57de84df9062c69139e33c2ed9d20948be62b8"
+      "6d57de84df9062c69139e33c2ed9d20948be62b8",
+      "c01a3d92bd5eac13b37fc1fe268af2a302c4364e"
     ]
   }
 }
