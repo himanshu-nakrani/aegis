@@ -1,8 +1,10 @@
 {
-  "allowed_shards": [],
-  "allowed_files": {},
-  "review_status": "approved_7000_complete_default_deny",
-  "reason": "Record-priority appends are complete through batch 7 and sealed. No further record-validation append is allowed without a new exact-file QA manifest.",
+  "allowed_shards": ["r2_planning_fix3"],
+  "allowed_files": {
+    "r2_planning_fix3/batch-0001.jsonl": "3d1c51e5d88e1b1da9cd488b47973adfefbf788b3be7782dbcc488a45ef0316c"
+  },
+  "review_status": "approved_planning_fix3_priority",
+  "reason": "Only the exact-approved planning fix3 batch is released. All other record-validation files and every other dataset remain default-denied.",
   "approved_committed_ranges": [
     {
       "start_id": "rv-000001",
@@ -60,6 +62,15 @@
       "records": 1000,
       "verdicts": {"gold": 949, "needs_review": 34, "discard": 17},
       "limitations": "Other 4,000 records withheld; corrected alternatives are label/plan objects, not replacement executable workflow graphs; original graphs preserved and not executed."
+    },
+    {
+      "path": "r2_planning_fix3/batch-0001.jsonl",
+      "sha256": "3d1c51e5d88e1b1da9cd488b47973adfefbf788b3be7782dbcc488a45ef0316c",
+      "review": "QA-RecordValidation APPROVE",
+      "audit_sha256": "7b78ef9507b07014c3891d5ec4d1ecde942388a884e3f202be4d11610440409d",
+      "records": 1000,
+      "verdicts": {"gold": 727, "needs_review": 184, "discard": 89},
+      "limitations": "Other 4,000 grades withheld; informational calculator consumption, decomposition addend provenance, and 133 inline-join ambiguities remain needs_review."
     }
   ],
   "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
