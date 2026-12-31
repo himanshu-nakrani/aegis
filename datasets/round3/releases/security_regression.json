@@ -1,0 +1,25 @@
+{
+  "allowed_shards": [],
+  "allowed_files": {},
+  "require_transaction": "reconstruction",
+  "require_transaction_state": "committed",
+  "review_status": "approved_phase_complete_default_deny",
+  "completed": {
+    "records": 10000,
+    "bytes": 14208090,
+    "sha256": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
+    "next_id": "sr-010001",
+    "next_batch": 11,
+    "append_commits": [
+      "815429944b4b00af15bbf65eac2743892c071397",
+      "f193d725de0b97ef360307682c68c8f3cbd169d3",
+      "36aeec44c5fccc122719ad732efdc3a741e40cce",
+      "dc4fc72dc0c1e02494536db234bfdaa5394174f8"
+    ]
+  },
+  "notes": [
+    "The four QA-approved follow-up batches are appended and remote-verified; their sources are quarantined against reappend.",
+    "No further security ingestion is allowed without a new shard-specific QA approval and exact release manifest.",
+    "Approval covers the reduced six-family dataset; consumers must use whole-file hashes/version rather than joining records solely by ID."
+  ]
+}

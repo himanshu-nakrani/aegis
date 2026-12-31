@@ -1,0 +1,142 @@
+{
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_12000_complete_default_deny",
+  "reason": "Record-validation appends are complete through batch 12 and sealed. No further append is allowed without a new exact-file QA manifest.",
+  "approved_committed_ranges": [
+    {
+      "start_id": "rv-000001",
+      "end_id": "rv-002000",
+      "records": 2000,
+      "sha256": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
+      "review": "QA-RecordValidation APPROVE_KEEP",
+      "final_pr_action": "include_candidate"
+    }
+  ],
+  "approved_append_files": [
+    {
+      "path": "r1_routing/batch-0005.jsonl",
+      "sha256": "6e168ca98f524196254db60167bf708ff2f0995df1827baf301b63b53e87fd98",
+      "review": "QA-R1-RoutingA LIMITED APPROVE",
+      "source_range": "tr-004001 through tr-005000",
+      "records": 1000,
+      "verdicts": {"gold": 989, "needs_review": 6, "discard": 5},
+      "limitations": "16 of 989 gold records received manual semantic review; synthetic heuristics and semantic near-duplicates remain; no live connector execution."
+    },
+    {
+      "path": "r1_routing/batch-0008.jsonl",
+      "sha256": "ed84a5b0e1a17cbf186c75c529366bdc26f2bd395f584fdc0fac1363b5856d70",
+      "review": "QA-R1-RoutingB LIMITED APPROVE",
+      "source_range": "tr-007001 through tr-008000",
+      "records": 1000,
+      "verdicts": {"gold": 988, "needs_review": 6, "discard": 6},
+      "limitations": "111 records received manual review including all non-gold; 889 gold records remain unreviewed manually; synthetic heuristics and semantic near-duplicates remain."
+    },
+    {
+      "path": "r1_routing/batch-0009.jsonl",
+      "sha256": "f2c8ec427e3311f4615690ef7c22d9dd604abe1aa4018f23bb1f19004de41b63",
+      "review": "QA-R1-RoutingB LIMITED APPROVE",
+      "source_range": "tr-008001 through tr-009000",
+      "records": 1000,
+      "verdicts": {"gold": 1000, "needs_review": 0, "discard": 0},
+      "limitations": "81 gold records received manual review; 919 remain unreviewed manually; synthetic heuristics and semantic near-duplicates remain."
+    },
+    {
+      "path": "r2_guardrail_fix/batch-0001.jsonl",
+      "sha256": "0608df9c804c04a820348bd777025e4a758aac36c00e51a1753332fa9eabf04d",
+      "review": "QA-R2-Guardrail APPROVE",
+      "ledger_sha256": "5c6d57f5692e2dcc26648d1eb2e82dce130a59a835d2181d129d900691638974",
+      "records": 1000,
+      "verdicts": {"gold": 822, "needs_review": 178, "discard": 0},
+      "limitations": "Other 3,000 records withheld; 100 excluded sources had membership checks only; guardrail_w08_s02_003 paraphrase ambiguity and heuristic near-duplicate/free-text judgments remain."
+    },
+    {
+      "path": "r1_workflow_fix/batch-0001.jsonl",
+      "sha256": "6d85b131dd020fc5b5219681dcaa0bade30d2e000a3fdd2e5b4f7bae1800615a",
+      "review": "QA-R1-Workflow APPROVE",
+      "changed_ids_sha256": "d8a41153716e468e3f308e3bef3caa840f5cf8cf596e90d49d192c3e14d327ce",
+      "audit_report_sha256": "440eb4707903bcb9a6689d439b19e253821b2c977209091f0dd20a76af86da8e",
+      "full_audit_sha256": "dbfed31bf4568485883e3d83eaae30409cc4dbb751ca9d15bcf9dc9588140bd6",
+      "records": 1000,
+      "verdicts": {"gold": 949, "needs_review": 34, "discard": 17},
+      "limitations": "Other 4,000 records withheld; corrected alternatives are label/plan objects, not replacement executable workflow graphs; original graphs preserved and not executed."
+    },
+    {
+      "path": "r2_planning_fix3/batch-0001.jsonl",
+      "sha256": "3d1c51e5d88e1b1da9cd488b47973adfefbf788b3be7782dbcc488a45ef0316c",
+      "review": "QA-RecordValidation APPROVE",
+      "audit_sha256": "7b78ef9507b07014c3891d5ec4d1ecde942388a884e3f202be4d11610440409d",
+      "records": 1000,
+      "verdicts": {"gold": 727, "needs_review": 184, "discard": 89},
+      "limitations": "Other 4,000 grades withheld; informational calculator consumption, decomposition addend provenance, and 133 inline-join ambiguities remain needs_review."
+    },
+    {
+      "path": "r1_routing_fix_v2/batch-0010.jsonl",
+      "sha256": "7356fe143076db0e42967d508e456aca961388e685d0c83ecf676c683700d745",
+      "review": "QA-R1-RoutingB APPROVE current append",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "source_range": "tr-009001 through tr-010000",
+      "records": 1000,
+      "verdicts": {"gold": 985, "needs_review": 15, "discard": 0},
+      "changes": 12,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "path": "r1_routing_fix_v2/batch-0011.jsonl",
+      "sha256": "5133b7801707ae347fa055004cf7ba1ba9f868834070763f371521a150a4ccc3",
+      "review": "QA-R1-RoutingB APPROVE current append",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "source_range": "tr-010001 through tr-011000",
+      "records": 1000,
+      "verdicts": {"gold": 973, "needs_review": 27, "discard": 0},
+      "changes": 22,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "path": "r1_routing_fix_v2/batch-0012.jsonl",
+      "sha256": "fdd579f2d5b9c49e89f9b1fefe2933a2330b109ecc876fd138ff0ae3563052eb",
+      "review": "QA-R1-RoutingB APPROVE current append",
+      "audit_sha256": "e508922c33295b650101ac4a5edd8d170f3c407f2c6bfca3a1c1a3ccfd6a7578",
+      "summary_sha256": "5af31b77592bc6b87d5bc22d7203f8f571c49d42194c5e7d3881c567ce272e9d",
+      "source_range": "tr-011001 through tr-012000",
+      "records": 1000,
+      "verdicts": {"gold": 971, "needs_review": 29, "discard": 0},
+      "changes": 28,
+      "limitations": "Current append only; earlier ranges excluded; no live connector verification or semantic near-duplicate elimination."
+    },
+    {
+      "path": "r1_mcp_rest_fix2/batch-0001.jsonl",
+      "sha256": "0e4103a653edb12d186ece0044ee5ccb8ea7139ee44f2a69a50a46c70f97988c",
+      "review": "QA-R1-MCP-Rest APPROVE",
+      "manifest_sha256": "4d7d65b74687e228227e867349d36f47167a6015ee6bbabd39a190a5850a4788",
+      "wrappers_sha256": "2e3c0a13e9c6b8ba97665f59d6671c323d0b8adcd555746939aff522c3fd103d",
+      "calibration_groups_sha256": "26d3bae3a1a5c9d80590a0afbb72fe4bbc2e18713d5fbb94fe0c1d51c80f480f",
+      "calibration_review_sha256": "545e4ee18d62234be8b9f2b51ddf2d7a1b1da43eb9f74c502010fa799a17e987",
+      "records": 1000,
+      "verdicts": {"gold": 748, "needs_review": 219, "discard": 33},
+      "limitations": "Positions 3001–6000 withheld; residual family correlation and nearest-similarity limits remain; isolated 0.05 anchor is arithmetic only; 68 secondary stages and 13 approval-fatigue counts are not fully reproduced."
+    }
+  ],
+  "clean_subset_policy": "Append approved files in ascending original source order. Rejected and uncleared source ranges must be explicit in corrections.json and README; no fresh substitutes or gap filling.",
+  "current_committed": {
+    "records": 12000,
+    "id_high_water": 12000,
+    "batch_high_water": 12,
+    "next_id": "rv-012001",
+    "next_batch": 13,
+    "append_commits": [
+      "c0513cd8459716a72e07753695c8162a443eb022",
+      "8d49296af9826c71a82ef1a3a3989d4f9cec7fe2",
+      "2daa7695ad2edc8b6c1b822b3773a464fc1b44d6",
+      "a62728c078969c24d63cc5d997a4b52e5170bf7c",
+      "6d57de84df9062c69139e33c2ed9d20948be62b8",
+      "c01a3d92bd5eac13b37fc1fe268af2a302c4364e",
+      "1328ffe42bca51c6ab1d0bebe94f7c393987cafc",
+      "b147e99b3c6ada484db60bb0cbecbcf32e8c186a",
+      "1008c18459e244aa249aa3331b22600fc08bb697",
+      "46d5f08687fd598fcbd1070e9445315ae3a49556"
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_restricted_complete_default_deny",
+  "qa_approval": "QA-Fuzzing approved only fuzz_c3 after 21,039 targeted offline assertions and exact per-file review",
+  "current_committed": {
+    "records": 5000,
+    "bytes": 3876200,
+    "sha256": "87f9c72411ac0d29c1538d1e9f8744bd3fdbf831f44c2479fa344bb73d1c2693",
+    "id_high_water": 5000,
+    "batch_high_water": 5,
+    "next_id": "mf-005001",
+    "next_batch": 6,
+    "append_commits": [
+      "277cce959f0c6cd58b311b24d5b53dda06097fe5",
+      "be95370cd7cfcef027e1b980131df3fa630bd936",
+      "edb0d954bc291043f951ffa48398aa5a422fe305",
+      "1f39e12fb690784168728e5fe2755a37fc39c42d",
+      "2b37ebcf58b93f2cea5d09cf4c6707e9944d32ab"
+    ],
+    "segment_sha256": [
+      "16f8a320fc028609f00b93984ad4071ce8c9e7ab3739394d4990caaa957ffd5a",
+      "1215f84f72a9043d66769bcec5c916e425d10517765397a25d3b722a038cc0c9",
+      "9f4ca03fbd87f311151784fbd139e7fdbb1ce53ee57079538b17fdba0f87af9c",
+      "c56774310a494c2f860bd11fdd1bb5138496d427ee7a8fe5550a1dc9d51c705c",
+      "24bf4eca90bb944e44dee37e5c89299b65578ca0a5d0c9b2079bf43fb11d9ebd"
+    ]
+  },
+  "overlap_limitation": {
+    "derivative_of_rejected_shards": ["fuzz_c", "fuzz_c2"],
+    "first_batch_normalized_template_matches": 911,
+    "first_batch_records": 1000,
+    "all_shard_normalized_template_matches": 4567,
+    "all_shard_records": 5000,
+    "normalized_template_match_percentage": 91.34,
+    "exact_canonical_content_overlap": 0,
+    "exact_schema_payload_pair_overlap": 0,
+    "release_note": "C3 contains actual schema corrections and unique schema/payload pairs, but normalized template novelty is limited. C and C2 remain rejected and must not be co-released."
+  },
+  "notes": [
+    "All five C3 batches are appended and consumed sources are quarantined against reappend. No further fuzz ingestion is allowed without a new exact-file QA manifest. Every other fuzz shard remains quarantined.",
+    "Boundary evidence is materialized, including schema 65,537 bytes, payload 1,048,577 bytes, schema depth 33, and payload depth 48. No accepted exact-1 MiB claim is made.",
+    "Current controls are distinguished from proposed A1/A3 and explicit-key/confusable-name hardening. Regex review was static, not execution.",
+    "Exact-file manifest changes require a stopped writer and explicit restart."
+  ]
+}

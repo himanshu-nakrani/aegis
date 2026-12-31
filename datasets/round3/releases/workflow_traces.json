@@ -1,0 +1,67 @@
+{
+  "allowed_shards": [],
+  "allowed_files": {},
+  "review_status": "approved_1000_literal_v5_complete_default_deny",
+  "replacement_status": "appended_post_id_approved_sealed",
+  "approved_replacement": {
+    "path": "trace_c_fix_v5/batch-0001.jsonl",
+    "sha256": "e95332b573c1fef45eb0665ce3f27d61fdbf6df725a9436c66a45dfbe774bb1a",
+    "bytes": 1515294,
+    "records": 1000,
+    "source_ids": "wt-c-fix5-000001 through wt-c-fix5-001000",
+    "manifest_path": "trace_c_fix_v5/provenance-manifest.json",
+    "manifest_sha256": "c829bbe8fd1f51db6c8309a3959947200611f0a3655eb941a9b99a5a6bdf4d09",
+    "audit_path": "trace_c_fix_v5/audit.json",
+    "audit_sha256": "717ae10ad2d6b65eb7bbc56f4b2d93d27168f2afe78b62430e4b3c63caaa47da",
+    "review": "QA-Traces APPROVE",
+    "canonical_form": "utf8-json.dumps(ensure_ascii=False,sort_keys=True,separators=(',',':'))-v1",
+    "fresh_id_start": "wt-005001",
+    "fresh_id_end": "wt-006000",
+    "batch": 6,
+    "verdicts": {"success": 133, "partial": 242, "failed_correctly": 315, "failed_silently": 310},
+    "post_id_rule": "Generate and re-read a new raw-file hash and exact-file manifest after final ID assignment; top-level ID is the only permitted change.",
+    "append_commit": "0211fccb166caef024165d6f1ece5ec7c7120d91",
+    "final_raw_sha256": "2aeb12fd8b5d7c8edd29e985e686be73ba510e0094b91df09e512f26a645b801",
+    "final_range_sha256": "2aeb12fd8b5d7c8edd29e985e686be73ba510e0094b91df09e512f26a645b801",
+    "final_content_set_sha256": "324b5ab9c1970f907eaf9f16ab66231663e7d53b6a5ea7bd0998ba7a33a6f924",
+    "final_bytes": 1508294,
+    "final_records": 1000,
+    "post_id_review": "QA-Traces-PostID APPROVE",
+    "id_mapping": "Positional wt-c-fix5-{i+1:06d} to wt-{i+5001:06d}; raw byte-splice comparison confirmed top-level ID only. Provenance sidecar retains approved source IDs.",
+    "limitations": "Static synthetic traces with local no-I/O replay only; no code sandbox, live workflow, provider, or external service. Model outputs/token usage are synthetic, external budget/policy configuration is assumed context, and exact-hash overlap does not exclude semantic near-duplicates."
+  },
+  "removed": {
+    "records": 3000,
+    "start_id": "wt-002001",
+    "end_id": "wt-005000",
+    "bytes": 4799399,
+    "sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+    "segment_sha256": [
+      "bae032687d9df2f3c701e1e119b8a1ceaadef2eb395a08058baebc94e4b43876",
+      "426adff2026702177947bdcaed0dc01d21adf72a7706fe72700b0c041205a391",
+      "176f1c98bc934667d08aa263c99366b117a9bd0381fcf9f78edc6507126ded55"
+    ],
+    "corrective_commit": "badaefb2647417e00ebedaf9d4f1b392f1ef90c3",
+    "backup_path": "/tmp/aegis-round3/logs/workflow_traces.pre_literal_reject.jsonl",
+    "backup_sha256": "f212a2b9e4a9be130669f0ff5b94fe972e7257e62236a650eb3b311840edea9d",
+    "tombstoned_content_hashes": 3000,
+    "tombstoned_source_ids": 3000,
+    "reason": "Binding LITERAL QA found 2,930 completed Trigger violations, 1,243 completed End violations, and 993 non-excepted final-output mismatches. The entire exact-file approval is implicated.",
+    "final_pr_action": "exclude"
+  },
+  "current": {
+    "records": 1000,
+    "bytes": 1508294,
+    "sha256": "2aeb12fd8b5d7c8edd29e985e686be73ba510e0094b91df09e512f26a645b801",
+    "id_high_water": 6000,
+    "batch_high_water": 6,
+    "next_id": "wt-006001",
+    "next_batch": 7
+  },
+  "notes": [
+    "The entire range was removed in badaefb2647417e00ebedaf9d4f1b392f1ef90c3; old whole/segment hashes and every removed ID are tombstoned against reappend.",
+    "The earlier wt-000001 through wt-002000 removal remains documented; no IDs or lifetime batch allocations are reused.",
+    "C v2, P fix2, D fix2, G fix3, and A/B/W phase 2 remain rejected. C v3 was formally rejected under full literal review. C v4 was rejected for 447 actual node-output contradictions in 267 records and 97 incorrect terminal indices; none may be appended.",
+    "C v5 was appended at wt-005001–wt-006000/batch 6 in 0211fccb166caef024165d6f1ece5ec7c7120d91. QA-Traces-PostID approved final raw/range SHA-256 2aeb12fd8b5d7c8edd29e985e686be73ba510e0094b91df09e512f26a645b801 after full mapped literal/graph review; the old phase-1 approval is not restored and the release is sealed."
+  ]
+}
