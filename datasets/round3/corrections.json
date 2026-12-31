@@ -1,33 +1,33 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T21:40:30Z",
+  "generated_at": "2026-12-31T21:45:30Z",
   "id_high_water": {
     "record_validation": 2000,
-    "security_regression": 6000,
+    "security_regression": 10000,
     "workflow_traces": 2000,
     "mcp_fuzzing": 0
   },
   "batch_high_water": {
     "record_validation": 2,
-    "security_regression": 6,
+    "security_regression": 10,
     "workflow_traces": 2,
     "mcp_fuzzing": 0
   },
   "next_ids": {
     "record_validation": "rv-002001",
-    "security_regression": "sr-006001",
+    "security_regression": "sr-010001",
     "workflow_traces": "wt-002001",
     "mcp_fuzzing": "mf-000001"
   },
   "next_batch_numbers": {
     "record_validation": 3,
-    "security_regression": 7,
+    "security_regression": 11,
     "workflow_traces": 3,
     "mcp_fuzzing": 1
   },
   "file_hashes": {
     "record_validation.jsonl": "f333d830afc99b93672ef5eae1bb3edae38e5447c1bd2963cc478dc15f041ed0",
-    "security_regression.jsonl": "3c6458e16a2112cd58268d840769e5d02dbf751d0b918b7f9d5cdd245de7c1e8",
+    "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
     "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "removed_ranges": [
@@ -100,6 +100,22 @@
       "review_status": "approved_qa",
       "final_pr_action": "include_candidate",
       "content_sha256": "52ada387f3f34e6351844970ca65c6d2075cd6b403a60047ca70a234235d1ea4"
+    },
+    {
+      "dataset": "security_regression",
+      "start_id": "sr-006001",
+      "end_id": "sr-010000",
+      "records": 4000,
+      "source_shards": ["a1_a3_a/batch-0002.jsonl", "a1_a3_a/batch-0003.jsonl", "a1_a3_a/batch-0004.jsonl", "a1_a3_a/batch-0005.jsonl"],
+      "source_files": [
+        {"path": "a1_a3_a/batch-0002.jsonl", "sha256": "57217b70cd1650b036b859beee8dfe20e64fe9a27ec1580f3277726900a48b6c", "commit": "815429944b4b00af15bbf65eac2743892c071397", "batch": 7},
+        {"path": "a1_a3_a/batch-0003.jsonl", "sha256": "dd6c378515dfc9cc27bf0116638a17db0750f43b2054fe087cf079a4005697e9", "commit": "f193d725de0b97ef360307682c68c8f3cbd169d3", "batch": 8},
+        {"path": "a1_a3_a/batch-0004.jsonl", "sha256": "26100722961eb19531466ca1421a8a4002c6de677208994037b875895aab92f7", "commit": "36aeec44c5fccc122719ad732efdc3a741e40cce", "batch": 9},
+        {"path": "a1_a3_a/batch-0005.jsonl", "sha256": "7fc7ad70be54eee37416b9b507815fcdb390701efb713c06d61bd72cbf100f51", "commit": "dc4fc72dc0c1e02494536db234bfdaa5394174f8", "batch": 10}
+      ],
+      "review_status": "approved_qa_appended_remote_verified",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "70a9245ef418701a30f8dde326af4c795e35231ebc3953851f2fc67338a018b8"
     }
   ],
   "excluded_ranges": [
@@ -140,27 +156,11 @@
       "a1_a3_c_reuse_allowed": false
     }
   ],
-  "approved_followup_ranges": [
-    {
-      "dataset": "security_regression",
-      "start_id": "sr-006001",
-      "end_id": "sr-010000",
-      "source_shards": [
-        {"path": "a1_a3_a/batch-0002.jsonl", "sha256": "57217b70cd1650b036b859beee8dfe20e64fe9a27ec1580f3277726900a48b6c"},
-        {"path": "a1_a3_a/batch-0003.jsonl", "sha256": "dd6c378515dfc9cc27bf0116638a17db0750f43b2054fe087cf079a4005697e9"},
-        {"path": "a1_a3_a/batch-0004.jsonl", "sha256": "26100722961eb19531466ca1421a8a4002c6de677208994037b875895aab92f7"},
-        {"path": "a1_a3_a/batch-0005.jsonl", "sha256": "7fc7ad70be54eee37416b9b507815fcdb390701efb713c06d61bd72cbf100f51"}
-      ],
-      "review_status": "approved_qa",
-      "final_pr_action": "include_after_append",
-      "projected_total_records": 10000,
-      "projected_file_sha256": null
-    }
-  ],
   "coverage_caveats": [
-    "The approved reconstruction intentionally covers six families; credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
+    "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID."
   ],
+  "security_append_status": "complete_approved_10000",
   "review_status": "hold_other_datasets_pending_review",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
   "batch_numbering": "Batch numbers are lifetime epochs persisted in batch_high_water, not derived from current file count. Commit-subject total M is the current file record count.",
