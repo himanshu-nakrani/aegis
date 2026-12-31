@@ -2,6 +2,7 @@
   "allowed_shards": [],
   "allowed_files": {},
   "review_status": "removed_literal_contract_qa_reject",
+  "replacement_status": "v4_provenance_review_pending",
   "removed": {
     "records": 3000,
     "start_id": "wt-002001",
@@ -33,7 +34,7 @@
   "notes": [
     "The entire range was removed in badaefb2647417e00ebedaf9d4f1b392f1ef90c3; old whole/segment hashes and every removed ID are tombstoned against reappend.",
     "The earlier wt-000001 through wt-002000 removal remains documented; no IDs or lifetime batch allocations are reused.",
-    "C v2, P fix2, D fix2, G fix3, and A/B/W phase 2 remain rejected. C v3 remains held and unreviewed.",
+    "C v2, P fix2, D fix2, G fix3, and A/B/W phase 2 remain rejected. C v3 was formally rejected under full literal review; C v4 requires new provenance sidecars and independent review.",
     "Replacement requires full literal Trigger/End/final-output review and a new exact-file manifest; the old phase-1 approval is not restored."
   ]
 }

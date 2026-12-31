@@ -52,6 +52,7 @@
     "record_validation/r2_approval_v4",
     "record_validation/r1_mcp_rest_fix",
     "record_validation/r1_routing_fix",
+    "workflow_traces/trace_c_fix_v3",
     "security_regression/a1_a3_c"
   ],
   "quarantined_generation": "/tmp/aegis-round3/consumed/security_regression/cred_scope_a",
