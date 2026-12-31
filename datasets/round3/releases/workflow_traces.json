@@ -1,4 +1,22 @@
 {
-  "allowed_shards": [],
-  "reason": "Default deny after QA rejected systemic trace semantics; corrected candidates require clearance."
+  "allowed_shards": ["trace_a_fix2", "trace_b_fix2", "trace_w_fix2"],
+  "allowed_files": {
+    "trace_a_fix2/batch-0001.jsonl": "22b032fa8fba0fa8e168751e58e3c8404338f10261d474a60432f2c9d63bcfb1",
+    "trace_b_fix2/batch-0001.jsonl": "4825ea3e1f3df422c70041dd2eb0110c17cf3d7498b466cf380b8cf93f599d6d",
+    "trace_w_fix2/batch-0001.jsonl": "7506f91c657440c947000199daddee34de36e0bc7aabcc6f8f52d1a4ba49f3de"
+  },
+  "review_status": "approved_phase1_exact_files",
+  "qa_approval": "QA-Traces independently approved all three exact files with real graph, ToolCallGuard, JoinNode, guardrail, and error-dispatch replay",
+  "current_committed": {
+    "records": 0,
+    "id_high_water": 2000,
+    "batch_high_water": 2,
+    "next_id": "wt-002001",
+    "next_batch": 3
+  },
+  "notes": [
+    "Only these three files are released; all original and other workflow shards remain denied.",
+    "The removed rejected range wt-000001 through wt-002000 remains documented in corrections.json; IDs and lifetime batch numbers are not reused.",
+    "Exact-file manifest changes require a stopped writer and explicit restart. Approval is based on local backend validation/replay, not external workflow execution."
+  ]
 }
