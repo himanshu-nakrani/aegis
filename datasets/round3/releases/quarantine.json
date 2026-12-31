@@ -4,6 +4,7 @@
   "prohibited_paths": [
     "security_regression/cred_scope_a",
     "workflow_traces/trace_a/batch-0001.jsonl",
+    "workflow_traces/trace_c_fix_v5",
     "record_validation/r2_approval",
     "security_regression/cred_scope_c",
     "record_validation/r1_mcp/batch-0001.jsonl",

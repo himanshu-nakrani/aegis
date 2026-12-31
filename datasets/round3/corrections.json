@@ -1,35 +1,35 @@
 {
   "version": 2,
-  "generated_at": "2026-12-31T22:47:06Z",
+  "generated_at": "2026-12-31T22:51:15Z",
   "id_high_water": {
     "record_validation": 12000,
     "security_regression": 10000,
-    "workflow_traces": 5000,
+    "workflow_traces": 6000,
     "mcp_fuzzing": 5000
   },
   "batch_high_water": {
     "record_validation": 12,
     "security_regression": 10,
-    "workflow_traces": 5,
+    "workflow_traces": 6,
     "mcp_fuzzing": 5
   },
   "next_ids": {
     "record_validation": "rv-012001",
     "security_regression": "sr-010001",
-    "workflow_traces": "wt-005001",
+    "workflow_traces": "wt-006001",
     "mcp_fuzzing": "mf-005001"
   },
   "next_batch_numbers": {
     "record_validation": 13,
     "security_regression": 11,
-    "workflow_traces": 6,
+    "workflow_traces": 7,
     "mcp_fuzzing": 6
   },
   "file_hashes": {
     "record_validation.jsonl": "feb9d9dbc417d3c5502c5e51511260f320267eeaec4f74ec47bf80f91c4d97ef",
     "security_regression.jsonl": "82ff089b83b1b9ccf5bf6cf9e7d1aca068fc2613b502970eeea8cfb4f5ef7105",
     "mcp_fuzzing.jsonl": "87f9c72411ac0d29c1538d1e9f8744bd3fdbf831f44c2479fa344bb73d1c2693",
-    "workflow_traces.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "workflow_traces.jsonl": "2aeb12fd8b5d7c8edd29e985e686be73ba510e0094b91df09e512f26a645b801"
   },
   "removed_ranges": [
     {
@@ -347,6 +347,27 @@
       "limitations": "Positions 3001–6000 withheld; residual family correlation and nearest-similarity limits remain; isolated 0.05 anchor is arithmetic only; 68 secondary stages and 13 approval-fatigue counts are not fully reproduced."
     },
     {
+      "dataset": "workflow_traces",
+      "start_id": "wt-005001",
+      "end_id": "wt-006000",
+      "records": 1000,
+      "source_dataset": "synthetic/trace_c_fix_v5",
+      "source_shards": ["trace_c_fix_v5/batch-0001.jsonl"],
+      "source_sha256": "e95332b573c1fef45eb0665ce3f27d61fdbf6df725a9436c66a45dfbe774bb1a",
+      "manifest_sha256": "c829bbe8fd1f51db6c8309a3959947200611f0a3655eb941a9b99a5a6bdf4d09",
+      "audit_sha256": "717ae10ad2d6b65eb7bbc56f4b2d93d27168f2afe78b62430e4b3c63caaa47da",
+      "post_id_review": "QA-Traces-PostID APPROVE",
+      "review_status": "approved_qa",
+      "final_pr_action": "include_candidate",
+      "content_sha256": "2aeb12fd8b5d7c8edd29e985e686be73ba510e0094b91df09e512f26a645b801",
+      "content_set_sha256": "324b5ab9c1970f907eaf9f16ab66231663e7d53b6a5ea7bd0998ba7a33a6f924",
+      "append_commit": "0211fccb166caef024165d6f1ece5ec7c7120d91",
+      "batch": 6,
+      "verdicts": {"success": 133, "partial": 242, "failed_correctly": 315, "failed_silently": 310},
+      "id_mapping": "Positional top-level-ID-only mapping from wt-c-fix5-000001 through wt-c-fix5-001000; provenance sidecar retains approved source IDs.",
+      "limitations": "Static synthetic traces with local no-I/O replay only; no code sandbox, live workflow, provider, or external service. Model outputs/token usage are synthetic, external budget/policy configuration is assumed context, and exact-hash overlap does not exclude semantic near-duplicates."
+    },
+    {
       "dataset": "mcp_fuzzing",
       "start_id": "mf-000001",
       "end_id": "mf-001000",
@@ -597,15 +618,15 @@
     "The approved reconstruction and follow-up append intentionally cover six families. After the append, each of the five A1/A3 families has 1,875 records (18.75%) and F1_descriptor_versioning has 625 (6.25%). credential_leakage_arguments, cross_workspace_access, F1_no_token_passthrough, F1_scope_from_token, A7_trace_scrubbing, A7_stable_errors, and ssrf_dns_pinning require separately reviewed corrected replacements.",
     "IDs were remapped to different findings across versions. Consumers must use the whole-file hash/version and source report rather than joining pre- and post-reconstruction records solely by ID.",
     "Approved record-validation ranges currently total 12,000 synthetic heuristic grades, not production-certified gold. Early-range template/path limitations and routing/guardrail/workflow-record/planning/MCP-record sampling and calibration limitations are documented in content ranges; rejected and withheld ranges are explicit in excluded_ranges.",
-    "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. C v3 was rejected for provenance/serialization/final-output/resume defects; C v4 was rejected for 447 actual node-output contradictions in 267 records and 97 incorrect terminal indices. The exact C v5 candidate/manifest/audit set is approved for a fresh-ID replacement at wt-005001/batch 6 pending append; no workflow records are currently committed.",
+    "The former 3,000 workflow traces were removed in badaefb after binding LITERAL QA found Trigger/End passthrough and final-output violations. C v3 was rejected for provenance/serialization/final-output/resume defects; C v4 was rejected for 447 actual node-output contradictions in 267 records and 97 incorrect terminal indices. Only the QA-approved C v5 fresh-ID range wt-005001–wt-006000 (1,000 records, batch 6) is published; earlier ID gaps are intentional removals/tombstones, and final raw/range/content-set hashes plus the positional ID mapping are recorded in content_ranges.",
     "The restricted C3 fuzz release has 4,567/5,000 normalized template matches (91.34%) against rejected C/C2 derivatives, while exact canonical and schema/payload-pair overlap is zero. C/C2 and all other fuzz shards remain rejected; materialized boundaries are required and no accepted exact-1 MiB claim is made.",
-    "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; every range and hash is recorded individually."
+    "Append-order note: the initial combined writer interleaved record batches 3/4 with fuzz batches 1/2. It was stopped, and record-priority appends completed through batch 7 before C3 batches 3–5 resumed; routing v2 batches 9–11 and MCP rest fix2 batch 12 completed before literal C v5 workflow batch 6. Every range and hash is recorded individually; batch numbers are lifetime epochs, not cross-dataset ordering."
   ],
   "security_append_status": "complete_approved_10000",
   "record_validation_append_status": "approved_12000_complete_default_deny",
   "mcp_fuzzing_append_status": "approved_5000_complete_default_deny",
-  "workflow_append_status": "approved_v5_fresh_id_replacement_pending",
-  "review_status": "hold_workflow_v4_replacement_and_other_reviews",
+  "workflow_append_status": "approved_1000_literal_v5_complete_default_deny",
+  "review_status": "approved_ranges_sealed_other_candidates_withheld",
   "final_pr_policy": "No range marked pending_targeted_review, pending_prefix_review, pending_post_reconstruction_review, hold, excluded, or removed_qa_reject may appear in the final PR. Every inclusion requires an approved content range and exact content hash. Approved follow-up ranges may be included only after their exact append and hash verification.",
   "batch_numbering": "Batch numbers are lifetime epochs persisted in batch_high_water, not derived from current file count. Commit-subject total M is the current file record count.",
   "fresh_restart": "Runtime high-water files are fsynced after each push. If absent, load_high_water and load_batch_high_water fall back to this committed manifest. correction_state and verify_security_prefix select transaction-reconstruction.json when present, otherwise transaction-fix2.json, with active_correction_state as the manifest fallback. Final audits reconcile every ID gap against removed_ranges, excluded_ranges, and corrective commits.",
