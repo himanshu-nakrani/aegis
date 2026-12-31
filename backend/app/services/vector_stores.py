@@ -45,6 +45,19 @@ def _validate_embedding(embedding: list[float]) -> list[float]:
 def _embedding_literal(embedding: list[float]) -> str:
     values = _validate_embedding(embedding)
     return "[" + ",".join(str(v) for v in values) + "]"
+
+
+def _vector_param(name: str) -> str:
+    """Server cast for a text bind.
+
+    ``:name::vector`` is not a bind: SQLAlchemy's text() parser skips a name
+    glued to ``:``, so the colon is sent literally and Postgres raises
+    ``syntax error at or near ":"``. psycopg would also read ``%(name)s::vector``
+    as a client-side parameter cast. ``CAST(:name AS vector)`` is a server cast.
+    """
+    return f"CAST(:{name} AS vector)"
+
+
 def _uuid_str(value: UUID | str) -> str:
     """Canonical dashed UUID string (SQLite stores bare hex via sa.Uuid)."""
     if isinstance(value, UUID):
@@ -79,8 +92,8 @@ class PgVectorStore:
             return
         db.execute(
             text(
-                "UPDATE knowledge_documents SET embedding_vector = :vec::vector "
-                "WHERE id = :id"
+                "UPDATE knowledge_documents SET embedding_vector = "
+                f"{_vector_param('vec')} WHERE id = :id"
             ),
             {"vec": _embedding_literal(embedding), "id": str(document_id)},
         )
@@ -110,14 +123,15 @@ class PgVectorStore:
             "workflow_id": str(workflow_id),
             "limit": max(1, top_k),
         }
+        distance = _vector_param("query_vec")
         statement = text(
             f"""
-            SELECT id, embedding_vector <=> :query_vec::vector AS distance
+            SELECT id, embedding_vector <=> {distance} AS distance
             FROM knowledge_documents
             WHERE workflow_id = :workflow_id
               AND embedding_vector IS NOT NULL
               {membership}
-            ORDER BY embedding_vector <=> :query_vec::vector
+            ORDER BY embedding_vector <=> {distance}
             LIMIT :limit
             """
         )
@@ -126,12 +140,12 @@ class PgVectorStore:
             params["member_ids"] = [_uuid_str(item) for item in member_ids]
             statement = text(
                 f"""
-                SELECT id, embedding_vector <=> :query_vec::vector AS distance
+                SELECT id, embedding_vector <=> {distance} AS distance
                 FROM knowledge_documents
                 WHERE workflow_id = :workflow_id
                   AND embedding_vector IS NOT NULL
                   {membership}
-                ORDER BY embedding_vector <=> :query_vec::vector
+                ORDER BY embedding_vector <=> {distance}
                 LIMIT :limit
                 """
             ).bindparams(bindparam("member_ids", expanding=True))
